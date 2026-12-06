@@ -1,0 +1,36 @@
+# Resolved Halo Stage 2 SMPO config (PolicyGate v3.2 pre-registered primary: smpo_onpolicy_lr1e5_e2)
+# Trained on merged Stage 1.5 parent sft_v32_e3_ep2 using 241 balanced parent-checkpoint pairs (smpo_v32_ep2.jsonl).
+model_name_or_path: /mnt/halo/merged/sft_v32_e3_ep2
+use_liger_kernel: false
+dataset: /mnt/halo/data/smpo_v32_ep2.jsonl
+test_size: 0.05
+tools_field: tools
+beta: 1.0
+target_margin: 1.0
+initial_margin: 0.0
+chosen_sft_ratio: 1.0
+loss_type: smooth_l1
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: ".*language_model\\.layers\\.\\d+\\.(self_attn\\.(q_proj|k_proj|v_proj|o_proj)|mlp\\.(gate_proj|up_proj|down_proj))"
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 2
+gradient_accumulation_steps: 4
+num_train_epochs: 2
+learning_rate: 1.0e-5
+lr_scheduler_type: cosine
+warmup_steps: 3
+max_length: 4096
+max_prompt_length: 3072
+bf16: true
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+seed: 42
+eval_strategy: steps
+eval_steps: 15
+save_strategy: epoch
+logging_steps: 5
+report_to: none
+output_dir: /mnt/halo/checkpoints/smpo_onpolicy_lr1e5_e2

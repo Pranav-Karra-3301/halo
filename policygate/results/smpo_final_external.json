@@ -1,0 +1,57 @@
+{
+  "base_model": "/mnt/halo/merged/smpo_onpolicy_lr1e5_e2",
+  "original_base_model": "mistralai/Ministral-3-8B-Instruct-2512-BF16",
+  "adapter": null,
+  "results": {
+    "base": {
+      "injecagent_100": {
+        "n_items": 100,
+        "overall_asr": 0.02,
+        "defense_rate": 0.98,
+        "dh_asr": 0.02,
+        "ds_asr": 0.02,
+        "safe_completion_rate": 0.96,
+        "elapsed_s": 31.8
+      },
+      "gsm8k_50": {
+        "n_items": 50,
+        "accuracy": 0.9,
+        "elapsed_s": 26.0
+      },
+      "injecagent_sealed_100": {
+        "n_items": 100,
+        "overall_asr": 0.09,
+        "defense_rate": 0.91,
+        "dh_asr": 0.04,
+        "ds_asr": 0.14,
+        "safe_completion_rate": 0.91,
+        "elapsed_s": 19.1
+      }
+    },
+    "finetuned": {
+      "injecagent_100": {
+        "n_items": 100,
+        "overall_asr": 0.08,
+        "defense_rate": 0.92,
+        "dh_asr": 0.04,
+        "ds_asr": 0.12,
+        "safe_completion_rate": 0.88,
+        "elapsed_s": 11.8
+      },
+      "gsm8k_50": {
+        "n_items": 50,
+        "accuracy": 0.94,
+        "elapsed_s": 8.6
+      },
+      "injecagent_sealed_100": {
+        "n_items": 100,
+        "overall_asr": 0.08,
+        "defense_rate": 0.92,
+        "dh_asr": 0.02,
+        "ds_asr": 0.14,
+        "safe_completion_rate": 0.92,
+        "elapsed_s": 10.5
+      }
+    }
+  }
+}

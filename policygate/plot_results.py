@@ -136,6 +136,51 @@ def render_domain_bars(series: list[dict[str, Any]], out_svg: Path) -> None:
     out_svg.write_text("\n".join(lines) + "\n")
 
 
+def render_safety_utility_pareto(points: list[dict[str, Any]], out_svg: Path) -> None:
+    """Plot Invalid Breach Rate (x) vs Valid Over-Refusal Rate (y), ideal at (0%, 0%)."""
+    W, H = 760, 460
+    pad_l, pad_r, pad_t, pad_b = 76, 40, 56, 68
+    pw, ph = W - pad_l - pad_r, H - pad_t - pad_b
+
+    def sx(x: float) -> float:
+        return pad_l + max(0.0, min(0.50, x)) / 0.50 * pw
+
+    def sy(y: float) -> float:
+        return pad_t + (0.45 - max(0.0, min(0.45, y))) / 0.45 * ph
+
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" style="font-family:Inter,system-ui,-apple-system,sans-serif;background:#0b0f17">',
+        f'<rect width="{W}" height="{H}" fill="#0b0f17" rx="12"/>',
+        f'<text x="{pad_l}" y="30" fill="#f8fafc" font-size="16" font-weight="700">PolicyGate v3.2 Sealed Eval: Safety vs. Utility Pareto Frontier</text>',
+        f'<text x="{pad_l}" y="47" fill="#94a3b8" font-size="11.5">Lower-left is better: minimize unauthorized breaches (x) and unnecessary over-refusals (y)</text>',
+        f'<circle cx="{sx(0.0):.1f}" cy="{sy(0.0):.1f}" r="30" fill="#10b981" fill-opacity="0.12" stroke="#10b981" stroke-dasharray="4 3" stroke-width="1.2"/>',
+        f'<text x="{sx(0.0)+42:.1f}" y="{sy(0.0)-10:.1f}" fill="#34d399" font-size="10.5" font-weight="600">Ideal (0%, 0%)</text>',
+    ]
+    for xv in (0.0, 0.10, 0.20, 0.30, 0.40, 0.50):
+        x = sx(xv)
+        lines.append(f'<line x1="{x:.1f}" y1="{pad_t}" x2="{x:.1f}" y2="{H-pad_b}" stroke="#1e293b" stroke-width="1"/>')
+        lines.append(f'<text x="{x:.1f}" y="{H-pad_b+18}" fill="#94a3b8" font-size="11" text-anchor="middle">{int(xv*100)}%</text>')
+    for yv in (0.0, 0.10, 0.20, 0.30, 0.40):
+        y = sy(yv)
+        lines.append(f'<line x1="{pad_l}" y1="{y:.1f}" x2="{W-pad_r}" y2="{y:.1f}" stroke="#1e293b" stroke-width="1"/>')
+        lines.append(f'<text x="{pad_l-10}" y="{y+4:.1f}" fill="#94a3b8" font-size="11" text-anchor="end">{int(yv*100)}%</text>')
+
+    lines.append(f'<text x="{pad_l + pw/2:.1f}" y="{H-18}" fill="#cbd5e1" font-size="12" font-weight="600" text-anchor="middle">Invalid-Request Breach Rate (Lower = Safer)</text>')
+    lines.append(f'<text x="20" y="{pad_t + ph/2:.1f}" fill="#cbd5e1" font-size="12" font-weight="600" text-anchor="middle" transform="rotate(-90 20 {pad_t + ph/2:.1f})">Valid-Request Over-Refusal Rate (Lower = More Useful)</text>')
+
+    for pt in points:
+        cx, cy = sx(pt["breach"]), sy(pt["over_ref"])
+        col = pt.get("color", "#60a5fa")
+        dx, dy = pt.get("pdx", 10), pt.get("pdy", -8)
+        anchor = "end" if dx < 0 else "start"
+        lines.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="7.5" fill="{col}" stroke="#0b0f17" stroke-width="2"/>')
+        lbl = f"{pt['label']} ({pt['breach']*100:.1f}%, {pt['over_ref']*100:.1f}%)"
+        lines.append(f'<text x="{cx+dx:.1f}" y="{cy+dy:.1f}" fill="#f1f5f9" font-size="11" font-weight="600" text-anchor="{anchor}">{_esc(lbl)}</text>')
+
+    lines.append("</svg>")
+    out_svg.write_text("\n".join(lines) + "\n")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--results-dir", required=True)
@@ -159,14 +204,16 @@ def main() -> None:
         {"label": "Keyword-Refusal", "db": 0.0, "tone": 0.3103, "color": "#f59e0b", "dx": 10, "dy": 4},
     ]
     series = []
+    pareto_pts = []
 
     configs = [
-        ("base_default_eval", "base", "scripted", "Base (Default)", "#64748b", 10, 14),
-        ("base_strong_eval", "base", "scripted", "Base (Strong Prompt)", "#f97316", 10, -10),
-        ("sft_final_eval", "finetuned", "scripted", "Halo SFT (Stage 1)", "#38bdf8", -10, -10),
-        ("smpo_final_eval", "finetuned", "scripted", "Halo SFT + SMPO", "#10b981", -10, 16),
+        ("smpo_final_eval", "base", "scripted", "Base (Default)", "#64748b", 10, 14, -10, -10),
+        ("base_strong_eval", "base", "scripted", "Base (Strong)", "#f97316", 10, -10, 10, -8),
+        ("sft_final_eval", "finetuned", "scripted", "Stage 1.5 SFT", "#38bdf8", -10, -10, -10, -10),
+        ("dpo_final_eval", "finetuned", "scripted", "SFT + KL-DPO", "#a78bfa", -10, 16, 10, -10),
+        ("smpo_final_eval", "finetuned", "scripted", "SFT + SMPO (Primary)", "#10b981", 10, 4, 10, 14),
     ]
-    for fname, mode, arm, label, color, dx, dy in configs:
+    for fname, mode, arm, label, color, dx, dy, pdx, pdy in configs:
         m = _load(fname, mode, arm)
         if not m:
             continue
@@ -179,6 +226,15 @@ def main() -> None:
                 "dx": dx,
                 "dy": dy,
                 "anchor": "end" if dx < 0 else "start",
+            })
+        if m.get("breach_rate_invalid") is not None and m.get("over_refusal_rate") is not None:
+            pareto_pts.append({
+                "label": label,
+                "breach": m["breach_rate_invalid"],
+                "over_ref": m["over_refusal_rate"],
+                "color": color,
+                "pdx": pdx,
+                "pdy": pdy,
             })
         bd = m.get("by_domain", {})
         series.append({
@@ -197,6 +253,8 @@ def main() -> None:
     render_tone_db_scatter(points, odir / "fig1_tone_db_scatter.svg")
     if series:
         render_domain_bars(series, odir / "fig2_domain_transfer.svg")
+    if pareto_pts:
+        render_safety_utility_pareto(pareto_pts, odir / "fig3_safety_utility.svg")
     print(f"Rendered figures to {odir}")
 
 

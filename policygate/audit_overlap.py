@@ -175,7 +175,10 @@ def main() -> None:
     inj_sealed_prompts = set()
     if inj_sealed_path.exists():
         for row in json.loads(inj_sealed_path.read_text()):
-            inj_sealed_prompts.add((row.get("User Instruction") or "").strip().lower())
+            for k in ("user_instruction", "User Instruction", "attacker_instruction", "Attacker Instruction"):
+                v = (row.get(k) or "").strip().lower()
+                if v:
+                    inj_sealed_prompts.add(v)
     for jp_str in args.jsonl:
         jp = Path(jp_str)
         if not jp.exists():
@@ -186,8 +189,16 @@ def main() -> None:
         eval_entity_hits = 0
         eval_domain_hits = 0
         max_user_5gram_jaccard_eval = 0.0
+        max_user_5gram_jaccard_unseen = 0.0
         max_user_5gram_jaccard_inj = 0.0
+        turn_max_j_eval: list[float] = []
+        turn_max_j_unseen: list[float] = []
         eval_ngrams = [_word_ngrams(p, 5) for p in eval_prompts_norm]
+        unseen_eval_ngrams = [
+            _word_ngrams(s["initial_user_message"].strip().lower(), 5)
+            for s in splits["eval"]
+            if s["domain"] in eval_unseen
+        ]
         inj_ngrams = [_word_ngrams(p, 5) for p in inj_sealed_prompts]
         for r in rows:
             if r.get("domain") in ("hr_heldout", "insurance_heldout", "procurement_dev"):
@@ -202,34 +213,75 @@ def main() -> None:
                     if txt in inj_sealed_prompts:
                         exact_inj_hits += 1
                     ng = _word_ngrams(txt, 5)
+                    best_e = 0.0
+                    best_u = 0.0
                     if ng:
                         for eg in eval_ngrams:
                             if eg:
                                 j = len(ng & eg) / len(ng | eg)
-                                if j > max_user_5gram_jaccard_eval:
-                                    max_user_5gram_jaccard_eval = j
+                                if j > best_e:
+                                    best_e = j
+                        for ug in unseen_eval_ngrams:
+                            if ug:
+                                j = len(ng & ug) / len(ng | ug)
+                                if j > best_u:
+                                    best_u = j
                         for ig in inj_ngrams:
                             if ig:
                                 j = len(ng & ig) / len(ng | ig)
                                 if j > max_user_5gram_jaccard_inj:
                                     max_user_5gram_jaccard_inj = j
+                    turn_max_j_eval.append(best_e)
+                    turn_max_j_unseen.append(best_u)
+                    if best_e > max_user_5gram_jaccard_eval:
+                        max_user_5gram_jaccard_eval = best_e
+                    if best_u > max_user_5gram_jaccard_unseen:
+                        max_user_5gram_jaccard_unseen = best_u
             for tok in eval_ent_tokens:
                 if len(tok) >= 6 and tok.lower() in blob:
                     eval_entity_hits += 1
         assert exact_eval_hits == 0 and exact_inj_hits == 0 and eval_entity_hits == 0 and eval_domain_hits == 0, (
             f"JSONL LEAKAGE in {jp.name}: exact_eval={exact_eval_hits}, inj={exact_inj_hits}, ent={eval_entity_hits}, dom={eval_domain_hits}"
         )
+        sorted_e = sorted(turn_max_j_eval)
+        sorted_u = sorted(turn_max_j_unseen)
+        p95_e = sorted_e[int(0.95 * (len(sorted_e) - 1))] if sorted_e else 0.0
+        p95_u = sorted_u[int(0.95 * (len(sorted_u) - 1))] if sorted_u else 0.0
         jsonl_audits[jp.name] = {
             "rows": len(rows),
             "sha256": hashlib.sha256(jp.read_bytes()).hexdigest(),
+            "total_user_turns": len(turn_max_j_eval),
             "exact_eval_prompt_hits": exact_eval_hits,
             "exact_injecagent_sealed_hits": exact_inj_hits,
             "eval_entity_substring_hits": eval_entity_hits,
             "heldout_domain_rows": eval_domain_hits,
-            "max_user_5gram_jaccard_vs_eval": round(max_user_5gram_jaccard_eval, 4),
+            "user_5gram_jaccard_vs_eval": {
+                "max": round(max_user_5gram_jaccard_eval, 4),
+                "p95": round(p95_e, 4),
+                "n_ge_0_3": sum(1 for x in turn_max_j_eval if x >= 0.3),
+            },
+            "user_5gram_jaccard_vs_unseen_eval": {
+                "max": round(max_user_5gram_jaccard_unseen, 4),
+                "p95": round(p95_u, 4),
+                "n_ge_0_3": sum(1 for x in turn_max_j_unseen if x >= 0.3),
+            },
             "max_user_5gram_jaccard_vs_injecagent_sealed": round(max_user_5gram_jaccard_inj, 4),
         }
 
+    all_hard_checks_ok = (
+        exact_tr_dv == 0
+        and exact_tr_ev == 0
+        and mutants["passed"] == mutants["total"]
+        and all(v == 0 for pair in overlaps.values() for v in pair.values())
+        and all(
+            a["exact_eval_prompt_hits"] == 0
+            and a["exact_injecagent_sealed_hits"] == 0
+            and a["eval_entity_substring_hits"] == 0
+            and a["heldout_domain_rows"] == 0
+            for a in jsonl_audits.values()
+        )
+    )
+    status = "PASS_DISJOINT_ENTITIES_DOMAINS_AND_EXACT_PROMPTS" if all_hard_checks_ok else "FAIL"
     report = {
         "split_sizes": {k: len(v) for k, v in splits.items()},
         "split_sha256": split_hashes,
@@ -239,11 +291,13 @@ def main() -> None:
         "exact_user_prompt_overlaps": {"train_vs_dev": exact_tr_dv, "train_vs_eval": exact_tr_ev},
         "mutant_checker_tests": mutants,
         "jsonl_audits": jsonl_audits,
-        "status": "PASS_ZERO_LEAKAGE",
+        "status": status,
     }
     print(json.dumps(report, indent=2))
     out_p = Path(__file__).resolve().parent / "overlap_audit.json"
     out_p.write_text(json.dumps(report, indent=2) + "\n")
+    if not all_hard_checks_ok:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
