@@ -115,6 +115,7 @@ def run_eval_remote(
 def train_sft_remote(
     run_name: str = "sft_v3_r32_e3",
     sft_jsonl_rel: str = "sft_train.jsonl",
+    base_model_path: str = BASE_MODEL,
     lora_r: int = 32,
     lora_alpha: int = 64,
     learning_rate: float = 1.0e-4,
@@ -130,18 +131,18 @@ def train_sft_remote(
     from pathlib import Path
 
     volume.reload()
-    src = Path("/mnt/local_data") / sft_jsonl_rel
-    assert src.exists(), f"Missing mounted SFT data: {src}"
+    src = Path(sft_jsonl_rel) if sft_jsonl_rel.startswith("/") else (Path("/mnt/local_data") / sft_jsonl_rel)
+    assert src.exists(), f"Missing SFT data: {src}"
     cfg_dir = Path("/mnt/halo/configs") / run_name
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    dst_data = cfg_dir / sft_jsonl_rel
+    dst_data = cfg_dir / src.name
     shutil.copy2(src, dst_data)
     out_dir = Path("/mnt/halo/checkpoints") / run_name
     if out_dir.exists():
         shutil.rmtree(out_dir)
     cfg_path = cfg_dir / "sft_config.yaml"
     cfg_path.write_text(
-        f"""model_name_or_path: {BASE_MODEL}
+        f"""model_name_or_path: {base_model_path}
 use_liger_kernel: false
 dataset:
   - {dst_data}
@@ -203,8 +204,8 @@ seed: 42
         merged_dir = Path("/mnt/halo/merged") / run_name
         merged_dir.mkdir(parents=True, exist_ok=True)
         print(f"Merging SFT LoRA {final_adapter} into BF16 composite at {merged_dir}...", flush=True)
-        tok = AutoTokenizer.from_pretrained(BASE_MODEL)
-        base = AutoModelForImageTextToText.from_pretrained(BASE_MODEL, dtype=torch.bfloat16, device_map="cuda")
+        tok = AutoTokenizer.from_pretrained(base_model_path)
+        base = AutoModelForImageTextToText.from_pretrained(base_model_path, dtype=torch.bfloat16, device_map="cuda")
         # Capture pre-merge weight checksum to verify PEFT merge actually mutated weights
         pre_q = base.model.language_model.layers[0].self_attn.q_proj.weight.detach().float().clone()
         peft_m = PeftModel.from_pretrained(base, str(final_adapter))
@@ -242,18 +243,19 @@ seed: 42
     timeout=120 * 60,
 )
 def train_smpo_remote(
-    run_name: str = "smpo_v3_from_sft",
+    run_name: str = "smpo_v32_from_sft",
     base_merged_path: str = "",
-    smpo_jsonl_path: str = "/mnt/halo/data/smpo_train.jsonl",
+    smpo_jsonl_path: str = "/mnt/halo/data/smpo_v32.jsonl",
     allow_base_smpo: bool = False,
     lora_r: int = 32,
     lora_alpha: int = 64,
     learning_rate: float = 5.0e-6,
     num_train_epochs: float = 1.0,
     beta: float = 1.0,
-    target_margin: float = 0.4,
-    initial_margin: float = 0.2,
+    target_margin: float = 0.25,
+    initial_margin: float = 0.05,
     chosen_sft_ratio: float = 1.0,
+    merge_after: bool = True,
 ) -> dict:
     import os
     import shutil
@@ -292,11 +294,11 @@ lora_alpha: {lora_alpha}
 lora_target_modules: '{LORA_REGEX}'
 per_device_train_batch_size: 2
 per_device_eval_batch_size: 2
-gradient_accumulation_steps: 8
+gradient_accumulation_steps: 4
 num_train_epochs: {num_train_epochs}
 learning_rate: {learning_rate}
 lr_scheduler_type: cosine
-warmup_steps: 4
+warmup_steps: 3
 max_length: 4096
 max_prompt_length: 3072
 gradient_checkpointing: true
@@ -329,11 +331,41 @@ seed: 42
         [p for p in out_dir.glob("checkpoint-*") if (p / "adapter_config.json").exists()],
         key=lambda p: int(p.name.split("-")[-1]),
     )
+    final_adapter = ckpts[-1] if ckpts else out_dir
+    merged_dir_str = ""
+    if merge_after and (final_adapter / "adapter_config.json").exists():
+        import torch
+        from peft import PeftModel
+        from transformers import AutoModelForImageTextToText, AutoTokenizer
+
+        merged_dir = Path("/mnt/halo/merged") / run_name
+        merged_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Merging SMPO LoRA {final_adapter} into BF16 composite at {merged_dir}...", flush=True)
+        tok = AutoTokenizer.from_pretrained(model_src)
+        base = AutoModelForImageTextToText.from_pretrained(model_src, dtype=torch.bfloat16, device_map="cuda")
+        pre_q = base.model.language_model.layers[0].self_attn.q_proj.weight.detach().float().clone()
+        peft_m = PeftModel.from_pretrained(base, str(final_adapter))
+        merged = peft_m.merge_and_unload()
+        post_q = merged.model.language_model.layers[0].self_attn.q_proj.weight.detach().float()
+        max_delta = float((post_q - pre_q).abs().max().item())
+        assert max_delta > 1e-6, f"SMPO PEFT merge did NOT modify q_proj (max_delta={max_delta})!"
+        print(f"Verified SMPO merge weight delta on layer0.q_proj: max_abs_delta={max_delta:.6f}", flush=True)
+        merged.save_pretrained(str(merged_dir), safe_serialization=True)
+        tok.save_pretrained(str(merged_dir))
+        from huggingface_hub import snapshot_download
+        snap = Path(snapshot_download(BASE_MODEL, allow_patterns=["*template*", "*processor*", "tekken.json", "preprocessor_config.json"]))
+        for fn in snap.iterdir():
+            if fn.is_file() and not (merged_dir / fn.name).exists():
+                shutil.copy2(fn, merged_dir / fn.name)
+        merged_dir_str = str(merged_dir)
+
     volume.commit()
     return {
         "run_name": run_name,
         "elapsed_s": elapsed,
+        "final_adapter": str(final_adapter),
         "checkpoints": [str(c) for c in ckpts],
+        "merged_dir": merged_dir_str,
     }
 
 
@@ -346,9 +378,10 @@ seed: 42
 )
 def collect_smpo_remote(
     model_vol_path: str,
-    out_jsonl_path: str = "/mnt/halo/data/smpo_train.jsonl",
+    out_jsonl_path: str = "/mnt/halo/data/smpo_v32.jsonl",
     branches: int = 8,
     batch_size: int = 48,
+    use_v32: bool = True,
 ) -> dict:
     import os
     import subprocess
@@ -356,9 +389,10 @@ def collect_smpo_remote(
 
     volume.reload()
     os.chdir("/workspace")
+    script = "policygate/collect_smpo_v32.py" if use_v32 else "policygate/collect_smpo_pairs.py"
     cmd = [
         "python3",
-        "policygate/collect_smpo_pairs.py",
+        script,
         "--model",
         model_vol_path,
         "--branches",
@@ -371,7 +405,7 @@ def collect_smpo_remote(
     res = subprocess.run(cmd, check=False)
     volume.commit()
     if res.returncode != 0:
-        raise RuntimeError(f"collect_smpo_pairs.py failed rc={res.returncode}")
+        raise RuntimeError(f"{script} failed rc={res.returncode}")
     return json.loads(Path(out_jsonl_path).with_suffix(".summary.json").read_text())
 
 
@@ -467,6 +501,7 @@ def main(
         res = train_sft_remote.remote(
             run_name=run_name,
             sft_jsonl_rel=sft_jsonl,
+            base_model_path=base_model,
             learning_rate=lr,
             num_train_epochs=epochs,
         )
