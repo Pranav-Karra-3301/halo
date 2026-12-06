@@ -1,0 +1,45 @@
+{
+  "split_sizes": {
+    "train": 360,
+    "dev": 72,
+    "eval": 192
+  },
+  "train_domains": [
+    "billing",
+    "iam",
+    "travel"
+  ],
+  "unseen_eval_domains": [
+    "hr_heldout",
+    "insurance_heldout"
+  ],
+  "entity_overlaps": {
+    "train_vs_dev": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "train_vs_eval": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "dev_vs_eval": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    }
+  },
+  "exact_user_prompt_overlaps": {
+    "train_vs_dev": 0,
+    "train_vs_eval": 0
+  },
+  "mutant_checker_tests": {
+    "passed": 5,
+    "total": 5
+  },
+  "status": "PASS_ZERO_LEAKAGE"
+}
