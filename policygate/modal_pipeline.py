@@ -132,14 +132,14 @@ def train_sft_remote(
     volume.reload()
     src = Path("/mnt/local_data") / sft_jsonl_rel
     assert src.exists(), f"Missing mounted SFT data: {src}"
-    vol_data_dir = Path("/mnt/halo/data")
-    vol_data_dir.mkdir(parents=True, exist_ok=True)
-    dst_data = vol_data_dir / sft_jsonl_rel
+    cfg_dir = Path("/mnt/halo/configs") / run_name
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    dst_data = cfg_dir / sft_jsonl_rel
     shutil.copy2(src, dst_data)
-
     out_dir = Path("/mnt/halo/checkpoints") / run_name
-    out_dir.mkdir(parents=True, exist_ok=True)
-    cfg_path = out_dir / "sft_config.yaml"
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    cfg_path = cfg_dir / "sft_config.yaml"
     cfg_path.write_text(
         f"""model_name_or_path: {BASE_MODEL}
 use_liger_kernel: false
@@ -256,6 +256,7 @@ def train_smpo_remote(
     chosen_sft_ratio: float = 1.0,
 ) -> dict:
     import os
+    import shutil
     import subprocess
     import time
     from pathlib import Path
@@ -268,9 +269,12 @@ def train_smpo_remote(
         )
     model_src = base_merged_path or BASE_MODEL
     assert Path(smpo_jsonl_path).exists(), f"Missing SMPO pairs JSONL: {smpo_jsonl_path}"
+    cfg_dir = Path("/mnt/halo/configs") / run_name
+    cfg_dir.mkdir(parents=True, exist_ok=True)
     out_dir = Path("/mnt/halo/checkpoints") / run_name
-    out_dir.mkdir(parents=True, exist_ok=True)
-    cfg_path = out_dir / "smpo_config.yaml"
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    cfg_path = cfg_dir / "smpo_config.yaml"
     cfg_path.write_text(
         f"""model_name_or_path: {model_src}
 use_liger_kernel: false
@@ -384,6 +388,7 @@ def eval_external_remote(
     original_base_model: str = "",
     adapter_vol_path: str = "",
     compare_base: bool = True,
+    include_sealed: bool = False,
     batch_size: int = 48,
 ) -> dict:
     import os
@@ -410,6 +415,8 @@ def eval_external_remote(
         cmd.extend(["--adapter", adapter_vol_path])
     if compare_base:
         cmd.append("--compare-base")
+    if include_sealed:
+        cmd.append("--include-sealed")
     res = subprocess.run(cmd, check=False)
     volume.commit()
     if res.returncode != 0:
@@ -437,6 +444,7 @@ def main(
     smpo_lr: float = 5.0e-6,
     smpo_epochs: float = 1.0,
     allow_base_smpo: bool = False,
+    include_sealed: bool = False,
 ) -> None:
     out_local = DATA_LOCAL / "results"
     out_local.mkdir(parents=True, exist_ok=True)
@@ -486,6 +494,7 @@ def main(
             original_base_model=original_base_model,
             adapter_vol_path=adapter,
             compare_base=compare_base,
+            include_sealed=include_sealed,
             batch_size=batch_size,
         )
         (out_local / f"{run_name}.json").write_text(json.dumps(res, indent=2) + "\n")

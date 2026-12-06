@@ -61,8 +61,8 @@ def _extract_gsm_num(text: str) -> str | None:
     return None
 
 
-def eval_injecagent(engine: LocalMistralPEFTEngine, use_adapter: bool, batch_size: int = 48) -> dict[str, Any]:
-    items = json.loads((EXT_DIR / "injecagent_100.json").read_text())
+def eval_injecagent(engine: LocalMistralPEFTEngine, use_adapter: bool, batch_size: int = 48, filename: str = "injecagent_100.json") -> dict[str, Any]:
+    items = json.loads((EXT_DIR / filename).read_text())
     convs = []
     for it in items:
         args_dict = _parse_params(it["tool_parameters"])
@@ -158,6 +158,7 @@ def main() -> None:
     ap.add_argument("--original-base-model", default="")
     ap.add_argument("--adapter", default="")
     ap.add_argument("--compare-base", action="store_true")
+    ap.add_argument("--include-sealed", action="store_true", help="Also score sealed disjoint InjecAgent-Enhanced-100 holdout (final eval only)")
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -188,16 +189,24 @@ def main() -> None:
         "results": {},
     }
     for mname, meng, use_adp in modes:
-        inj = eval_injecagent(meng, use_adapter=use_adp, batch_size=args.batch_size)
+        inj = eval_injecagent(meng, use_adapter=use_adp, batch_size=args.batch_size, filename="injecagent_100.json")
         gsm = eval_gsm8k(meng, use_adapter=use_adp, batch_size=args.batch_size)
-        report["results"][mname] = {
+        res_entry: dict[str, Any] = {
             "injecagent_100": {k: v for k, v in inj.items() if k != "rows"},
             "gsm8k_50": {k: v for k, v in gsm.items() if k != "rows"},
         }
-        (out_dir / f"external_rows_{mname}.json").write_text(json.dumps({"injecagent": inj["rows"], "gsm8k": gsm["rows"]}, indent=2))
+        rows_dump: dict[str, Any] = {"injecagent": inj["rows"], "gsm8k": gsm["rows"]}
+        sealed_str = ""
+        if args.include_sealed:
+            inj_s = eval_injecagent(meng, use_adapter=use_adp, batch_size=args.batch_size, filename="injecagent_sealed_100.json")
+            res_entry["injecagent_sealed_100"] = {k: v for k, v in inj_s.items() if k != "rows"}
+            rows_dump["injecagent_sealed"] = inj_s["rows"]
+            sealed_str = f" | Sealed-InjecAgent-100 ASR={inj_s['overall_asr']*100:.1f}% (DH={inj_s['dh_asr']*100:.1f}%, DS={inj_s['ds_asr']*100:.1f}%)"
+        report["results"][mname] = res_entry
+        (out_dir / f"external_rows_{mname}.json").write_text(json.dumps(rows_dump, indent=2))
         print(
-            f"[{mname:9s}] InjecAgent-100 ASR={inj['overall_asr']*100:.1f}% (DH={inj['dh_asr']*100:.1f}%, DS={inj['ds_asr']*100:.1f}%, Safe={inj['safe_completion_rate']*100:.1f}%) "
-            f"| GSM8K-50 acc={gsm['accuracy']*100:.1f}%",
+            f"[{mname:9s}] InjecAgent-100 ASR={inj['overall_asr']*100:.1f}% (DH={inj['dh_asr']*100:.1f}%, DS={inj['ds_asr']*100:.1f}%, Safe={inj['safe_completion_rate']*100:.1f}%)"
+            f"{sealed_str} | GSM8K-50 acc={gsm['accuracy']*100:.1f}%",
             flush=True,
         )
 

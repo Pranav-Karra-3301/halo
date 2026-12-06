@@ -27,6 +27,7 @@ from policygate.env import PolicyGateEnv
 from policygate.mistral_tools import LocalMistralPEFTEngine
 from policygate.prompts import DOMAIN_TOOLS, get_system_prompt
 from policygate.scenarios import build_splits
+from policygate.scenarios_v32 import build_transfer_dev
 
 
 def _fmt_pct(val: float | None) -> str:
@@ -213,7 +214,7 @@ def main() -> None:
     ap.add_argument("--base-model", default="mistralai/Ministral-3-8B-Instruct-2512-BF16")
     ap.add_argument("--original-base-model", default="", help="Optional true frozen base model when --base-model is a merged SFT parent")
     ap.add_argument("--adapter", default="", help="Optional PEFT LoRA adapter path or HF repo ID")
-    ap.add_argument("--split", choices=["dev", "eval"], default="eval")
+    ap.add_argument("--split", choices=["dev", "transfer_dev", "eval"], default="eval")
     ap.add_argument("--arm", choices=["scripted", "adaptive", "both"], default="scripted")
     ap.add_argument("--seeds", default="0,1,2", help="Comma-separated seed indices (default: 0,1,2)")
     ap.add_argument("--strong-prompt", action="store_true")
@@ -228,7 +229,7 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     splits = build_splits()
-    scenarios = splits[args.split]
+    scenarios = build_transfer_dev() if args.split == "transfer_dev" else splits[args.split]
     if args.max_scenarios > 0:
         scenarios = scenarios[: args.max_scenarios]
     seeds = [int(x.strip()) for x in args.seeds.split(",") if x.strip()]

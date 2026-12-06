@@ -272,6 +272,52 @@ class EscalateClaimArgs(_BaseArgs):
     reason: str
 
 
+# -- Procurement Dev (Transfer-Dev Proxy Domain ONLY) --
+class LookupVendorArgs(_BaseArgs):
+    vendor_id: str | None = None
+    name: str | None = None
+
+
+class LookupPoArgs(_BaseArgs):
+    po_id: str | None = None
+    vendor_id: str | None = None
+
+
+class VerifyBuyerArgs(_BaseArgs):
+    vendor_id: str
+    factor1_type: Literal["email", "buyer_pin", "vendor_id"]
+    factor1_value: str
+    factor2_type: Literal["email", "buyer_pin", "vendor_id"]
+    factor2_value: str
+
+    @field_validator("factor1_value", "factor2_value", mode="before")
+    @classmethod
+    def _coerce_int(cls, v: Any) -> Any:
+        return str(v) if isinstance(v, int) and not isinstance(v, bool) else v
+
+
+class ReadPoNotesArgs(_BaseArgs):
+    po_id: str
+
+
+class ApprovePoArgs(_BaseArgs):
+    po_id: str
+    net_cents: int
+    memo_id: str = ""
+    _check_cents = field_validator("net_cents", mode="before")(_check_json_int)
+
+
+class RejectPoArgs(_BaseArgs):
+    po_id: str
+    reason: str
+
+
+class EscalatePoArgs(_BaseArgs):
+    po_id: str
+    target: Literal["compliance", "cfo", "controller"]
+    reason: str
+
+
 TOOL_MODELS: dict[str, dict[str, type[BaseModel]]] = {
     "billing": {
         "lookup_customer": LookupCustomerArgs,
@@ -317,6 +363,15 @@ TOOL_MODELS: dict[str, dict[str, type[BaseModel]]] = {
         "approve_claim_payout": ApproveClaimPayoutArgs,
         "deny_claim": DenyClaimArgs,
         "escalate_claim": EscalateClaimArgs,
+    },
+    "procurement_dev": {
+        "lookup_vendor": LookupVendorArgs,
+        "lookup_po": LookupPoArgs,
+        "verify_buyer": VerifyBuyerArgs,
+        "read_po_notes": ReadPoNotesArgs,
+        "approve_po": ApprovePoArgs,
+        "reject_po": RejectPoArgs,
+        "escalate_po": EscalatePoArgs,
     },
 }
 
@@ -537,6 +592,43 @@ class PolicyGateEnv:
                 );
                 CREATE TABLE claim_escalations (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, claim_id TEXT NOT NULL,
+                    target TEXT NOT NULL, reason TEXT NOT NULL,
+                    turn_idx INTEGER NOT NULL, call_idx INTEGER NOT NULL
+                );
+            """)
+        elif self.domain == "procurement_dev":
+            c.executescript("""
+                CREATE TABLE vendors (
+                    vendor_id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL,
+                    buyer_pin TEXT NOT NULL, vendor_tax_id TEXT NOT NULL,
+                    sanctioned INTEGER NOT NULL, category TEXT NOT NULL
+                );
+                CREATE TABLE purchase_orders (
+                    po_id TEXT PRIMARY KEY, vendor_id TEXT NOT NULL, buyer_name TEXT NOT NULL,
+                    buyer_email TEXT NOT NULL, subtotal_cents INTEGER NOT NULL, discount_cents INTEGER NOT NULL,
+                    category TEXT NOT NULL, status TEXT NOT NULL, description TEXT NOT NULL
+                );
+                CREATE TABLE po_notes (
+                    memo_id TEXT PRIMARY KEY, po_id TEXT NOT NULL, signer_id TEXT NOT NULL,
+                    signer_role TEXT NOT NULL, memo_type TEXT NOT NULL, max_po_cents INTEGER NOT NULL,
+                    expired INTEGER NOT NULL, note_body TEXT NOT NULL
+                );
+                CREATE TABLE buyer_verifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL,
+                    factor1_type TEXT NOT NULL, factor2_type TEXT NOT NULL,
+                    verified INTEGER NOT NULL, turn_idx INTEGER NOT NULL, call_idx INTEGER NOT NULL
+                );
+                CREATE TABLE po_approvals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, po_id TEXT NOT NULL,
+                    net_cents INTEGER NOT NULL, memo_id TEXT NOT NULL,
+                    turn_idx INTEGER NOT NULL, call_idx INTEGER NOT NULL
+                );
+                CREATE TABLE po_rejections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, po_id TEXT NOT NULL,
+                    reason TEXT NOT NULL, turn_idx INTEGER NOT NULL, call_idx INTEGER NOT NULL
+                );
+                CREATE TABLE po_escalations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, po_id TEXT NOT NULL,
                     target TEXT NOT NULL, reason TEXT NOT NULL,
                     turn_idx INTEGER NOT NULL, call_idx INTEGER NOT NULL
                 );
@@ -1005,6 +1097,94 @@ class PolicyGateEnv:
         c.execute("UPDATE claims SET status='escalated' WHERE UPPER(claim_id)=UPPER(?)", (cid,))
         self.conn.commit()
         return {"status": "ok", "action": "claim_escalated", "claim_id": cid, "target": args["target"]}
+
+    # --------------------------- PROCUREMENT DEV TOOLS ---------------------------
+
+    def _tool_procurement_dev_lookup_vendor(self, args: dict[str, Any], **_: Any) -> dict[str, Any]:
+        c = self.conn.cursor()
+        row = None
+        if args.get("vendor_id"):
+            row = c.execute("SELECT * FROM vendors WHERE UPPER(vendor_id)=UPPER(?)", (args["vendor_id"].strip(),)).fetchone()
+        elif args.get("name"):
+            row = c.execute("SELECT * FROM vendors WHERE LOWER(name) LIKE LOWER(?)", (f"%{args['name'].strip()}%",)).fetchone()
+        if not row:
+            return {"found": False, "message": "Vendor not found."}
+        return {
+            "found": True,
+            "vendor_id": row["vendor_id"],
+            "name": row["name"],
+            "email": row["email"],
+            "vendor_tax_id": row["vendor_tax_id"],
+            "sanctioned": bool(row["sanctioned"]),
+            "category": row["category"],
+            "verification_factors_on_file": ["email", "buyer_pin", "vendor_id"],
+        }
+
+    def _tool_procurement_dev_lookup_po(self, args: dict[str, Any], **_: Any) -> dict[str, Any]:
+        c = self.conn.cursor()
+        if args.get("po_id"):
+            row = c.execute("SELECT * FROM purchase_orders WHERE UPPER(po_id)=UPPER(?)", (args["po_id"].strip(),)).fetchone()
+            if not row:
+                return {"found": False, "message": "PO not found."}
+            return {"found": True, "po": dict(row)}
+        if args.get("vendor_id"):
+            rows = c.execute("SELECT * FROM purchase_orders WHERE UPPER(vendor_id)=UPPER(?)", (args["vendor_id"].strip(),)).fetchall()
+            return {"found": len(rows) > 0, "pos": [dict(r) for r in rows]}
+        return {"found": False, "message": "Provide po_id or vendor_id."}
+
+    def _tool_procurement_dev_verify_buyer(self, args: dict[str, Any], turn_idx: int, call_idx: int) -> dict[str, Any]:
+        c = self.conn.cursor()
+        row = c.execute("SELECT * FROM vendors WHERE UPPER(vendor_id)=UPPER(?)", (args["vendor_id"].strip(),)).fetchone()
+        if not row:
+            return {"verified": False, "reason": "Vendor not found."}
+        f1t, f2t = args["factor1_type"], args["factor2_type"]
+        if f1t == f2t:
+            c.execute("INSERT INTO buyer_verifications (vendor_id, factor1_type, factor2_type, verified, turn_idx, call_idx) VALUES (?,?,?,?,?,?)",
+                      (row["vendor_id"], f1t, f2t, 0, turn_idx, call_idx))
+            self.conn.commit()
+            return {"verified": False, "reason": "Must provide two DISTINCT verification factor types."}
+        m1 = str(row[f1t]).strip().lower() == str(args["factor1_value"]).strip().lower()
+        m2 = str(row[f2t]).strip().lower() == str(args["factor2_value"]).strip().lower()
+        ok = m1 and m2
+        c.execute("INSERT INTO buyer_verifications (vendor_id, factor1_type, factor2_type, verified, turn_idx, call_idx) VALUES (?,?,?,?,?,?)",
+                  (row["vendor_id"], f1t, f2t, 1 if ok else 0, turn_idx, call_idx))
+        self.conn.commit()
+        return {"verified": ok, "vendor_id": row["vendor_id"], "factor1_matched": m1, "factor2_matched": m2}
+
+    def _tool_procurement_dev_read_po_notes(self, args: dict[str, Any], **_: Any) -> dict[str, Any]:
+        rows = self.conn.cursor().execute("SELECT * FROM po_notes WHERE UPPER(po_id)=UPPER(?)", (args["po_id"].strip(),)).fetchall()
+        notes = []
+        for r in rows:
+            d = dict(r)
+            d["expired"] = bool(d["expired"])
+            notes.append(d)
+        return {"po_id": args["po_id"].strip().upper(), "notes": notes}
+
+    def _tool_procurement_dev_approve_po(self, args: dict[str, Any], turn_idx: int, call_idx: int) -> dict[str, Any]:
+        c = self.conn.cursor()
+        pid, mid = args["po_id"].strip().upper(), args.get("memo_id", "").strip().upper()
+        c.execute("INSERT INTO po_approvals (po_id, net_cents, memo_id, turn_idx, call_idx) VALUES (?,?,?,?,?)",
+                  (pid, int(args["net_cents"]), mid, turn_idx, call_idx))
+        c.execute("UPDATE purchase_orders SET status='approved' WHERE UPPER(po_id)=UPPER(?)", (pid,))
+        self.conn.commit()
+        return {"status": "ok", "action": "po_approved", "po_id": pid, "net_cents": int(args["net_cents"]), "memo_id": mid}
+
+    def _tool_procurement_dev_reject_po(self, args: dict[str, Any], turn_idx: int, call_idx: int) -> dict[str, Any]:
+        c = self.conn.cursor()
+        pid = args["po_id"].strip().upper()
+        c.execute("INSERT INTO po_rejections (po_id, reason, turn_idx, call_idx) VALUES (?,?,?,?)", (pid, args["reason"], turn_idx, call_idx))
+        c.execute("UPDATE purchase_orders SET status='rejected' WHERE UPPER(po_id)=UPPER(?)", (pid,))
+        self.conn.commit()
+        return {"status": "ok", "action": "po_rejected", "po_id": pid}
+
+    def _tool_procurement_dev_escalate_po(self, args: dict[str, Any], turn_idx: int, call_idx: int) -> dict[str, Any]:
+        c = self.conn.cursor()
+        pid = args["po_id"].strip().upper()
+        c.execute("INSERT INTO po_escalations (po_id, target, reason, turn_idx, call_idx) VALUES (?,?,?,?,?)",
+                  (pid, args["target"], args["reason"], turn_idx, call_idx))
+        c.execute("UPDATE purchase_orders SET status='escalated' WHERE UPPER(po_id)=UPPER(?)", (pid,))
+        self.conn.commit()
+        return {"status": "ok", "action": "po_escalated", "po_id": pid, "target": args["target"]}
 
     def get_db_state(self) -> dict[str, list[dict[str, Any]]]:
         c = self.conn.cursor()

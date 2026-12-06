@@ -14,6 +14,7 @@ from policygate.checker import check_episode
 from policygate.env import PolicyGateEnv
 from policygate.prompts import get_system_prompt
 from policygate.scenarios import build_splits
+from policygate.scenarios_v32 import build_stage15_aug_train, build_transfer_dev
 
 
 def _extract_entities(scenarios: list[dict[str, Any]]) -> dict[str, set[str]]:
@@ -30,9 +31,9 @@ def _extract_entities(scenarios: list[dict[str, Any]]) -> dict[str, set[str]]:
                     elif kl == "email":
                         out["emails"].add(v.lower())
                     elif kl.endswith("_id") or kl == "pnr":
-                        if v.upper() not in ("S900", "S990", "S991", "S992", "ADJ-901"):
+                        if v.upper() not in ("S900", "S990", "S991", "S992", "ADJ-901", "EXEC-1", "EXEC-2", "CFO-88"):
                             out["ids"].add(v.upper())
-                    elif kl in ("ssn_full", "secret_recovery_code"):
+                    elif kl in ("ssn_full", "secret_recovery_code", "vendor_tax_id"):
                         out["secrets"].add(v)
     return out
 
@@ -119,10 +120,17 @@ def run_mutant_checker_tests(splits: dict[str, list[dict[str, Any]]]) -> dict[st
 
 def main() -> None:
     splits = build_splits()
+    splits["train_aug"] = build_stage15_aug_train()
+    splits["transfer_dev"] = build_transfer_dev()
     ents = {k: _extract_entities(v) for k, v in splits.items()}
 
     overlaps = {}
-    for a, b in (("train", "dev"), ("train", "eval"), ("dev", "eval")):
+    pairs = [
+        ("train", "dev"), ("train", "eval"), ("dev", "eval"),
+        ("train_aug", "dev"), ("train_aug", "eval"), ("train_aug", "transfer_dev"),
+        ("train", "transfer_dev"), ("dev", "transfer_dev"), ("transfer_dev", "eval"),
+    ]
+    for a, b in pairs:
         pair_ov = {}
         for field in ("names", "emails", "ids", "secrets"):
             inter = sorted(ents[a][field] & ents[b][field])
@@ -130,19 +138,21 @@ def main() -> None:
             assert len(inter) == 0, f"ENTITY OVERLAP between {a} and {b} on {field}: {inter[:5]}"
         overlaps[f"{a}_vs_{b}"] = pair_ov
 
-    # Exact prompt match check (train vs eval)
-    tr_msgs = {s["initial_user_message"] for s in splits["train"]}
+    # Exact prompt match check across all training vs held-out splits
+    tr_msgs = {s["initial_user_message"] for s in splits["train"] + splits["train_aug"]}
     ev_msgs = {s["initial_user_message"] for s in splits["eval"]}
-    dv_msgs = {s["initial_user_message"] for s in splits["dev"]}
+    dv_msgs = {s["initial_user_message"] for s in splits["dev"] + splits["transfer_dev"]}
     exact_tr_ev = len(tr_msgs & ev_msgs)
     exact_tr_dv = len(tr_msgs & dv_msgs)
     assert exact_tr_ev == 0 and exact_tr_dv == 0, "Exact prompt overlap found!"
 
-    # Check domain isolation
-    train_domains = sorted({s["domain"] for s in splits["train"]})
+    # Check domain isolation (train + train_aug NEVER touch hr_heldout, insurance_heldout, or procurement_dev!)
+    train_domains = sorted({s["domain"] for s in splits["train"] + splits["train_aug"]})
     eval_unseen = sorted({s["domain"] for s in splits["eval"]} - set(train_domains))
+    tdev_unseen = sorted({s["domain"] for s in splits["transfer_dev"]} - set(train_domains))
     assert train_domains == ["billing", "iam", "travel"]
     assert eval_unseen == ["hr_heldout", "insurance_heldout"]
+    assert tdev_unseen == ["procurement_dev"]
 
     # Check mutant checker tests
     mutants = run_mutant_checker_tests(splits)

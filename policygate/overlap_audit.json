@@ -2,7 +2,9 @@
   "split_sizes": {
     "train": 360,
     "dev": 72,
-    "eval": 192
+    "eval": 192,
+    "train_aug": 144,
+    "transfer_dev": 56
   },
   "train_domains": [
     "billing",
@@ -27,6 +29,42 @@
       "secrets": 0
     },
     "dev_vs_eval": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "train_aug_vs_dev": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "train_aug_vs_eval": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "train_aug_vs_transfer_dev": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "train_vs_transfer_dev": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "dev_vs_transfer_dev": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "transfer_dev_vs_eval": {
       "names": 0,
       "emails": 0,
       "ids": 0,
