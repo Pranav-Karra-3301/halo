@@ -4,19 +4,29 @@ metrics, folded across the world once per log."""
 import inspect
 import logging
 from functools import cached_property
+from types import SimpleNamespace
 from typing import ClassVar
 
 import datasets
 import torch
+import torch.nn as nn
 from transformers import Trainer
 from trl import SFTTrainer
 from trl.trainer.utils import entropy_from_logits
 
+from halo.callbacks.gradient_checkpointing_plan import (
+    GradientCheckpointingPlanCallback,
+    build_single_gpu_adaptive_checkpointing_callback,
+)
 from halo.distributed.context_parallel.sequence_chunks import cp_local_targets, cp_shift_against_full_labels
-from halo.kernels.logprobs import LABEL_IGNORE_INDEX
+from halo.kernels.head_cross_entropy import fused_chunked_head_ce_sum, fused_head_ce_enabled
+from halo.kernels.logprobs import LABEL_IGNORE_INDEX, shift_labels_left
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
-from halo.models.introspection.unwrapping import base_transformers_model
+from halo.models.head_transform import resolve_head_transform
+from halo.models.introspection.module_tree import hidden_state_backbone
+from halo.models.introspection.unwrapping import base_transformers_model, find_peft_model
+from halo.models.lora_fast_linear import install_fused_lora_linear
 from halo.models.moe.balancing import expert_load_token_weights
 from halo.models.moe.config_fields import require_router_aux_loss_coef
 from halo.models.mtp.acceptance import MTP_ACCEPTANCE_GREEDY, MTP_ACCEPTANCE_TV, MTP_SCORED_POSITIONS, MTP_TOP1
@@ -25,10 +35,13 @@ from halo.trainers.construction.ctor_slots import get_ctor_arg, get_ctor_config,
 from halo.trainers.construction.trainer_rules import reject_cp_packed_collator, reject_multi_document_collator
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
 from halo.trainers.metrics.world_metrics import WorldMetrics
+from halo.trainers.parallelism.grad_clipping import is_clipping_enabled
 
 logger = logging.getLogger(__name__)
 
 _CTOR_POSITIONS = resolve_ctor_positions(SFTTrainer, "model", "args", "data_collator", "train_dataset")
+_MULTIMODAL_INPUT_KEYS = ("pixel_values", "pixel_values_videos", "mm_encoder_outputs", "image_grid_thw", "video_grid_thw")
+_PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 
 
 def _hand_trl_a_row_stand_in(ctor_args: tuple, kwargs: dict) -> tuple[tuple, dict, torch.utils.data.Dataset | None]:
@@ -148,6 +161,188 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         self._configure_distributed_modes()
 
         self._loss_metrics = {"train": WorldMetrics(), "eval": WorldMetrics()}
+        self._fused_head_cache = {}
+        self._adaptive_gc_callback = None
+        if not self._fsdp_wrapped and not self.parallelism_config.is_tp_mode:
+            install_fused_lora_linear(self.model)
+        self._install_single_gpu_deferred_clip()
+        self._install_adaptive_single_gpu_gc()
+
+    def _install_adaptive_single_gpu_gc(self) -> None:
+        if any(isinstance(cb, GradientCheckpointingPlanCallback) for cb in self.callback_handler.callbacks):
+            return
+        cb = build_single_gpu_adaptive_checkpointing_callback(
+            self.args, self.model, self.parallelism_config, type(self)
+        )
+        if cb is not None:
+            self._adaptive_gc_callback = cb
+            self.add_callback(cb)
+
+    def _install_single_gpu_deferred_clip(self) -> None:
+        """On single-GPU dense runs, defer the clip scale into ``AdamWBF16.step`` instead of issuing a second pass over
+        every gradient tensor, preserving stock ``clip_grad_norm_`` norm and coefficient rounding bit for bit."""
+        cfg = self.parallelism_config
+        if (
+            cfg.world_size != 1
+            or cfg.has_ep_group
+            or cfg.is_tp_mode
+            or cfg.is_cp_mode
+            or cfg.is_pp_mode
+            or self._fsdp_wrapped
+            or self._accelerate_manages_fsdp
+            or self._accelerate_manages_ddp
+            or getattr(self, "_qlora_dp_sync", False)
+        ):
+            return
+        base_clip = self.accelerator.clip_grad_norm_
+
+        def single_gpu_clip_grad_norm_(parameters, max_norm, norm_type=2):
+            if norm_type != 2:
+                return base_clip(parameters, max_norm, norm_type)
+            params = list(parameters.parameters() if hasattr(parameters, "parameters") else parameters)
+            grads = [p.grad for p in params if p.grad is not None]
+            if not grads:
+                return torch.tensor(0.0)
+            first_device = grads[0].device
+            if first_device.type != "cuda" or any(
+                type(g) is not torch.Tensor or g.device != first_device for g in grads
+            ):
+                return base_clip(params, max_norm, norm_type)
+            # Match torch.nn.utils.clip_grad_norm_ exact L2 norm and clip-coefficient rounding.
+            norms = torch._foreach_norm(grads, 2.0)
+            total_norm = torch.linalg.vector_norm(torch.stack(norms), 2.0)
+            if not is_clipping_enabled(max_norm):
+                return total_norm
+            clip_coef = (float(max_norm) / (total_norm + 1e-6)).clamp(max=1.0)
+            deferred = self._grad_scale_deferring_optimizer(params)
+            if deferred is not None:
+                deferred.defer_grad_scale(clip_coef)
+            else:
+                torch._foreach_mul_(grads, clip_coef)
+            return total_norm
+
+        self.accelerator.clip_grad_norm_ = single_gpu_clip_grad_norm_
+
+    def _resolve_fused_head_spec(self, model: nn.Module):
+        """Cached ``(backbone, head, head_transform)`` when direct backbone + chunked Triton CE is exact, else None."""
+        cache = getattr(self, "_fused_head_cache", None)
+        if cache is None:
+            cache = self._fused_head_cache = {}
+        key = id(model)
+        if key in cache:
+            return cache[key]
+        spec = None
+        try:
+            base = base_transformers_model(model)
+            text_cfg = base.config.get_text_config() if hasattr(base, "config") else None
+            if getattr(text_cfg, "num_nextn_predict_layers", 0):
+                cache[key] = None
+                return None
+            peft_model = find_peft_model(model)
+            if peft_model is not None and getattr(peft_model, "prompt_encoder", None):
+                cache[key] = None
+                return None
+            head = base.get_output_embeddings() if hasattr(base, "get_output_embeddings") else None
+            backbone = hidden_state_backbone(base) if head is not None else None
+            if (
+                head is None
+                or backbone is None
+                or backbone is base
+                or not isinstance(head, nn.Linear)
+                or type(head).forward is not nn.Linear.forward
+                or type(head.weight) not in _PLAIN_TENSOR_TYPES
+                or (head.bias is not None and type(head.bias) not in _PLAIN_TENSOR_TYPES)
+                or any(getattr(m, "base_layer", None) is head for m in base.modules())
+                or bool(head._forward_hooks or head._forward_pre_hooks or head._backward_hooks)
+                or bool(model._forward_hooks or model._forward_pre_hooks)
+                or bool(base._forward_hooks or base._forward_pre_hooks)
+            ):
+                cache[key] = None
+                return None
+            transform = resolve_head_transform(base)
+            spec = (backbone, head, transform)
+        except (TypeError, ValueError, AttributeError):
+            spec = None
+        cache[key] = spec
+        return spec
+
+    def _can_use_fused_head_loss(self, model, inputs, labels, cp_shard, prediction_loss_only) -> bool:
+        if (
+            not fused_head_ce_enabled()
+            or cp_shard is not None
+            or model is None
+            or labels is None
+            or not labels.is_cuda
+            or self.LOSS_READS_LOGITS
+            or getattr(self.args, "use_liger_kernel", False)
+            or getattr(self.args, "loss_type", "nll") != "nll"
+            or getattr(self, "aux_loss_enabled", False)
+            or getattr(self, "label_smoother", None) is not None
+            or getattr(self, "compute_loss_func", None) is not None
+            or inputs.get(TREE_ATTENTION_KEY) is not None
+            or inputs.get("shift_labels") is not None
+            or inputs.get("logits_to_keep", 0) != 0
+            or any(inputs.get(k) is not None for k in _MULTIMODAL_INPUT_KEYS)
+        ):
+            return False
+        if not self.model.training and (
+            getattr(self, "compute_metrics", None) is not None
+            or getattr(self, "preprocess_logits_for_metrics", None) is not None
+            or prediction_loss_only is False
+        ):
+            return False
+        return self._resolve_fused_head_spec(model) is not None
+
+    def _compute_fused_head_loss(self, model, inputs, labels, num_items_in_batch):
+        backbone, head, transform = self._resolve_fused_head_spec(model)
+        backbone_inputs = {k: v for k, v in inputs.items() if k not in ("labels", "num_items_in_batch")}
+        with self.accelerator.autocast():
+            outputs = backbone(**backbone_inputs)
+            hidden = outputs.last_hidden_state
+            if hidden.shape[0] == 1:
+                flat_hidden = hidden[0, :-1, :]
+                flat_targets = labels[0, 1:]
+            else:
+                flat_hidden = hidden.reshape(-1, hidden.shape[-1])
+                flat_targets = shift_labels_left(labels).reshape(-1)
+            loss_sum, correct_sum = fused_chunked_head_ce_sum(
+                flat_hidden,
+                head.weight,
+                head.bias,
+                flat_targets,
+                hidden_scale=transform.hidden_scale,
+                logit_scale=transform.logit_scale,
+                softcap=transform.softcap,
+                vocab_size=transform.vocab_size,
+                frozen_head=not head.weight.requires_grad,
+                compute_accuracy=True,
+            )
+            valid_tokens = (flat_targets != LABEL_IGNORE_INDEX).sum().to(torch.float32)
+            if getattr(self, "model_accepts_loss_kwargs", False) and num_items_in_batch is not None:
+                denom = (
+                    num_items_in_batch.to(device=loss_sum.device, dtype=torch.float32)
+                    if torch.is_tensor(num_items_in_batch)
+                    else float(num_items_in_batch)
+                )
+                loss = loss_sum / denom
+                if self.args.average_tokens_across_devices:
+                    if self.args.n_gpu > 1:
+                        hf_loss_scale = self.args.n_gpu
+                    else:
+                        hf_loss_scale = self.accelerator.num_processes // self.get_tp_size()
+                    loss = loss * hf_loss_scale
+            else:
+                loss = torch.where(valid_tokens > 0, loss_sum / valid_tokens.clamp(min=1.0), loss_sum * 0.0)
+            token_accuracy = torch.where(
+                valid_tokens > 0, correct_sum / valid_tokens.clamp(min=1.0), correct_sum.new_zeros(())
+            )
+        fused_outputs = SimpleNamespace(
+            loss=loss,
+            logits=None,
+            token_accuracy=token_accuracy,
+            aux_loss=None,
+        )
+        return loss, fused_outputs
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Under CP, the wrapper's loss on this rank's chunk. Metrics are recorded for the once-per-log flush, where
@@ -161,9 +356,14 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             self._pad_to_cp_multiple(inputs)
         # Set aside: HF pops the labels under a label smoother or a compute_loss_func.
         labels = inputs.get("labels")
+        adaptive_gc = getattr(self, "_adaptive_gc_callback", None)
+        if adaptive_gc is not None and any(inputs.get(k) is not None for k in _MULTIMODAL_INPUT_KEYS):
+            adaptive_gc.mark_multimodal()
         if cp_shard is not None:
             # No num_items_in_batch: per-token loss scaling is wrong under CP.
             loss, outputs = Trainer.compute_loss(self, model, inputs, return_outputs=True)
+        elif self._can_use_fused_head_loss(model, inputs, labels, cp_shard, prediction_loss_only):
+            loss, outputs = self._compute_fused_head_loss(model, inputs, labels, num_items_in_batch)
         else:
             self._add_trl_forward_inputs(inputs, prediction_loss_only)
             tree_plan = inputs.get(TREE_ATTENTION_KEY)
