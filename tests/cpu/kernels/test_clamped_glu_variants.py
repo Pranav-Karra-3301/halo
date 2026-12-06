@@ -15,7 +15,9 @@ from halo.kernels.fused_glu import (
     clamped_silu_mul_eager,
     gptoss_glu_eager,
     resolve_clamped_glu_mul,
+    resolve_softcapped_glu_mul,
     silu_then_clamp_mul_eager,
+    softcapped_silu_mul_eager,
 )
 from tests.common.fake_cuda import CudaLike
 
@@ -214,6 +216,52 @@ def test_the_family_resolver_fuses_a_silu_gate_and_keeps_the_clamps_on_any_other
     eager = resolve_clamped_glu_mul(F.gelu, limit, clamp_activated=clamp_activated)
     activated = F.gelu(gate).clamp(max=limit) if clamp_activated else F.gelu(gate.clamp(max=limit))
     torch.testing.assert_close(eager(gate, up), activated * up.clamp(-limit, limit), rtol=0, atol=0)
+
+
+def test_softcapped_silu_math_and_resolver_match_eager():
+    """Softcapped SwiGLU (Inkling 2): sigmoid sees raw gate; tanh softcaps bound the gate factor and up."""
+    gate, up = _grid(4.0)
+    gate, up = gate.float(), up.float()
+    dout = torch.linspace(-1.0, 1.0, gate.numel(), dtype=torch.float32)
+    gate_cap, up_cap = 4.0, 25.0
+
+    # Analytic derivatives matching _glu_bwd_kernel's _SOFTCAPPED_SILU branch.
+    tg = torch.tanh(gate / gate_cap)
+    tu = torch.tanh(up / up_cap)
+    g_cap, u_cap = gate_cap * tg, up_cap * tu
+    s = torch.sigmoid(gate)
+    out = g_cap * s * u_cap
+    dgate = dout * u_cap * s * ((1.0 - tg * tg) + g_cap * (1.0 - s))
+    dup = dout * (g_cap * s) * (1.0 - tu * tu)
+
+    eg, eu = gate.clone().requires_grad_(True), up.clone().requires_grad_(True)
+    eout = softcapped_silu_mul_eager(eg, eu, gate_cap, up_cap)
+    (eout * dout).sum().backward()
+    torch.testing.assert_close(out, eout.detach(), rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(dgate, eg.grad, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(dup, eu.grad, rtol=1e-6, atol=1e-6)
+
+    combine = GluCombine.softcapped_silu(gate_cap, up_cap)
+    assert combine.name == "softcapped_silu"
+    torch.testing.assert_close(combine(gate, up), eout.detach(), rtol=0, atol=0)
+    torch.testing.assert_close(combine.packed(torch.cat([gate, up], dim=-1)), eout.detach(), rtol=0, atol=0)
+
+    class _Softcap(torch.nn.Module):
+        def __init__(self, cap: float):
+            super().__init__()
+            self.softcap = cap
+
+    class _Module(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_softcap = _Softcap(gate_cap)
+            self.up_softcap = _Softcap(up_cap)
+
+        def forward(self, g, u):
+            return softcapped_silu_mul_eager(g, u, self.gate_softcap.softcap, self.up_softcap.softcap)
+
+    assert resolve_softcapped_glu_mul(_Module()) == combine
+    assert resolve_softcapped_glu_mul(F.silu) is None
 
 
 if __name__ == "__main__":

@@ -242,12 +242,14 @@ def fused_head_ce_sum(
     targets: torch.Tensor,
     *,
     frozen_head: bool = False,
+    reduction: str = "sum",
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """The fp32 cross-entropy summed over the rows of ``hidden`` under ``transform.project(head, hidden)``, and each
-    supervised row's argmax (``-1`` when ignored), through Liger's fused linear cross-entropy: a loop over row chunks,
-    each a head GEMM and a Triton cross-entropy kernel that writes the gradients in the forward, so no ``[N, V]`` logits
-    plane exists. A logit scale needs a bias-free head; the softcap runs in the cross-entropy kernel. ``frozen_head``
-    leaves the head out of the graph, as Liger keys the weight gradient on the weight's ``requires_grad``."""
+    """The fp32 cross-entropy over the rows of ``hidden`` under ``transform.project(head, hidden)`` (summed by
+    default, or reduced per ``reduction``), and each supervised row's argmax (``-1`` when ignored), through Liger's
+    fused linear cross-entropy: a loop over row chunks, each a head GEMM and a Triton cross-entropy kernel that writes
+    the gradients in the forward, so no ``[N, V]`` logits plane exists. A logit scale needs a bias-free head; the
+    softcap runs in the cross-entropy kernel. ``frozen_head`` leaves the head out of the graph, as Liger keys the
+    weight gradient on the weight's ``requires_grad``."""
     weight, bias = transform.kept_rows(head.weight, head.bias)
     if frozen_head:
         weight, bias = weight.detach(), None if bias is None else bias.detach()
@@ -260,7 +262,7 @@ def fused_head_ce_sum(
         targets,
         bias,
         ignore_index=LABEL_IGNORE_INDEX,
-        reduction="sum",
+        reduction=reduction,
         softcap=transform.softcap,
         accum_dtype=torch.float32,
         return_predicted_tokens=True,

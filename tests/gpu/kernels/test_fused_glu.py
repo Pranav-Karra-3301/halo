@@ -19,6 +19,7 @@ from halo.kernels.fused_glu import (
     gptoss_glu_eager,
     silu_mul_eager,
     silu_then_clamp_mul_eager,
+    softcapped_silu_mul_eager,
 )
 from tests.common.harness import gpu_test_main, record_check
 from tests.common.numerics import max_abs_rel_err
@@ -236,6 +237,7 @@ def test_the_switch_runs_every_combine_eagerly_on_cuda():
         GluCombine.clamped_silu(LIMIT): clamped_silu_mul_eager(gate, up, LIMIT),
         GluCombine.clamped_silu(LIMIT, clamp_activated=True): silu_then_clamp_mul_eager(gate, up, LIMIT),
         GluCombine.gptoss(ALPHA, LIMIT): gptoss_glu_eager(gate, up, ALPHA, LIMIT),
+        GluCombine.softcapped_silu(4.0, 25.0): softcapped_silu_mul_eager(gate, up, 4.0, 25.0),
     }
     assert {combine.name for combine in eager_forms} == {
         "silu",
@@ -243,6 +245,7 @@ def test_the_switch_runs_every_combine_eagerly_on_cuda():
         "clamped_silu",
         "silu_then_clamp",
         "gptoss",
+        "softcapped_silu",
     }
 
     def no_kernel(*_args):
@@ -281,6 +284,33 @@ def test_one_compile_serves_every_row_count():
     for rows in (1, 17, 33, 48, 1025):
         run(rows)
     assert [_compiled_binaries(kernel) for kernel in kernels] == warm, "a row count compiled a new binary"
+
+
+def test_softcapped_silu_matches_eager_and_packed():
+    """Inkling 2's unequal gate/up softcaps: separate and packed forms match eager in fp32 and bf16."""
+    gate_cap, up_cap = 4.0, 25.0
+    combine = GluCombine.softcapped_silu(gate_cap, up_cap)
+    for dtype, tol in ((torch.float32, 1e-5), (torch.bfloat16, 2e-2)):
+        for width in (1152, 5):
+            generator = torch.Generator(device="cuda").manual_seed(width)
+            for n in (1, 333, 4099):
+                base = torch.randn(n, 2 * width, generator=generator, device="cuda", dtype=dtype) * 10
+                grad = torch.randn(n, width, generator=generator, device="cuda", dtype=dtype)
+                ref = base.clone().requires_grad_(True)
+                expected = softcapped_silu_mul_eager(*ref.chunk(2, dim=-1), gate_cap, up_cap)
+                expected.backward(grad)
+
+                packed = base.clone().requires_grad_(True)
+                packed_out = combine.packed(packed)
+                packed_out.backward(grad)
+                assert max_abs_rel_err(packed_out, expected) < tol
+                assert max_abs_rel_err(packed.grad, ref.grad) < tol
+
+                g, u = (half.contiguous().requires_grad_(True) for half in base.chunk(2, dim=-1))
+                sep_out = combine(g, u)
+                sep_out.backward(grad)
+                assert torch.equal(packed_out, sep_out)
+                assert torch.equal(packed.grad, torch.cat([g.grad, u.grad], dim=-1))
 
 
 def test_large_numel_int64_offset():
@@ -344,6 +374,7 @@ def run(ctx) -> dict:
         test_up_plus_one_is_all_that_separates_the_two_pre_activation_variants,
     )
     record_check(checks, "one_compile_serves_every_row_count", test_one_compile_serves_every_row_count)
+    record_check(checks, "softcapped_silu_matches_eager_and_packed", test_softcapped_silu_matches_eager_and_packed)
     record_check(
         checks, "the_switch_runs_every_combine_eagerly_on_cuda", test_the_switch_runs_every_combine_eagerly_on_cuda
     )
