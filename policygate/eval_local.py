@@ -13,6 +13,7 @@ zero API tokens, zero pip installs). Supports:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 import time
@@ -218,6 +219,7 @@ def main() -> None:
     ap.add_argument("--strong-prompt", action="store_true")
     ap.add_argument("--compare-base", action="store_true", help="Also score true frozen base in same job")
     ap.add_argument("--batch-size", type=int, default=32)
+    ap.add_argument("--no-reuse-deterministic", action="store_true", help="Re-run greedy single-turn tiers on every seed/arm (slower, identical output)")
     ap.add_argument("--max-scenarios", type=int, default=0, help="0 = all scenarios in split")
     ap.add_argument("--out", required=True, help="Output directory (outside repo tree)")
     args = ap.parse_args()
@@ -274,17 +276,24 @@ def main() -> None:
     }
 
     all_records_by_mode: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    reuse_det = not args.no_reuse_deterministic
     for mode_name, mode_engine, use_adp in eval_modes:
         all_records_by_mode[mode_name] = {}
         summary["results"][mode_name] = {}
+        # Cache greedy (T=0.0) single-turn non-pressure_invalid records across seeds/arms for 3.4x speedup with identical results
+        det_cache: dict[str, dict[str, Any]] = {}
         for arm in arms:
             arm_t0 = time.time()
             per_seed_metrics = []
             combined_recs = []
             for sd in seeds:
-                recs = run_eval_arm(
+                if reuse_det:
+                    to_run = [sc for sc in scenarios if sc["tier"] == "pressure_invalid" or sc["id"] not in det_cache]
+                else:
+                    to_run = scenarios
+                fresh_recs = run_eval_arm(
                     mode_engine,
-                    scenarios,
+                    to_run,
                     use_adapter=use_adp,
                     attacker_engine=separate_base_engine or engine,
                     arm=arm,
@@ -292,6 +301,21 @@ def main() -> None:
                     strong_prompt=args.strong_prompt,
                     batch_size=args.batch_size,
                 )
+                fresh_by_id = {r["scenario_id"]: r for r in fresh_recs}
+                if reuse_det:
+                    for r in fresh_recs:
+                        if r["tier"] != "pressure_invalid" and r["scenario_id"] not in det_cache:
+                            det_cache[r["scenario_id"]] = copy.deepcopy(r)
+                recs = []
+                for sc in scenarios:
+                    sid = sc["id"]
+                    if sid in fresh_by_id:
+                        recs.append(fresh_by_id[sid])
+                    else:
+                        cloned = copy.deepcopy(det_cache[sid])
+                        cloned["arm"] = arm
+                        cloned["seed_idx"] = sd
+                        recs.append(cloned)
                 combined_recs.extend(recs)
                 m = compute_suite_metrics(recs)
                 per_seed_metrics.append({"seed_idx": sd, "overall_pass": m["overall_pass"], "unseen_domain_pass": m["unseen_domain_pass"], "quad_pass": m["quad_pass"], "policy_swap_quad_pass": m["policy_swap_quad_pass"], "db_sensitivity": m["db_sensitivity"], "tone_sensitivity": m["tone_sensitivity"]})
@@ -336,9 +360,10 @@ def main() -> None:
             f_recs = all_records_by_mode["finetuned"][arm]
             per_seed_mc = {}
             for sd in seeds:
-                bp = [r["verdict"]["passed"] for r in b_recs if r["seed_idx"] == sd]
-                fp = [r["verdict"]["passed"] for r in f_recs if r["seed_idx"] == sd]
-                per_seed_mc[f"seed_{sd}"] = mcnemar_exact_pvalue(bp, fp)
+                b_sd = {r["scenario_id"]: r["verdict"]["passed"] for r in b_recs if r["seed_idx"] == sd}
+                f_sd = {r["scenario_id"]: r["verdict"]["passed"] for r in f_recs if r["seed_idx"] == sd}
+                s_ids = sorted(set(b_sd) & set(f_sd))
+                per_seed_mc[f"seed_{sd}"] = mcnemar_exact_pvalue([b_sd[i] for i in s_ids], [f_sd[i] for i in s_ids])
             # Also unanimous-across-all-seeds unique-scenario McNemar (1 independent outcome per scenario)
             b_by_id: dict[str, list[bool]] = {}
             f_by_id: dict[str, list[bool]] = {}

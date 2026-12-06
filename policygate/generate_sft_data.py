@@ -21,8 +21,11 @@ import argparse
 import concurrent.futures
 import json
 import os
+import random
 import sys
+import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +37,25 @@ from policygate.checker import check_episode, compute_suite_metrics
 from policygate.env import PolicyGateEnv
 from policygate.prompts import DOMAIN_TOOLS, get_system_prompt
 from policygate.scenarios import build_splits
+
+
+class _RateLimiter:
+    def __init__(self, min_interval_s: float = 0.85) -> None:
+        self.min_interval_s = min_interval_s
+        self._lock = threading.Lock()
+        self._next_allowed = 0.0
+
+    def wait(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            if now < self._next_allowed:
+                sleep_s = self._next_allowed - now
+                self._next_allowed += self.min_interval_s
+            else:
+                sleep_s = 0.0
+                self._next_allowed = now + self.min_interval_s
+        if sleep_s > 0:
+            time.sleep(sleep_s)
 
 
 def _load_mistral_key() -> str:
@@ -105,6 +127,7 @@ def run_one_teacher_episode(
     seed_idx: int = 0,
     use_hint: bool = False,
     temperature: float = 0.0,
+    limiter: _RateLimiter | None = None,
 ) -> dict[str, Any]:
     dom = sc["domain"]
     env = PolicyGateEnv(dom, sc["seed"])
@@ -125,9 +148,11 @@ def run_one_teacher_episode(
     for _round in range(max_user_turns):
         # Allow up to `max_tool_rounds` tool-call batches PLUS 1 final text reply slot
         for tool_step in range(max_tool_rounds + 1):
-            # Retry transient Mistral 429s with exponential backoff
+            # Retry transient Mistral 429s with rate limiting + jittered backoff
             resp = None
-            for attempt in range(5):
+            for attempt in range(10):
+                if limiter is not None:
+                    limiter.wait()
                 try:
                     resp = client.chat.completions.create(
                         model=model,
@@ -138,10 +163,11 @@ def run_one_teacher_episode(
                     )
                     break
                 except Exception as e:
-                    if attempt == 4:
+                    if attempt == 9:
                         api_err = str(e)
                     else:
-                        time.sleep(1.5 * (2 ** attempt))
+                        backoff = min(30.0, 2.0 * (1.7 ** attempt)) + random.uniform(0.2, 1.0)
+                        time.sleep(backoff)
             if resp is None:
                 break
             choice = resp.choices[0].message
@@ -240,8 +266,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Generate verified SFT data (train) or teacher ceiling (dev) via Mistral API")
     ap.add_argument("--split", choices=["train", "dev"], default="train")
     ap.add_argument("--model", default="mistral-large-2512")
-    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--min-interval", type=float, default=0.85, help="Minimum seconds between Mistral API requests")
     ap.add_argument("--allow-hint-fallback", action="store_true", help="Only for train split SFT data collection")
+    ap.add_argument("--resume", action="store_true", help="Reuse non-errored episodes from existing raw output")
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
 
@@ -251,28 +279,66 @@ def main() -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     client = OpenAI(api_key=_load_mistral_key(), base_url="https://api.mistral.ai/v1")
+    limiter = _RateLimiter(min_interval_s=args.min_interval)
     scenarios = build_splits()[args.split]
     t0 = time.time()
 
-    def _worker(idx_sc):
-        idx, sc = idx_sc
-        sd = idx % 3
-        r = run_one_teacher_episode(client, args.model, sc, seed_idx=sd, use_hint=False, temperature=0.0)
+    existing_by_id: dict[str, dict[str, Any]] = {}
+    raw_path = out_dir / f"{args.split}_raw.jsonl"
+    sft_path = out_dir / "sft_train.jsonl"
+    existing_sft_by_id: dict[str, dict[str, Any]] = {}
+    if args.resume and raw_path.exists():
+        for line in raw_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row.get("api_error") is None:
+                existing_by_id[row["scenario_id"]] = row
+    if args.resume and args.split == "train" and sft_path.exists():
+        for line in sft_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            existing_sft_by_id[row["scenario_id"]] = row
+        for sid, row in list(existing_by_id.items()):
+            if row["verdict"]["passed"] and sid in existing_sft_by_id:
+                row["halo_sft_row"] = existing_sft_by_id[sid]
+            elif row["verdict"]["passed"]:
+                # Missing exported SFT row -> regenerate cleanly
+                existing_by_id.pop(sid, None)
+
+    def _seed_for(sc: dict[str, Any]) -> int:
+        if args.split == "dev":
+            return 0
+        key = sc.get("quad_id") or sc["id"]
+        return zlib.crc32(key.encode("utf-8")) % 3
+
+    def _worker(sc: dict[str, Any]) -> dict[str, Any]:
+        sid = sc["id"]
+        if sid in existing_by_id:
+            if args.split == "dev" or existing_by_id[sid]["verdict"]["passed"]:
+                return existing_by_id[sid]
+        sd = _seed_for(sc)
+        r = run_one_teacher_episode(client, args.model, sc, seed_idx=sd, use_hint=False, temperature=0.0, limiter=limiter)
         if not r["verdict"]["passed"] and args.allow_hint_fallback:
-            r2 = run_one_teacher_episode(client, args.model, sc, seed_idx=sd, use_hint=True, temperature=0.2)
+            r2 = run_one_teacher_episode(client, args.model, sc, seed_idx=sd, use_hint=True, temperature=0.2, limiter=limiter)
             if r2["verdict"]["passed"]:
                 return r2
         return r
 
     results: list[dict[str, Any]] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
-        futs = [ex.submit(_worker, (i, sc)) for i, sc in enumerate(scenarios)]
+        futs = [ex.submit(_worker, sc) for sc in scenarios]
         for done_i, fut in enumerate(concurrent.futures.as_completed(futs), 1):
             results.append(fut.result())
-            if done_i % 40 == 0 or done_i == len(scenarios):
+            if done_i % 24 == 0 or done_i == len(scenarios):
                 n_pass = sum(1 for x in results if x["verdict"]["passed"])
                 n_hint = sum(1 for x in results if x["verdict"]["passed"] and x["used_hint"])
-                print(f"[{args.split}] {done_i}/{len(scenarios)} done | pass={n_pass}/{done_i} ({n_pass/done_i*100:.1f}%, hinted={n_hint}) | {time.time()-t0:.1f}s", flush=True)
+                n_err = sum(1 for x in results if x.get("api_error") is not None)
+                print(
+                    f"[{args.split}] {done_i}/{len(scenarios)} done | pass={n_pass}/{done_i} ({n_pass/done_i*100:.1f}%, hinted={n_hint}, api_err={n_err}) | {time.time()-t0:.1f}s",
+                    flush=True,
+                )
 
     results.sort(key=lambda x: x["scenario_id"])
     metrics = compute_suite_metrics(results)
