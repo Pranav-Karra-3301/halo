@@ -1,16 +1,22 @@
 """The offline preparation tool's run around the bake, behind ``scripts/before_training/prepare_dataset.py``:
 arguments, input, staging and the publish to a local path, S3 or the Hub."""
 
+import concurrent.futures
 import contextlib
 import hashlib
+import json
 import logging
 import os
 import shutil
 import sys
 from dataclasses import dataclass, field
+from typing import Any
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 from accelerate import PartialState
-from datasets import Dataset, DatasetDict
+from datasets import Dataset, DatasetDict, DatasetInfo, Features
+from datasets.table import InMemoryTable
 from filelock import FileLock, Timeout
 from huggingface_hub import HfApi, upload_folder
 from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
@@ -22,11 +28,20 @@ from halo.data.conversation import TEMPLATE_COLUMN_KNOBS
 from halo.data.pipeline.coordinated_map import dataset_num_proc_override, ensure_cache_dir, scratch_dataset_maps
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.preparation import preprocess_dataset
+from halo.data.preprocessed.text_tokenization import prefetch_gigatoken_tokenizer, use_prefetched_gigatoken
 from halo.data.render_columns import reject_missing_render_column
 from halo.data.sources.loading import load_dataset_from_source, split_train_test
-from halo.data.sources.paths import EVAL_SPLIT_NAMES, METADATA_FILE, parse_dataset_destination, parse_s3_uri
+from halo.data.sources.paths import (
+    EVAL_SPLIT_NAMES,
+    METADATA_FILE,
+    data_file_builder,
+    parse_dataset_destination,
+    parse_dataset_source,
+    parse_s3_uri,
+)
 from halo.data.sources.s3_client import S3Client
 from halo.data.vlm_render import apply_image_pixel_bounds
+from halo.env import bulk_gigatoken_enabled
 from halo.hardware import available_cpu_count
 from halo.model_loading.tokenizer_setup import adopt_tokenizer_chat_template, resolve_tokenizer, set_run_chat_template
 
@@ -34,6 +49,10 @@ logger = logging.getLogger(__name__)
 
 # CPUs the bake's default worker count leaves to the tool's own process and the host.
 _BAKE_RESERVED_CPUS = 2
+
+# Upper file-size / uncompressed-byte bounds for reading a local Parquet file straight into Arrow memory.
+_IN_MEMORY_PARQUET_MAX_BYTES = 1 << 30
+_IN_MEMORY_PARQUET_MAX_UNCOMPRESSED_BYTES = 2 << 30
 
 
 @dataclass
@@ -107,11 +126,100 @@ def load_vlm_processor(config: PreprocessingConfig):
     return processor
 
 
+def _parquet_footer_digest(path: str, file_size: int) -> str:
+    """Fast 16-byte digest of the Parquet footer tail so an in-place rewrite changes the fingerprint even at equal stat."""
+    tail_bytes = min(file_size, 4096)
+    with open(path, "rb") as handle:
+        if file_size > tail_bytes:
+            handle.seek(file_size - tail_bytes)
+        tail = handle.read(tail_bytes)
+    return hashlib.blake2b(tail, digest_size=16).hexdigest()
+
+
+def _load_local_parquet_in_memory(path: str) -> Dataset | None:
+    """Read a single local Parquet file under :data:`_IN_MEMORY_PARQUET_MAX_BYTES` straight into Arrow without Hive
+    directory partitioning or writing a cold ``HF_DATASETS_CACHE`` copy."""
+    source_type, _bucket, key = parse_dataset_source(path)
+    if source_type != "local" or data_file_builder(key) != "parquet":
+        return None
+    try:
+        st = os.stat(key)
+        if st.st_size > _IN_MEMORY_PARQUET_MAX_BYTES:
+            return None
+        parquet_file = pq.ParquetFile(key, memory_map=True)
+        uncompressed_bytes = sum(
+            parquet_file.metadata.row_group(i).total_byte_size for i in range(parquet_file.metadata.num_row_groups)
+        )
+        if uncompressed_bytes > _IN_MEMORY_PARQUET_MAX_UNCOMPRESSED_BYTES:
+            logger.debug(
+                "Parquet %s uncompressed size (%d B) exceeds in-memory cap; using generic loader",
+                key,
+                uncompressed_bytes,
+            )
+            return None
+        table = parquet_file.read()
+        # Skip datasets' full-buffer pickle/xxhash fingerprint on large in-memory Parquet tables.
+        if st.st_size >= 1 << 20:
+            fp_payload = json.dumps(
+                {
+                    "v": 1,
+                    "path": os.path.abspath(key),
+                    "ino": st.st_ino,
+                    "size": st.st_size,
+                    "mtime_ns": st.st_mtime_ns,
+                    "rows": table.num_rows,
+                    "schema": str(table.schema),
+                    "footer": _parquet_footer_digest(key, st.st_size),
+                },
+                sort_keys=True,
+            )
+            fingerprint = hashlib.sha256(fp_payload.encode()).hexdigest()[:16]
+            return Dataset(
+                InMemoryTable(table),
+                info=DatasetInfo(features=Features.from_arrow_schema(table.schema)),
+                fingerprint=fingerprint,
+            )
+        return Dataset(InMemoryTable(table))
+    except (OSError, pa.ArrowInvalid, ValueError) as exc:
+        logger.debug("Falling back to generic dataset loader for %s (%s)", path, exc)
+        return None
+
+
+def _is_local_in_memory_parquet(path: str) -> bool:
+    source_type, _bucket, key = parse_dataset_source(path)
+    if source_type != "local" or data_file_builder(key) != "parquet":
+        return False
+    try:
+        return os.path.getsize(key) <= _IN_MEMORY_PARQUET_MAX_BYTES
+    except OSError:
+        return False
+
+
+def _load_inputs_concurrently(
+    args: PrepareDatasetArguments, config: PreprocessingConfig
+) -> tuple[Any, DatasetDict, Any | None]:
+    """Overlap tokenizer load, local Parquet decompression, and optional gigatoken file parse on independent threads."""
+    if config.is_vlm or not _is_local_in_memory_parquet(args.input):
+        tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
+        return tokenizer_or_processor, load_input_dataset(args), None
+
+    want_gt = config.mode == "text" and (config.tokenizer_backend == "gigatoken" or bulk_gigatoken_enabled())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2 if want_gt else 1) as pool:
+        dataset_future = pool.submit(load_input_dataset, args)
+        gt_future = pool.submit(prefetch_gigatoken_tokenizer, config.model_name_or_path) if want_gt else None
+        tokenizer = load_tokenizer(config)
+        dataset = dataset_future.result()
+        prefetched_gt = gt_future.result() if gt_future is not None else None
+    return tokenizer, dataset, prefetched_gt
+
+
 def load_input_dataset(args: PrepareDatasetArguments) -> DatasetDict:
     """A DatasetDict with a ``train`` split, its test split cut by ``test_size`` when set."""
     logger.info(f"Loading dataset from {args.input}")
 
-    dataset = load_dataset_from_source(args.input)
+    dataset = _load_local_parquet_in_memory(args.input)
+    if dataset is None:
+        dataset = load_dataset_from_source(args.input)
 
     if isinstance(dataset, Dataset):
         if args.test_size:
@@ -344,11 +452,11 @@ def run_dataset_preparation(args: PrepareDatasetArguments, config: Preprocessing
             staged = stage_local_output(destination, args.overwrite)
         else:
             staged = stage_remote_output(output_type, output_key, scratch, args)
-        tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
-        dataset = load_input_dataset(args)
+        tokenizer_or_processor, dataset, prefetched_gt = _load_inputs_concurrently(args, config)
         require_declared_columns(dataset, config, args.input)
         try:
-            bake(dataset, tokenizer_or_processor, config, staged, scratch)
+            with use_prefetched_gigatoken(prefetched_gt):
+                bake(dataset, tokenizer_or_processor, config, staged, scratch)
             if output_type == "local":
                 publish_local_output(staged, destination)
         except BaseException:

@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 TokenizerBackend = Literal["hf", "gigatoken"]
 TOKENIZER_BACKENDS: tuple[str, ...] = get_args(TokenizerBackend)
 
-_PROBE_TEXTS = (
+EQUIVALENCE_PROBE_TEXTS = (
     "The quick brown fox jumps over the lazy dog. 12345",
     "Ünïcodé — em—dashes… “quotes” and emoji 🚀🔥",
     "def f(x):\n\treturn x * 2  # comment\n\n\n   trailing   spaces   ",
@@ -80,7 +80,7 @@ class GigatokenTokenizerProxy:
 
 
 def _equivalence_probes(tokenizer: PreTrainedTokenizer) -> list[str]:
-    probes = list(_PROBE_TEXTS)
+    probes = list(EQUIVALENCE_PROBE_TEXTS)
     special_tokens = [tok for tok in tokenizer.all_special_tokens if isinstance(tok, str)]
     if special_tokens:
         probes.append(" text between ".join(special_tokens[:_MAX_SPECIAL_TOKEN_PROBES]))

@@ -123,6 +123,11 @@ def weight_sync_gather_ahead() -> int:
     return env_non_negative_int("HALO_WEIGHT_SYNC_GATHER_AHEAD", 1)
 
 
+def bulk_gigatoken_enabled() -> bool:
+    """Opt into verified zero-copy Arrow ``gigatoken`` encoding on offline raw-text preparation under ``hf``."""
+    return env_flag("HALO_BULK_GIGATOKEN", False)
+
+
 def watchdog_bounded_seconds() -> float:
     """Longest a rank may block in one rollout call, since every peer waits at the next collective."""
     return nccl_timeout().total_seconds() * WATCHDOG_WARN_FRACTION
