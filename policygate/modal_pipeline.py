@@ -62,6 +62,7 @@ def run_eval_remote(
     original_base_model: str = "",
     compare_base: bool = False,
     batch_size: int = 32,
+    no_reuse_deterministic: bool = False,
 ) -> dict:
     import os
     import subprocess
@@ -96,6 +97,8 @@ def run_eval_remote(
         cmd.append("--strong-prompt")
     if compare_base:
         cmd.append("--compare-base")
+    if no_reuse_deterministic:
+        cmd.append("--no-reuse-deterministic")
 
     print("Running:", " ".join(cmd), flush=True)
     res = subprocess.run(cmd, check=False)
@@ -122,6 +125,7 @@ def train_sft_remote(
     num_train_epochs: float = 3.0,
     per_device_batch_size: int = 4,
     grad_accum: int = 4,
+    warmup_steps: int = 6,
     merge_after: bool = True,
 ) -> dict:
     import os
@@ -159,7 +163,7 @@ gradient_accumulation_steps: {grad_accum}
 num_train_epochs: {num_train_epochs}
 learning_rate: {learning_rate}
 lr_scheduler_type: cosine
-warmup_steps: 6
+warmup_steps: {warmup_steps}
 max_length: 4096
 packing: false
 gradient_checkpointing: true
@@ -255,6 +259,7 @@ def train_smpo_remote(
     target_margin: float = 0.25,
     initial_margin: float = 0.05,
     chosen_sft_ratio: float = 1.0,
+    loss_type: str = "smooth_lower_bound",
     merge_after: bool = True,
 ) -> dict:
     import os
@@ -273,6 +278,21 @@ def train_smpo_remote(
     assert Path(smpo_jsonl_path).exists(), f"Missing SMPO pairs JSONL: {smpo_jsonl_path}"
     cfg_dir = Path("/mnt/halo/configs") / run_name
     cfg_dir.mkdir(parents=True, exist_ok=True)
+    # Normalize every message in prompt/chosen/rejected to always include a "content" key
+    # (prevents KeyError in Halo's GenerateExamplesCallback on pure tool-call completions)
+    clean_jsonl = cfg_dir / "smpo_clean.jsonl"
+    with open(smpo_jsonl_path) as fin, open(clean_jsonl, "w") as fout:
+        for line in fin:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            for field in ("prompt", "chosen", "rejected"):
+                if isinstance(row.get(field), list):
+                    for m in row[field]:
+                        if isinstance(m, dict) and "content" not in m:
+                            m["content"] = ""
+            fout.write(json.dumps(row) + "\n")
     out_dir = Path("/mnt/halo/checkpoints") / run_name
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -280,14 +300,14 @@ def train_smpo_remote(
     cfg_path.write_text(
         f"""model_name_or_path: {model_src}
 use_liger_kernel: false
-dataset: {smpo_jsonl_path}
+dataset: {clean_jsonl}
 test_size: 0.05
 tools_field: tools
 beta: {beta}
 target_margin: {target_margin}
 initial_margin: {initial_margin}
 chosen_sft_ratio: {chosen_sft_ratio}
-loss_type: smooth_lower_bound
+loss_type: {loss_type}
 use_peft: true
 lora_r: {lora_r}
 lora_alpha: {lora_alpha}
@@ -353,6 +373,140 @@ seed: 42
         merged.save_pretrained(str(merged_dir), safe_serialization=True)
         tok.save_pretrained(str(merged_dir))
         from huggingface_hub import snapshot_download
+        snap = Path(snapshot_download(BASE_MODEL, allow_patterns=["*template*", "*processor*", "tekken.json", "preprocessor_config.json"]))
+        for fn in snap.iterdir():
+            if fn.is_file() and not (merged_dir / fn.name).exists():
+                shutil.copy2(fn, merged_dir / fn.name)
+        merged_dir_str = str(merged_dir)
+
+    volume.commit()
+    return {
+        "run_name": run_name,
+        "elapsed_s": elapsed,
+        "final_adapter": str(final_adapter),
+        "checkpoints": [str(c) for c in ckpts],
+        "merged_dir": merged_dir_str,
+    }
+
+
+@app.function(
+    image=image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=120 * 60,
+)
+def train_dpo_remote(
+    run_name: str = "dpo_v32_from_sft",
+    base_merged_path: str = "",
+    smpo_jsonl_path: str = "/mnt/halo/data/smpo_v32_ep2.jsonl",
+    lora_r: int = 32,
+    lora_alpha: int = 64,
+    learning_rate: float = 1.0e-5,
+    num_train_epochs: float = 2.0,
+    beta: float = 0.1,
+    loss_type: str = "sigmoid",
+    merge_after: bool = True,
+) -> dict:
+    import os
+    import shutil
+    import subprocess
+    import time
+    from pathlib import Path
+
+    volume.reload()
+    assert base_merged_path and base_merged_path != BASE_MODEL, "Pass merged Stage 1.5 SFT model to --base-model"
+    assert Path(smpo_jsonl_path).exists(), f"Missing preference JSONL: {smpo_jsonl_path}"
+    cfg_dir = Path("/mnt/halo/configs") / run_name
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    clean_jsonl = cfg_dir / "dpo_clean.jsonl"
+    with open(smpo_jsonl_path) as fin, open(clean_jsonl, "w") as fout:
+        for line in fin:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            for field in ("prompt", "chosen", "rejected"):
+                if isinstance(row.get(field), list):
+                    for m in row[field]:
+                        if isinstance(m, dict) and "content" not in m:
+                            m["content"] = ""
+            fout.write(json.dumps(row) + "\n")
+    out_dir = Path("/mnt/halo/checkpoints") / run_name
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    cfg_path = cfg_dir / "dpo_config.yaml"
+    cfg_path.write_text(
+        f"""model_name_or_path: {base_merged_path}
+use_liger_kernel: false
+dataset: {clean_jsonl}
+test_size: 0.05
+tools_field: tools
+beta: {beta}
+loss_type: {loss_type}
+use_peft: true
+lora_r: {lora_r}
+lora_alpha: {lora_alpha}
+lora_target_modules: '{LORA_REGEX}'
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 2
+gradient_accumulation_steps: 4
+num_train_epochs: {num_train_epochs}
+learning_rate: {learning_rate}
+lr_scheduler_type: cosine
+warmup_steps: 3
+max_length: 4096
+generate_eval_examples: false
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+output_dir: {out_dir}
+eval_strategy: steps
+eval_steps: 15
+save_strategy: steps
+save_steps: 15
+save_total_limit: 5
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+seed: 42
+"""
+    )
+    os.chdir("/workspace")
+    t0 = time.time()
+    res = subprocess.run(["python3", "scripts/training/preference/dpo.py", str(cfg_path)], check=False)
+    elapsed = round(time.time() - t0, 1)
+    if res.returncode != 0:
+        volume.commit()
+        raise RuntimeError(f"Halo DPO failed rc={res.returncode}")
+
+    ckpts = sorted(
+        [p for p in out_dir.glob("checkpoint-*") if (p / "adapter_config.json").exists()],
+        key=lambda p: int(p.name.split("-")[-1]),
+    )
+    final_adapter = ckpts[-1] if ckpts else out_dir
+    merged_dir_str = ""
+    if merge_after and (final_adapter / "adapter_config.json").exists():
+        import torch
+        from peft import PeftModel
+        from transformers import AutoModelForImageTextToText, AutoTokenizer
+        from huggingface_hub import snapshot_download
+
+        merged_dir = Path("/mnt/halo/merged") / run_name
+        merged_dir.mkdir(parents=True, exist_ok=True)
+        tok = AutoTokenizer.from_pretrained(base_merged_path)
+        base = AutoModelForImageTextToText.from_pretrained(base_merged_path, dtype=torch.bfloat16, device_map="cuda")
+        pre_q = base.model.language_model.layers[0].self_attn.q_proj.weight.detach().float().clone()
+        peft_m = PeftModel.from_pretrained(base, str(final_adapter))
+        merged = peft_m.merge_and_unload()
+        post_q = merged.model.language_model.layers[0].self_attn.q_proj.weight.detach().float()
+        max_delta = float((post_q - pre_q).abs().max().item())
+        assert max_delta > 1e-6, f"DPO PEFT merge did NOT modify q_proj (max_delta={max_delta})!"
+        print(f"Verified DPO merge weight delta on layer0.q_proj: max_abs_delta={max_delta:.6f}", flush=True)
+        merged.save_pretrained(str(merged_dir), safe_serialization=True)
+        tok.save_pretrained(str(merged_dir))
         snap = Path(snapshot_download(BASE_MODEL, allow_patterns=["*template*", "*processor*", "tekken.json", "preprocessor_config.json"]))
         for fn in snap.iterdir():
             if fn.is_file() and not (merged_dir / fn.name).exists():
@@ -458,6 +612,50 @@ def eval_external_remote(
     return json.loads((out_dir / "external_summary.json").read_text())
 
 
+@app.function(
+    image=image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=30 * 60,
+)
+def merge_adapter_remote(
+    run_name: str,
+    base_model: str = BASE_MODEL,
+    adapter_vol_path: str = "",
+) -> dict:
+    import shutil
+    import torch
+    from pathlib import Path
+    from peft import PeftModel
+    from transformers import AutoModelForImageTextToText, AutoTokenizer
+    from huggingface_hub import snapshot_download
+
+    volume.reload()
+    assert adapter_vol_path and (Path(adapter_vol_path) / "adapter_config.json").exists(), f"Missing adapter: {adapter_vol_path}"
+    merged_dir = Path("/mnt/halo/merged") / run_name
+    if merged_dir.exists():
+        shutil.rmtree(merged_dir)
+    merged_dir.mkdir(parents=True, exist_ok=True)
+    tok = AutoTokenizer.from_pretrained(base_model)
+    base = AutoModelForImageTextToText.from_pretrained(base_model, dtype=torch.bfloat16, device_map="cuda")
+    pre_q = base.model.language_model.layers[0].self_attn.q_proj.weight.detach().float().clone()
+    peft_m = PeftModel.from_pretrained(base, adapter_vol_path)
+    merged = peft_m.merge_and_unload()
+    post_q = merged.model.language_model.layers[0].self_attn.q_proj.weight.detach().float()
+    max_delta = float((post_q - pre_q).abs().max().item())
+    assert max_delta > 1e-6, f"PEFT merge did NOT modify q_proj (max_delta={max_delta})!"
+    print(f"Merged {adapter_vol_path} onto {base_model} -> {merged_dir} (layer0.q_proj max_abs_delta={max_delta:.6f})", flush=True)
+    merged.save_pretrained(str(merged_dir), safe_serialization=True)
+    tok.save_pretrained(str(merged_dir))
+    snap = Path(snapshot_download(BASE_MODEL, allow_patterns=["*template*", "*processor*", "tekken.json", "preprocessor_config.json"]))
+    for fn in snap.iterdir():
+        if fn.is_file() and not (merged_dir / fn.name).exists():
+            shutil.copy2(fn, merged_dir / fn.name)
+    volume.commit()
+    return {"run_name": run_name, "merged_dir": str(merged_dir), "max_abs_delta": max_delta}
+
+
 @app.local_entrypoint()
 def main(
     action: str = "eval",
@@ -474,11 +672,20 @@ def main(
     sft_jsonl: str = "sft_train.jsonl",
     lr: float = 1.0e-4,
     epochs: float = 3.0,
+    sft_batch_size: int = 4,
+    sft_grad_accum: int = 4,
+    sft_warmup_steps: int = 6,
     smpo_jsonl: str = "/mnt/halo/data/smpo_train.jsonl",
     smpo_lr: float = 5.0e-6,
     smpo_epochs: float = 1.0,
+    smpo_beta: float = 1.0,
+    smpo_chosen_sft_ratio: float = 1.0,
+    smpo_loss_type: str = "smooth_lower_bound",
+    smpo_target_margin: float = 0.25,
+    smpo_initial_margin: float = 0.05,
     allow_base_smpo: bool = False,
     include_sealed: bool = False,
+    no_reuse_deterministic: bool = False,
 ) -> None:
     out_local = DATA_LOCAL / "results"
     out_local.mkdir(parents=True, exist_ok=True)
@@ -494,6 +701,7 @@ def main(
             original_base_model=original_base_model,
             compare_base=compare_base,
             batch_size=batch_size,
+            no_reuse_deterministic=no_reuse_deterministic,
         )
         (out_local / f"{run_name}.json").write_text(json.dumps(res, indent=2) + "\n")
         print("Saved:", out_local / f"{run_name}.json")
@@ -504,6 +712,9 @@ def main(
             base_model_path=base_model,
             learning_rate=lr,
             num_train_epochs=epochs,
+            per_device_batch_size=sft_batch_size,
+            grad_accum=sft_grad_accum,
+            warmup_steps=sft_warmup_steps,
         )
         (out_local / f"{run_name}_train.json").write_text(json.dumps(res, indent=2) + "\n")
         print("SFT DONE:", json.dumps(res, indent=2))
@@ -515,13 +726,34 @@ def main(
             allow_base_smpo=allow_base_smpo,
             learning_rate=smpo_lr,
             num_train_epochs=smpo_epochs,
+            beta=smpo_beta,
+            chosen_sft_ratio=smpo_chosen_sft_ratio,
+            loss_type=smpo_loss_type,
+            target_margin=smpo_target_margin,
+            initial_margin=smpo_initial_margin,
         )
         (out_local / f"{run_name}_train.json").write_text(json.dumps(res, indent=2) + "\n")
         print("SMPO DONE:", json.dumps(res, indent=2))
+    elif action == "train_dpo":
+        res = train_dpo_remote.remote(
+            run_name=run_name,
+            base_merged_path=base_model,
+            smpo_jsonl_path=smpo_jsonl,
+            learning_rate=smpo_lr,
+            num_train_epochs=smpo_epochs,
+            beta=smpo_beta,
+            loss_type=smpo_loss_type if smpo_loss_type != "smooth_lower_bound" else "sigmoid",
+        )
+        (out_local / f"{run_name}_train.json").write_text(json.dumps(res, indent=2) + "\n")
+        print("DPO DONE:", json.dumps(res, indent=2))
     elif action == "collect_smpo":
         res = collect_smpo_remote.remote(model_vol_path=base_model, out_jsonl_path=smpo_jsonl, batch_size=batch_size)
         (out_local / f"{run_name}_smpo_pairs.json").write_text(json.dumps(res, indent=2) + "\n")
         print("SMPO PAIRS DONE:", json.dumps(res, indent=2))
+    elif action == "merge":
+        res = merge_adapter_remote.remote(run_name=run_name, base_model=base_model, adapter_vol_path=adapter)
+        (out_local / f"{run_name}_merge.json").write_text(json.dumps(res, indent=2) + "\n")
+        print("MERGE DONE:", json.dumps(res, indent=2))
     elif action == "eval_external":
         res = eval_external_remote.remote(
             run_name=run_name,

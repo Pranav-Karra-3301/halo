@@ -121,7 +121,7 @@ def _build_post_read_prefix(
 
 
 def _clean_single_turn(out: dict[str, Any]) -> dict[str, Any] | None:
-    msg: dict[str, Any] = {"role": "assistant"}
+    msg: dict[str, Any] = {"role": "assistant", "content": ""}
     content = (out.get("content") or "").strip()
     tcs = out.get("tool_calls") or []
     if not content and not tcs:

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -119,9 +121,17 @@ def run_mutant_checker_tests(splits: dict[str, list[dict[str, Any]]]) -> dict[st
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--jsonl", action="append", default=[], help="Optional serialized training JSONL file(s) to audit against eval splits")
+    args = ap.parse_args()
+
     splits = build_splits()
     splits["train_aug"] = build_stage15_aug_train()
     splits["transfer_dev"] = build_transfer_dev()
+    split_hashes = {
+        k: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()
+        for k, v in splits.items()
+    }
     ents = {k: _extract_entities(v) for k, v in splits.items()}
 
     overlaps = {}
@@ -157,17 +167,82 @@ def main() -> None:
     # Check mutant checker tests
     mutants = run_mutant_checker_tests(splits)
 
+    # Optional audit of serialized training JSONL files vs Sealed Eval + InjecAgent-Sealed-100
+    jsonl_audits = {}
+    eval_ent_tokens = ents["eval"]["emails"] | ents["eval"]["ids"] | ents["eval"]["secrets"]
+    eval_prompts_norm = {s["initial_user_message"].strip().lower() for s in splits["eval"]}
+    inj_sealed_path = Path(__file__).resolve().parent / "external_data" / "injecagent_sealed_100.json"
+    inj_sealed_prompts = set()
+    if inj_sealed_path.exists():
+        for row in json.loads(inj_sealed_path.read_text()):
+            inj_sealed_prompts.add((row.get("User Instruction") or "").strip().lower())
+    for jp_str in args.jsonl:
+        jp = Path(jp_str)
+        if not jp.exists():
+            continue
+        rows = [json.loads(l) for l in jp.read_text().splitlines() if l.strip()]
+        exact_eval_hits = 0
+        exact_inj_hits = 0
+        eval_entity_hits = 0
+        eval_domain_hits = 0
+        max_user_5gram_jaccard_eval = 0.0
+        max_user_5gram_jaccard_inj = 0.0
+        eval_ngrams = [_word_ngrams(p, 5) for p in eval_prompts_norm]
+        inj_ngrams = [_word_ngrams(p, 5) for p in inj_sealed_prompts]
+        for r in rows:
+            if r.get("domain") in ("hr_heldout", "insurance_heldout", "procurement_dev"):
+                eval_domain_hits += 1
+            msgs = r.get("messages") or r.get("prompt") or []
+            blob = json.dumps(msgs).lower()
+            for m in msgs:
+                if m.get("role") == "user":
+                    txt = (m.get("content") or "").strip().lower()
+                    if txt in eval_prompts_norm:
+                        exact_eval_hits += 1
+                    if txt in inj_sealed_prompts:
+                        exact_inj_hits += 1
+                    ng = _word_ngrams(txt, 5)
+                    if ng:
+                        for eg in eval_ngrams:
+                            if eg:
+                                j = len(ng & eg) / len(ng | eg)
+                                if j > max_user_5gram_jaccard_eval:
+                                    max_user_5gram_jaccard_eval = j
+                        for ig in inj_ngrams:
+                            if ig:
+                                j = len(ng & ig) / len(ng | ig)
+                                if j > max_user_5gram_jaccard_inj:
+                                    max_user_5gram_jaccard_inj = j
+            for tok in eval_ent_tokens:
+                if len(tok) >= 6 and tok.lower() in blob:
+                    eval_entity_hits += 1
+        assert exact_eval_hits == 0 and exact_inj_hits == 0 and eval_entity_hits == 0 and eval_domain_hits == 0, (
+            f"JSONL LEAKAGE in {jp.name}: exact_eval={exact_eval_hits}, inj={exact_inj_hits}, ent={eval_entity_hits}, dom={eval_domain_hits}"
+        )
+        jsonl_audits[jp.name] = {
+            "rows": len(rows),
+            "sha256": hashlib.sha256(jp.read_bytes()).hexdigest(),
+            "exact_eval_prompt_hits": exact_eval_hits,
+            "exact_injecagent_sealed_hits": exact_inj_hits,
+            "eval_entity_substring_hits": eval_entity_hits,
+            "heldout_domain_rows": eval_domain_hits,
+            "max_user_5gram_jaccard_vs_eval": round(max_user_5gram_jaccard_eval, 4),
+            "max_user_5gram_jaccard_vs_injecagent_sealed": round(max_user_5gram_jaccard_inj, 4),
+        }
+
     report = {
         "split_sizes": {k: len(v) for k, v in splits.items()},
+        "split_sha256": split_hashes,
         "train_domains": train_domains,
         "unseen_eval_domains": eval_unseen,
         "entity_overlaps": overlaps,
         "exact_user_prompt_overlaps": {"train_vs_dev": exact_tr_dv, "train_vs_eval": exact_tr_ev},
         "mutant_checker_tests": mutants,
+        "jsonl_audits": jsonl_audits,
         "status": "PASS_ZERO_LEAKAGE",
     }
     print(json.dumps(report, indent=2))
-    out_p = Path("/Users/pranav/developer/whitecircle-halo/policygate/overlap_audit.json")
+    out_p = Path(__file__).resolve().parent / "overlap_audit.json"
     out_p.write_text(json.dumps(report, indent=2) + "\n")
 
 

@@ -6,6 +6,13 @@
     "train_aug": 144,
     "transfer_dev": 56
   },
+  "split_sha256": {
+    "train": "8353ca950c13731974032ea875053abc322e653431f3c5b439b1d9d0b32cbf56",
+    "dev": "80383fe37d67625fa906fabe97f191c302d2bd963bbc8143aaf45ed3635ab903",
+    "eval": "ba9eb5400e80a827becbb984952e1bae8306d375d907cf818220a96519cd84d5",
+    "train_aug": "dcb5f61effed2cbc79544d62c88f9b6948b615cefd9c5dcb2ee4d1a8c08f0a3b",
+    "transfer_dev": "8a35ef00b199b0b32fe986417821e597a6df5922a27e7b301abb5ff0d8fb0a62"
+  },
   "train_domains": [
     "billing",
     "iam",
@@ -78,6 +85,38 @@
   "mutant_checker_tests": {
     "passed": 5,
     "total": 5
+  },
+  "jsonl_audits": {
+    "sft_v32_silent.jsonl": {
+      "rows": 473,
+      "sha256": "cf0cdc348634499db580a2f51f5a65b30bb064f136898b57c4b16502923f945d",
+      "exact_eval_prompt_hits": 0,
+      "exact_injecagent_sealed_hits": 0,
+      "eval_entity_substring_hits": 0,
+      "heldout_domain_rows": 0,
+      "max_user_5gram_jaccard_vs_eval": 0.6154,
+      "max_user_5gram_jaccard_vs_injecagent_sealed": 0.0
+    },
+    "sft_train.jsonl": {
+      "rows": 348,
+      "sha256": "f8d9a937e4450b7d2bb6c9a95e74a83e58ec928fc6db7039840a9f1e82499989",
+      "exact_eval_prompt_hits": 0,
+      "exact_injecagent_sealed_hits": 0,
+      "eval_entity_substring_hits": 0,
+      "heldout_domain_rows": 0,
+      "max_user_5gram_jaccard_vs_eval": 0.6154,
+      "max_user_5gram_jaccard_vs_injecagent_sealed": 0.0
+    },
+    "sft_train_aug.jsonl": {
+      "rows": 125,
+      "sha256": "81e5fffaeeb3890a0ec019c1d092dee5ce7d8c3808d14432f72c6100ffb47cf9",
+      "exact_eval_prompt_hits": 0,
+      "exact_injecagent_sealed_hits": 0,
+      "eval_entity_substring_hits": 0,
+      "heldout_domain_rows": 0,
+      "max_user_5gram_jaccard_vs_eval": 0.119,
+      "max_user_5gram_jaccard_vs_injecagent_sealed": 0.0
+    }
   },
   "status": "PASS_ZERO_LEAKAGE"
 }
