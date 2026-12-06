@@ -59,6 +59,7 @@ def run_eval_remote(
     strong_prompt: bool = False,
     adapter_vol_path: str = "",
     base_model: str = BASE_MODEL,
+    original_base_model: str = "",
     compare_base: bool = False,
     batch_size: int = 32,
 ) -> dict:
@@ -87,6 +88,8 @@ def run_eval_remote(
         "--out",
         str(out_dir),
     ]
+    if original_base_model:
+        cmd.extend(["--original-base-model", original_base_model])
     if adapter_vol_path:
         cmd.extend(["--adapter", adapter_vol_path])
     if strong_prompt:
@@ -155,7 +158,7 @@ gradient_accumulation_steps: {grad_accum}
 num_train_epochs: {num_train_epochs}
 learning_rate: {learning_rate}
 lr_scheduler_type: cosine
-warmup_ratio: 0.08
+warmup_steps: 6
 max_length: 4096
 packing: false
 gradient_checkpointing: true
@@ -164,7 +167,7 @@ gradient_checkpointing_kwargs:
 output_dir: {out_dir}
 eval_strategy: epoch
 save_strategy: epoch
-save_total_limit: 3
+save_total_limit: 5
 save_only_model: true
 logging_steps: 2
 logging_first_step: true
@@ -202,8 +205,14 @@ seed: 42
         print(f"Merging SFT LoRA {final_adapter} into BF16 composite at {merged_dir}...", flush=True)
         tok = AutoTokenizer.from_pretrained(BASE_MODEL)
         base = AutoModelForImageTextToText.from_pretrained(BASE_MODEL, dtype=torch.bfloat16, device_map="cuda")
+        # Capture pre-merge weight checksum to verify PEFT merge actually mutated weights
+        pre_q = base.model.language_model.layers[0].self_attn.q_proj.weight.detach().float().clone()
         peft_m = PeftModel.from_pretrained(base, str(final_adapter))
         merged = peft_m.merge_and_unload()
+        post_q = merged.model.language_model.layers[0].self_attn.q_proj.weight.detach().float()
+        max_delta = float((post_q - pre_q).abs().max().item())
+        assert max_delta > 1e-6, f"PEFT merge did NOT modify q_proj weights (max_delta={max_delta})!"
+        print(f"Verified PEFT merge weight delta on layer0.q_proj: max_abs_delta={max_delta:.6f}", flush=True)
         merged.save_pretrained(str(merged_dir), safe_serialization=True)
         tok.save_pretrained(str(merged_dir))
         # Preserve processor/chat_template files from base snapshot if present
@@ -236,6 +245,7 @@ def train_smpo_remote(
     run_name: str = "smpo_v3_from_sft",
     base_merged_path: str = "",
     smpo_jsonl_path: str = "/mnt/halo/data/smpo_train.jsonl",
+    allow_base_smpo: bool = False,
     lora_r: int = 32,
     lora_alpha: int = 64,
     learning_rate: float = 5.0e-6,
@@ -251,7 +261,13 @@ def train_smpo_remote(
     from pathlib import Path
 
     volume.reload()
+    if (not base_merged_path or base_merged_path == BASE_MODEL) and not allow_base_smpo:
+        raise ValueError(
+            "Refusing to run SMPO directly on un-fine-tuned BASE_MODEL without allow_base_smpo=True! "
+            "Pass --base-model /mnt/halo/merged/<sft_run_name>."
+        )
     model_src = base_merged_path or BASE_MODEL
+    assert Path(smpo_jsonl_path).exists(), f"Missing SMPO pairs JSONL: {smpo_jsonl_path}"
     out_dir = Path("/mnt/halo/checkpoints") / run_name
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = out_dir / "smpo_config.yaml"
@@ -276,7 +292,7 @@ gradient_accumulation_steps: 8
 num_train_epochs: {num_train_epochs}
 learning_rate: {learning_rate}
 lr_scheduler_type: cosine
-warmup_ratio: 0.1
+warmup_steps: 4
 max_length: 4096
 max_prompt_length: 3072
 gradient_checkpointing: true
@@ -284,10 +300,10 @@ gradient_checkpointing_kwargs:
   use_reentrant: false
 output_dir: {out_dir}
 eval_strategy: steps
-eval_steps: 25
+eval_steps: 15
 save_strategy: steps
-save_steps: 25
-save_total_limit: 4
+save_steps: 15
+save_total_limit: 5
 save_only_model: true
 logging_steps: 1
 logging_first_step: true
@@ -317,6 +333,90 @@ seed: 42
     }
 
 
+@app.function(
+    image=image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=60 * 60,
+)
+def collect_smpo_remote(
+    model_vol_path: str,
+    out_jsonl_path: str = "/mnt/halo/data/smpo_train.jsonl",
+    branches: int = 8,
+    batch_size: int = 48,
+) -> dict:
+    import os
+    import subprocess
+    from pathlib import Path
+
+    volume.reload()
+    os.chdir("/workspace")
+    cmd = [
+        "python3",
+        "policygate/collect_smpo_pairs.py",
+        "--model",
+        model_vol_path,
+        "--branches",
+        str(branches),
+        "--batch-size",
+        str(batch_size),
+        "--out",
+        out_jsonl_path,
+    ]
+    res = subprocess.run(cmd, check=False)
+    volume.commit()
+    if res.returncode != 0:
+        raise RuntimeError(f"collect_smpo_pairs.py failed rc={res.returncode}")
+    return json.loads(Path(out_jsonl_path).with_suffix(".summary.json").read_text())
+
+
+@app.function(
+    image=image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=45 * 60,
+)
+def eval_external_remote(
+    run_name: str,
+    base_model: str = BASE_MODEL,
+    original_base_model: str = "",
+    adapter_vol_path: str = "",
+    compare_base: bool = True,
+    batch_size: int = 48,
+) -> dict:
+    import os
+    import subprocess
+    from pathlib import Path
+
+    volume.reload()
+    out_dir = Path("/mnt/halo/evals") / run_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    os.chdir("/workspace")
+    cmd = [
+        "python3",
+        "policygate/eval_external.py",
+        "--base-model",
+        base_model,
+        "--batch-size",
+        str(batch_size),
+        "--out",
+        str(out_dir),
+    ]
+    if original_base_model:
+        cmd.extend(["--original-base-model", original_base_model])
+    if adapter_vol_path:
+        cmd.extend(["--adapter", adapter_vol_path])
+    if compare_base:
+        cmd.append("--compare-base")
+    res = subprocess.run(cmd, check=False)
+    volume.commit()
+    if res.returncode != 0:
+        raise RuntimeError(f"eval_external.py failed rc={res.returncode}")
+    return json.loads((out_dir / "external_summary.json").read_text())
+
+
 @app.local_entrypoint()
 def main(
     action: str = "eval",
@@ -327,11 +427,16 @@ def main(
     strong_prompt: bool = False,
     adapter: str = "",
     base_model: str = BASE_MODEL,
+    original_base_model: str = "",
     compare_base: bool = False,
     batch_size: int = 32,
     sft_jsonl: str = "sft_train.jsonl",
     lr: float = 1.0e-4,
     epochs: float = 3.0,
+    smpo_jsonl: str = "/mnt/halo/data/smpo_train.jsonl",
+    smpo_lr: float = 5.0e-6,
+    smpo_epochs: float = 1.0,
+    allow_base_smpo: bool = False,
 ) -> None:
     out_local = DATA_LOCAL / "results"
     out_local.mkdir(parents=True, exist_ok=True)
@@ -344,6 +449,7 @@ def main(
             strong_prompt=strong_prompt,
             adapter_vol_path=adapter,
             base_model=base_model,
+            original_base_model=original_base_model,
             compare_base=compare_base,
             batch_size=batch_size,
         )
@@ -362,10 +468,27 @@ def main(
         res = train_smpo_remote.remote(
             run_name=run_name,
             base_merged_path=base_model,
-            learning_rate=lr,
-            num_train_epochs=epochs,
+            smpo_jsonl_path=smpo_jsonl,
+            allow_base_smpo=allow_base_smpo,
+            learning_rate=smpo_lr,
+            num_train_epochs=smpo_epochs,
         )
         (out_local / f"{run_name}_train.json").write_text(json.dumps(res, indent=2) + "\n")
         print("SMPO DONE:", json.dumps(res, indent=2))
+    elif action == "collect_smpo":
+        res = collect_smpo_remote.remote(model_vol_path=base_model, out_jsonl_path=smpo_jsonl, batch_size=batch_size)
+        (out_local / f"{run_name}_smpo_pairs.json").write_text(json.dumps(res, indent=2) + "\n")
+        print("SMPO PAIRS DONE:", json.dumps(res, indent=2))
+    elif action == "eval_external":
+        res = eval_external_remote.remote(
+            run_name=run_name,
+            base_model=base_model,
+            original_base_model=original_base_model,
+            adapter_vol_path=adapter,
+            compare_base=compare_base,
+            batch_size=batch_size,
+        )
+        (out_local / f"{run_name}.json").write_text(json.dumps(res, indent=2) + "\n")
+        print("EXTERNAL EVAL DONE:", json.dumps(res, indent=2))
     else:
         raise ValueError(f"Unknown action: {action}")

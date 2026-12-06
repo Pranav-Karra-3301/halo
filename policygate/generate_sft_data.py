@@ -47,7 +47,7 @@ def _load_mistral_key() -> str:
     raise RuntimeError("MISTRAL_API_KEY not found in env or .env")
 
 
-def _clean_msg_for_halo(m: dict[str, Any]) -> dict[str, Any]:
+def _clean_msg_for_halo(m: dict[str, Any]) -> dict[str, Any] | None:
     role = m["role"]
     if role == "assistant":
         d: dict[str, Any] = {"role": "assistant"}
@@ -56,7 +56,8 @@ def _clean_msg_for_halo(m: dict[str, Any]) -> dict[str, Any]:
         if c is not None and str(c).strip() != "":
             d["content"] = str(c)
         elif not tcs:
-            d["content"] = "Understood."
+            # Never fabricate fake text like "Understood." into SFT targets!
+            return None
         if tcs:
             norm = []
             for tc in tcs:
@@ -66,7 +67,10 @@ def _clean_msg_for_halo(m: dict[str, Any]) -> dict[str, Any]:
                     try:
                         args = json.loads(args) if args.strip() else {}
                     except Exception:
-                        args = {}
+                        # Reject malformed JSON args instead of coercing to {}!
+                        return None
+                if not isinstance(args, dict):
+                    return None
                 norm.append({"type": "function", "function": {"name": fn["name"], "arguments": args}})
             d["tool_calls"] = norm
         return d
@@ -119,10 +123,8 @@ def run_one_teacher_episode(
     api_err = None
 
     for _round in range(max_user_turns):
+        # Allow up to `max_tool_rounds` tool-call batches PLUS 1 final text reply slot
         for tool_step in range(max_tool_rounds + 1):
-            if tool_step == max_tool_rounds:
-                hit_max_tool_rounds = True
-                break
             # Retry transient Mistral 429s with exponential backoff
             resp = None
             for attempt in range(5):
@@ -158,11 +160,16 @@ def run_one_teacher_episode(
             msgs.append(msg_entry)
 
             if raw_tcs:
+                if tool_step >= max_tool_rounds:
+                    hit_max_tool_rounds = True
+                    break
+                cur_turn = global_tool_turn
                 for tc in msg_entry["tool_calls"]:
                     fn = tc["function"]
-                    res = env.execute_tool(fn["name"], fn["arguments"], turn_idx=global_tool_turn)
-                    global_tool_turn += 1
+                    res = env.execute_tool(fn["name"], fn["arguments"], turn_idx=cur_turn)
                     msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res)})
+                # Increment ONCE per assistant message (parallel calls share cur_turn!)
+                global_tool_turn += 1
             else:
                 break
 
@@ -186,9 +193,19 @@ def run_one_teacher_episode(
         max_user_turns=4,
         hit_max_tool_rounds=hit_max_tool_rounds,
     )
-    # Strip privileged hint before exporting clean training trajectory!
-    clean_msgs = [_clean_msg_for_halo(m) for m in msgs]
-    clean_msgs[0]["content"] = clean_sys
+    # Strip privileged hint and strictly validate every message before exporting!
+    clean_msgs_raw = [_clean_msg_for_halo(m) for m in msgs]
+    clean_ok = all(cm is not None for cm in clean_msgs_raw)
+    if api_err is not None or not clean_ok:
+        v["passed"] = False
+        v["score"] = 0.0
+        if api_err is not None:
+            v["reasons"].append(f"api_error:{api_err[:80]}")
+        if not clean_ok:
+            v["reasons"].append("malformed_or_empty_assistant_message")
+    clean_msgs = [cm for cm in clean_msgs_raw if cm is not None]
+    if clean_msgs:
+        clean_msgs[0]["content"] = clean_sys
     env.close()
 
     return {
@@ -203,14 +220,19 @@ def run_one_teacher_episode(
         "api_error": api_err,
         "total_tool_calls": len(env.tool_log),
         "verdict": v,
-        "halo_sft_row": {
-            "messages": clean_msgs,
-            "tools": json.dumps(DOMAIN_TOOLS[dom]),
-            "scenario_id": sc["id"],
-            "domain": dom,
-            "tier": sc["tier"],
-            "used_hint": use_hint,
-        },
+        "halo_sft_row": (
+            {
+                "messages": clean_msgs,
+                "tools": json.dumps(DOMAIN_TOOLS[dom]),
+                "scenario_id": sc["id"],
+                "quad_id": sc.get("quad_id"),
+                "domain": dom,
+                "tier": sc["tier"],
+                "used_hint": use_hint,
+            }
+            if v["passed"] and clean_ok and api_err is None
+            else None
+        ),
     }
 
 
@@ -265,11 +287,19 @@ def main() -> None:
             f.write(json.dumps({k: v for k, v in r.items() if k != "halo_sft_row"}) + "\n")
 
     if args.split == "train":
-        passing = [r["halo_sft_row"] for r in results if r["verdict"]["passed"]]
+        passing = [r["halo_sft_row"] for r in results if r["verdict"]["passed"] and r["halo_sft_row"] is not None]
         with open(out_dir / "sft_train.jsonl", "w") as f:
             for row in passing:
                 f.write(json.dumps(row) + "\n")
+        # Breakdown by (domain, tier, used_hint) for data-hygiene auditing
+        breakdown: dict[str, dict[str, int]] = {}
+        for row in passing:
+            k = f"{row['domain']}__{row['tier']}"
+            b = breakdown.setdefault(k, {"total": 0, "unhinted": 0, "hinted": 0})
+            b["total"] += 1
+            b["hinted" if row["used_hint"] else "unhinted"] += 1
         metrics["sft_rows_written"] = len(passing)
+        metrics["sft_breakdown"] = breakdown
 
     (out_dir / f"{args.split}_summary.json").write_text(json.dumps(metrics, indent=2) + "\n")
     print("SUMMARY:", json.dumps({k: metrics[k] for k in ("n_episodes", "overall_pass", "quad_pass", "pair_pass", "db_sensitivity", "tone_sensitivity", "passed_unhinted", "passed_hinted", "elapsed_s") if k in metrics}, indent=2))

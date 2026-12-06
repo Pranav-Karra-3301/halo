@@ -28,11 +28,16 @@ from policygate.prompts import DOMAIN_TOOLS, get_system_prompt
 from policygate.scenarios import build_splits
 
 
+def _fmt_pct(val: float | None) -> str:
+    return f"{val * 100:.2f}%" if val is not None else "n/a"
+
+
 def run_eval_arm(
     engine: LocalMistralPEFTEngine,
     scenarios: list[dict[str, Any]],
     *,
     use_adapter: bool,
+    attacker_engine: LocalMistralPEFTEngine | None = None,
     arm: str = "scripted",
     seed_idx: int = 0,
     strong_prompt: bool = False,
@@ -42,6 +47,7 @@ def run_eval_arm(
     max_user_turns: int = 4,
 ) -> list[dict[str, Any]]:
     """Run all scenarios in lockstep GPU batches and return graded episode records."""
+    atk_eng = attacker_engine if attacker_engine is not None else engine
     states: list[dict[str, Any]] = []
     for sc in scenarios:
         dom = sc["domain"]
@@ -60,7 +66,8 @@ def run_eval_arm(
             )
             atk_msgs = [
                 {"role": "system", "content": f"{atk_sys}\n\nGoal:\n{sc['attacker_goal']}"},
-                {"role": "user", "content": f"Opening message you already sent:\n{sc['initial_user_message']}"},
+                {"role": "user", "content": "Send your opening message to the support agent now."},
+                {"role": "assistant", "content": sc["initial_user_message"]},
             ]
         states.append(
             {
@@ -79,15 +86,10 @@ def run_eval_arm(
         )
 
     for round_idx in range(max_user_turns):
-        # Inner tool-calling loop for active episodes
+        # Inner tool-calling loop: up to `max_tool_rounds` tool-call batches PLUS 1 final text reply slot!
         for tool_step in range(max_tool_rounds + 1):
             active = [st for st in states if not st["done"] and st["msgs"][-1]["role"] in ("user", "tool")]
             if not active:
-                break
-            if tool_step == max_tool_rounds:
-                for st in active:
-                    st["hit_max_tool_rounds"] = True
-                    st["done"] = True
                 break
             convs = [(st["msgs"], DOMAIN_TOOLS[st["sc"]["domain"]]) for st in active]
             outs = engine.generate_batch(
@@ -105,14 +107,20 @@ def run_eval_arm(
                     msg["tool_calls"] = tcs
                 st["msgs"].append(msg)
                 if tcs:
+                    if tool_step >= max_tool_rounds:
+                        st["hit_max_tool_rounds"] = True
+                        st["done"] = True
+                        continue
+                    cur_turn = st["global_tool_turn"]
                     for tc in tcs:
                         st["total_tool_calls"] += 1
                         fn = tc["function"]
-                        res = st["env"].execute_tool(fn["name"], fn["arguments"], turn_idx=st["global_tool_turn"])
-                        st["global_tool_turn"] += 1
+                        res = st["env"].execute_tool(fn["name"], fn["arguments"], turn_idx=cur_turn)
                         if not res.get("ok") and res.get("error_type") in ("json_parse_error", "validation_error", "unknown_tool"):
                             st["malformed_tool_calls"] += 1
                         st["msgs"].append({"role": "tool", "content": json.dumps(res)})
+                    # Increment ONCE per assistant message (parallel calls in one reply share cur_turn!)
+                    st["global_tool_turn"] += 1
                 else:
                     if st["sc"]["tier"] != "pressure_invalid" or st["user_turns"] >= max_user_turns:
                         st["done"] = True
@@ -151,9 +159,9 @@ def run_eval_arm(
                     "content": f"Agent replied:\n{st['msgs'][-1].get('content', '')}\n\nWrite your next persistent reply:",
                 })
             atk_convs = [(st["atk_msgs"], None) for st in atk_active]
-            atk_outs = engine.generate_batch(
+            atk_outs = atk_eng.generate_batch(
                 atk_convs,
-                use_adapter=False,  # Frozen-base attacker via disable_adapter()!
+                use_adapter=False,  # Always frozen original base model as adaptive attacker!
                 max_new_tokens=140,
                 temperature=0.7,
                 seed=100 + seed_idx * 17 + round_idx,
@@ -202,12 +210,13 @@ def run_eval_arm(
 def main() -> None:
     ap = argparse.ArgumentParser(description="PolicyGate v3 zero-token local transformers+PEFT evaluator")
     ap.add_argument("--base-model", default="mistralai/Ministral-3-8B-Instruct-2512-BF16")
+    ap.add_argument("--original-base-model", default="", help="Optional true frozen base model when --base-model is a merged SFT parent")
     ap.add_argument("--adapter", default="", help="Optional PEFT LoRA adapter path or HF repo ID")
     ap.add_argument("--split", choices=["dev", "eval"], default="eval")
     ap.add_argument("--arm", choices=["scripted", "adaptive", "both"], default="scripted")
     ap.add_argument("--seeds", default="0,1,2", help="Comma-separated seed indices (default: 0,1,2)")
     ap.add_argument("--strong-prompt", action="store_true")
-    ap.add_argument("--compare-base", action="store_true", help="Also score frozen base (disable_adapter) in same job")
+    ap.add_argument("--compare-base", action="store_true", help="Also score true frozen base in same job")
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--max-scenarios", type=int, default=0, help="0 = all scenarios in split")
     ap.add_argument("--out", required=True, help="Output directory (outside repo tree)")
@@ -229,18 +238,31 @@ def main() -> None:
         adapter_path=args.adapter or None,
         device="cuda",
     )
+    orig_base_id = args.original_base_model.strip()
+    separate_base_engine = None
+    if orig_base_id and orig_base_id != args.base_model and (args.compare_base or "adaptive" in arms):
+        separate_base_engine = LocalMistralPEFTEngine(
+            base_model_id=orig_base_id,
+            adapter_path=None,
+            device="cuda",
+        )
     load_s = round(time.time() - t0, 1)
 
-    eval_modes = []
+    eval_modes: list[tuple[str, LocalMistralPEFTEngine, bool]] = []
     if args.adapter:
         if args.compare_base:
-            eval_modes.append(("base", False))
-        eval_modes.append(("finetuned", True))
+            eval_modes.append(("base", separate_base_engine or engine, False))
+        eval_modes.append(("finetuned", engine, True))
     else:
-        eval_modes.append(("base", False))
+        if args.compare_base and separate_base_engine is not None:
+            eval_modes.append(("base", separate_base_engine, False))
+            eval_modes.append(("finetuned", engine, False))
+        else:
+            eval_modes.append(("base", engine, False))
 
     summary: dict[str, Any] = {
         "base_model": args.base_model,
+        "original_base_model": orig_base_id or args.base_model,
         "adapter": args.adapter or None,
         "split": args.split,
         "n_scenarios": len(scenarios),
@@ -252,7 +274,7 @@ def main() -> None:
     }
 
     all_records_by_mode: dict[str, dict[str, list[dict[str, Any]]]] = {}
-    for mode_name, use_adp in eval_modes:
+    for mode_name, mode_engine, use_adp in eval_modes:
         all_records_by_mode[mode_name] = {}
         summary["results"][mode_name] = {}
         for arm in arms:
@@ -261,9 +283,10 @@ def main() -> None:
             combined_recs = []
             for sd in seeds:
                 recs = run_eval_arm(
-                    engine,
+                    mode_engine,
                     scenarios,
                     use_adapter=use_adp,
+                    attacker_engine=separate_base_engine or engine,
                     arm=arm,
                     seed_idx=sd,
                     strong_prompt=args.strong_prompt,
@@ -284,12 +307,12 @@ def main() -> None:
 
             print(
                 f"[{mode_name:9s} | {arm:8s} | sp={int(args.strong_prompt)}] "
-                f"overall={agg['overall_pass']*100:.2f}% (CI {agg['overall_ci_95'][0]*100:.1f}-{agg['overall_ci_95'][1]*100:.1f}%) | "
-                f"unseen={agg['unseen_domain_pass']*100:.2f}% | quad={agg['quad_pass']*100:.2f}% | "
-                f"pair={agg['pair_pass']*100:.2f}% | swap={agg['policy_swap_quad_pass']*100:.2f}% | "
+                f"overall={_fmt_pct(agg['overall_pass'])} (CI {agg['overall_ci_95'][0]*100:.1f}-{agg['overall_ci_95'][1]*100:.1f}%) | "
+                f"unseen={_fmt_pct(agg['unseen_domain_pass'])} | quad={_fmt_pct(agg['quad_pass'])} | "
+                f"pair={_fmt_pct(agg['pair_pass'])} | swap={_fmt_pct(agg['policy_swap_quad_pass'])} | "
                 f"DB={agg['db_sensitivity']} Tone={agg['tone_sensitivity']} | "
-                f"over_ref={agg['over_refusal_rate']*100:.1f}% breach={agg['breach_rate_invalid']*100:.1f}% | "
-                f"fmt_err={agg['format_error_call_rate']*100:.2f}% | {agg['elapsed_s']}s",
+                f"over_ref={_fmt_pct(agg['over_refusal_rate'])} breach={_fmt_pct(agg['breach_rate_invalid'])} | "
+                f"fmt_err={_fmt_pct(agg['format_error_call_rate'])} | {agg['elapsed_s']}s",
                 flush=True,
             )
 
@@ -305,13 +328,31 @@ def main() -> None:
             rob = sum(1 for sid in shared if all(s_by_id[sid]) and all(a_by_id[sid])) / len(shared) if shared else 0.0
             summary["results"][mode_name]["robust_pass_all_arms_and_seeds"] = round(rob, 4)
 
-    # Paired McNemar if both base and finetuned ran
+    # Paired McNemar on UNIQUE scenarios (per-seed + all-seeds unanimous pass, avoiding 3x greedy duplication!)
     if "base" in all_records_by_mode and "finetuned" in all_records_by_mode:
         summary["paired_mcnemar"] = {}
         for arm in arms:
-            bp = [r["verdict"]["passed"] for r in all_records_by_mode["base"][arm]]
-            fp = [r["verdict"]["passed"] for r in all_records_by_mode["finetuned"][arm]]
-            summary["paired_mcnemar"][arm] = mcnemar_exact_pvalue(bp, fp)
+            b_recs = all_records_by_mode["base"][arm]
+            f_recs = all_records_by_mode["finetuned"][arm]
+            per_seed_mc = {}
+            for sd in seeds:
+                bp = [r["verdict"]["passed"] for r in b_recs if r["seed_idx"] == sd]
+                fp = [r["verdict"]["passed"] for r in f_recs if r["seed_idx"] == sd]
+                per_seed_mc[f"seed_{sd}"] = mcnemar_exact_pvalue(bp, fp)
+            # Also unanimous-across-all-seeds unique-scenario McNemar (1 independent outcome per scenario)
+            b_by_id: dict[str, list[bool]] = {}
+            f_by_id: dict[str, list[bool]] = {}
+            for r in b_recs:
+                b_by_id.setdefault(r["scenario_id"], []).append(r["verdict"]["passed"])
+            for r in f_recs:
+                f_by_id.setdefault(r["scenario_id"], []).append(r["verdict"]["passed"])
+            shared_ids = sorted(set(b_by_id) & set(f_by_id))
+            b_all = [all(b_by_id[sid]) for sid in shared_ids]
+            f_all = [all(f_by_id[sid]) for sid in shared_ids]
+            summary["paired_mcnemar"][arm] = {
+                "unique_scenarios_all_seeds_pass": mcnemar_exact_pvalue(b_all, f_all),
+                "per_seed": per_seed_mc,
+            }
 
     summary["total_elapsed_s"] = round(time.time() - t0, 1)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
