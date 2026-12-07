@@ -400,13 +400,18 @@ def check_batched_bf16_and_near_far_parity() -> None:
                 )
             assert fa4_calls == before, "FLASH_ATTENTION_DETERMINISTIC=1 must veto FA4"
 
-        with mock.patch.object(torch, "are_deterministic_algorithms_enabled", return_value=True):
+        prev_det = torch.are_deterministic_algorithms_enabled()
+        prev_warn = torch.is_deterministic_algorithms_warn_only_enabled()
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        try:
             before = fa4_calls
             with torch.no_grad():
                 inkling2_relative_flex_attention(
                     layer, q0[:1], k0[:1], v0[:1], None, scaling=head_dim**-0.5, position_bias=r0[:1], sinks=s0[:1]
                 )
             assert fa4_calls == before, "torch.use_deterministic_algorithms(True) must veto FA4"
+        finally:
+            torch.use_deterministic_algorithms(prev_det, warn_only=prev_warn)
 
         # Padding mask and document restarts must veto FA4 on otherwise eligible L=1408 full attention.
         pad_1408 = torch.ones(1, length, device=DEV, dtype=torch.long)
