@@ -24,9 +24,9 @@ track: "opt-hf"
 partner_tracks:
   - "modal"
 
-title: "Bulk Arrow raw-text tokenization, single-pass direct BFD packing, and concurrent Parquet load"
+title: "Bounded-streaming bulk Arrow raw-text tokenization, single-pass BFD packing, and Modal CPU-to-B200 handoff"
 
-description: "Replaces per-row Python dataset.map tokenization, separate filtering, and multi-pass TRL BFD packing on raw-text (--mode text) offline bakes with a bulk Arrow pipeline in halo/data/preprocessed/text_tokenization.py and concurrent single-file Parquet loading in halo/data/preprocessed/prepare_dataset_tool.py. Under default tokenizer_backend='hf', raw text encodes strictly through a thread-safe HF Rust encode_batch_fast pool with direct single-pass Best-Fit Decreasing packing (1.705x preview on 16 CPUs). Under tokenizer_backend='gigatoken' or explicit HALO_BULK_GIGATOKEN=1 (read via halo/env.py), zero-copy Arrow-to-Awkward buffers encode with gigatoken after verifying bit-identical IDs against the live HF tokenizer on every added token, Unicode/digit/whitespace probes, and a deterministic 32-row plus longest-document corpus sample. On an NVIDIA B200 node (16 pinned CPUs), official 3-repeat interleaved compare.py runs reach 14.674x (4,959.8 -> 72,780.2 rows/s, bit-identical output SHA) on qwen3-4b-data-processing-cpu16 and 12.558x (5.41M -> 67.94M text-tokens/s) on qwen3-4b-tokenization-cpu16."
+description: "Replaces per-row Python dataset.map tokenization, separate filtering, and multi-pass TRL BFD packing on raw-text (--mode text) offline bakes with a bounded-memory modular Arrow pipeline (halo/data/preprocessed/text_tokenization.py, bfd_packing.py, gigatoken_bulk.py) and concurrent Parquet loading plus multi-file streaming in prepare_dataset_tool.py. Multi-file and >1 GiB Parquet corpora stream in 512 MiB / 100k-row windows with exact 1,000-valid-document BFD carry-over and Arrow IPC MemoryMappedTable spill. Under default tokenizer_backend='hf' (zero env var), non-mutating Rust encode_batch_fast with Rust-side truncation and immediate NumPy BFD packing reaches 2.021x (2,661.7 -> 5,378.4 rows/s, official 3-repeat B200, matching the bare-Rust tokenizers==0.23.1 encoder ceiling). Under tokenizer_backend='gigatoken' or explicit HALO_BULK_GIGATOKEN=1 (read via halo/env.py), lazy-imported zero-copy Arrow-to-Awkward gigatoken encoding with canonical BLAKE2b tokenizer identity checks and fail-loud added-token/corpus parity reaches 11.594x (3,601.3 -> 41,753.7 rows/s, saving 25.4 s in clock and 25.3 s launch-to-exit with zero outside-clock overhead) on qwen3-4b-data-processing-cpu16 and 8.909x (3.54M -> 31.55M text-tokens/s) on qwen3-4b-tokenization-cpu16. Cold 4-way cpu16 attribution shows stock Halo gigatoken proxy yields only 1.94x over base HF while our pipeline adds 6.24x on top of it (12.11x total), with 8/8 kit tokenizers bit-exact verified and a reproducible Modal 4/8/16-CPU scaling to B200 SFT handoff workflow ($0.0038/1B tokens inside bake on CPU-4)."
 
 base_commit: "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
 
@@ -34,11 +34,11 @@ base_commit: "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
 # 2. How we run it                                                                              (every track)
 # ------------------------------------------------------------------------------------------------------------
 run:
-  command: "HALO_BULK_GIGATOKEN=1 python scripts/benchmarks/reference/compare.py measure qwen3-4b-data-processing-cpu16"
+  command: "HALO_BULK_GIGATOKEN=1 python scripts/benchmarks/reference/compare.py measure qwen3-4b-data-processing-cpu16 --root /tmp/halo-ref-root --out /tmp/halo-ref-out"
   config: "scripts/benchmarks/reference/configs/preparation-fineweb-edu.yaml"
   gpus: 1
   hardware: "B200"
-  minutes: 3
+  minutes: 2
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -48,20 +48,20 @@ result:
   unit: rows/s
   repeats: 3
   seed: null
-  baseline: 4959.8
-  value: 72780.2
+  baseline: 3601.3
+  value: 41753.7
   conditions: 'reference row qwen3-4b-data-processing-cpu16 (scripts/benchmarks/reference/rows.yaml), CPU only, 16 map workers
     on CPUs 0-15, a cold run of the whole sample per launch, one discarded warm-up launch per side, 3 interleaved repeats
-    per side, base 4a6c0a60420262c1da8de11b32277a0d1bc1581b, gain 14.6739 (+1367.39%): the geometric mean of the speedups
+    per side, base 4a6c0a60420262c1da8de11b32277a0d1bc1581b, gain 11.5942 (+1059.42%): the geometric mean of the speedups
     of the 1 points both sides fit, a point within noise counted as 1.0 (none). Not measured: none. Checks passed on every
     repeat: inputs, batch_digests, cold_launches, whole_launch. Seconds from launch to exit, the median base/head and the
-    head''s warm-up launch: whole sample 31.7/14.3, 14.8. Seconds the head''s median saves in the clock and from launch to
-    exit: whole sample 18.8/17.4. The head''s warm-up launch in the clock over its measured median: whole sample 0.98. CPU
-    seconds in the clock per pinned CPU and second, the median base/head: whole sample 0.70/0.24 by process tree, -/- by cgroup.'
+    head''s warm-up launch: whole sample 44.7/19.4, 21.9. Seconds the head''s median saves in the clock and from launch to
+    exit: whole sample 25.4/25.3. The head''s warm-up launch in the clock over its measured median: whole sample 1.05. CPU
+    seconds in the clock per pinned CPU and second, the median base/head: whole sample 0.69/0.20 by process tree, -/- by cgroup.'
   points:
   - label: whole sample
-    baseline: 4959.8
-    value: 72780.2
+    baseline: 3601.3
+    value: 41753.7
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -91,7 +91,7 @@ finetune:
 # 6. Best-use tracks                                                               (anything in partner_tracks)
 # ------------------------------------------------------------------------------------------------------------
 partner:
-  used: "Modal: ran Ruff and the 198-test CPU suite (including env-var catalogue, conventions, packing, and parity tests) plus 1-repeat previews on 16-CPU containers, and ran the official 3-repeat interleaved compare.py benchmarks for qwen3-4b-data-processing-cpu16 and qwen3-4b-tokenization-cpu16 plus cold compare.py measure verification on both base and head on NVIDIA B200 containers."
+  used: "Modal (public.ecr.aws/whitecircle/halo:blackwell-1.3.0, zero extra installs, shared Volume halo-runs): (1) ran standalone reproducible CPU-to-B200 workflow competition/modal/opt_hf_modal_app.py across elastic 4/8/16-CPU containers (cold + warm; $0.0038/1B tokens inside bake on CPU-4, $0.0126/1B on CPU-16, $0.0650/1B Pure-HF; 0.128 CPU container-hours, $0.090) publishing checksummed packed Arrow artifacts to /mnt/halo/modal-workflow-opt-hf/prepared-cpu16 and handing off straight into a 5-step NVIDIA B200 Halo LoRA SFT run (61.64 s, 81,920 tokens, zero runtime tokenization, 0.023 B200 GPU-hours, $0.166; $0.256 workflow total); (2) ran all three official 3-repeat interleaved B200 compare.py benchmarks plus cold empty-cache run.command verification (~0.68 B200 GPU-hours, ~$4.85); (3) ran Ruff, the 283-test CPU/convention suite, 4-way cold attribution, 4x multi-file streaming scale proof, Pure-HF ceiling profile, and 8-tokenizer parity verification on 16-CPU containers (~1.80 CPU container-hours, ~$1.95). Total Modal usage: ~0.70 B200 GPU-hours and ~1.93 CPU container-hours (~$7.06 estimated at published Modal list rates)."
   url: ""
   video: ""
 
@@ -101,19 +101,26 @@ partner:
 final_review: false
 trajectories: []
 builds_on:
-  - "gigatoken (https://github.com/marcelroed/gigatoken), bundled in the public Halo image and used only behind explicit HALO_BULK_GIGATOKEN=1 or tokenizer_backend='gigatoken' after added-token and corpus parity checks"
+  - "gigatoken (https://github.com/marcelroed/gigatoken), bundled in the public Halo image and enabled only behind explicit HALO_BULK_GIGATOKEN=1 or tokenizer_backend='gigatoken' after fail-loud added-token and corpus parity checks"
 writeup: ""
 artifacts:
   - "competition/artifacts/opt-data-processing/result.json"
   - "competition/artifacts/opt-data-processing/report.txt"
+  - "competition/artifacts/opt-data-processing/pure_hf_result.json"
+  - "competition/artifacts/opt-data-processing/pure_hf_report.txt"
   - "competition/artifacts/opt-data-processing/tokenization_result.json"
   - "competition/artifacts/opt-data-processing/tokenization_report.txt"
+  - "competition/artifacts/opt-data-processing/cold_run_cmd_b200.json"
+  - "competition/artifacts/opt-data-processing/modal_workflow_ledger.json"
+  - "competition/artifacts/opt-data-processing/supporting_studies.json"
+  - "competition/modal/opt_hf_modal_app.py"
+  - "competition/writeup/index.html"
 agents:
-  - {name: "Antigravity", model: "gemini-4-neon"}
+  - {name: "Antigravity", model: "gemini-4-neon-xhigh"}
   - {name: "Codex CLI", model: "gpt-6.2-sol"}
-  - {name: "Claude Code", model: "claude-opus"}
-notes: "Official 3-repeat B200 compare.py artifacts measure exact code commit 6b94b76223c43c3a669e52ede8dccabf5e957f88 (this commit modifies only competition/ files). Supporting 3-repeat B200 result on qwen3-4b-tokenization-cpu16 (same commit 6b94b762, HALO_BULK_GIGATOKEN=1): 5,410,646.7 -> 67,944,806.2 text-tokens/s (12.558x, +1155.8%, all checks ok, artifacts included). Pure-HF 1-repeat preview without HALO_BULK_GIGATOKEN (pre-probe-parallelization candidate 7474a3db on a 16-CPU Modal container): 3,400.0 -> 5,796.1 rows/s (1.705x, +70.5%, bit-exact on sample). Cold compare.py measure verification on B200 completed in 145 s on head (6b94b762) and 152 s on base (4a6c0a60) with identical batch_digests_sha256 (67589e2129ce273b4c4fe5f8ac9929d8f921432493d29c87711ccf27cf3023ee)."
-limitations: "Applies only to raw-text (--mode text) offline bakes on unformatted Arrow string columns with standard fast tokenizers; chat-template, VLM, formatted/with_transform datasets, and custom tokenizer subclasses fall back to coordinated_map. Direct single-file Parquet load caps at 1 GiB compressed / 2 GiB uncompressed. HALO_BULK_GIGATOKEN=1 requires gigatoken and awkward and falls back to the HF fast pool when split_special_tokens=True or any probe or corpus sample diverges. Unpacked fast tokenization stores attention_mask as int8 (verified against Halo padded collators) instead of int64."
+  - {name: "Claude Code", model: "claude-opus-5-5"}
+notes: "All three official 3-repeat B200 compare.py artifacts measure exact clean code commit 9ffec5e54463fa43611c4f2a17a00346e66ba8d7 (subsequent commits add only competition/ files). Official default Pure-HF 3-repeat B200 result without HALO_BULK_GIGATOKEN (same commit 9ffec5e5): 2,661.7 -> 5,378.4 rows/s (2.021x, +102.07%, 19.0 s saved in clock / 18.9 s launch-to-exit, all checks ok; pure_hf_result.json). Official supporting tokenization 3-repeat B200 result (same commit 9ffec5e5, HALO_BULK_GIGATOKEN=1): 3,541,031.0 -> 31,545,482.0 text-tokens/s (8.909x, +790.86%, 26.1 s in clock / 26.7 s launch-to-exit, all checks ok; tokenization_result.json). Cold run.command verification on B200 from empty scratch root and empty HF_HOME finished in 77.25 s (1.29 min) on base 4a6c0a60 and 56.69 s (0.95 min) on head 9ffec5e5 with clean repos and identical batch_digests_sha256 (67589e2129ce273b4c4fe5f8ac9929d8f921432493d29c87711ccf27cf3023ee). Lazy awkward/gigatoken imports eliminated the Wave 1 +1.4 s outside-clock overhead. Local static writeup ready for HuggingFace Space publication lives at competition/writeup/index.html."
+limitations: "Applies only to raw-text (--mode text) offline bakes over unformatted Arrow string columns with standard fast tokenizers; chat-template, VLM, formatted/with_transform datasets, and custom tokenizer subclasses stay on coordinated_map. Default Pure-HF throughput caps near 2.021x due to the bare-Rust tokenizers==0.23.1 encode_batch_fast floor (17.05 s encode-only across 16 cores on cpu16); 11.594x requires explicit HALO_BULK_GIGATOKEN=1 or tokenizer_backend='gigatoken' plus bundled gigatoken and awkward. Both gigatoken paths fail loud on missing packages, split_special_tokens=True, or any probe/corpus divergence. Cold 4-way cpu16 attribution completed 2 interleaved repeats (8/8 bit-exact runs) before the Modal workspace hit its spend cap; all official 3-repeat B200 rows completed all 3 repeats."
 extra:
   model: "Qwen/Qwen3-4B-Instruct-2507"
   reference_row: "qwen3-4b-data-processing-cpu16"

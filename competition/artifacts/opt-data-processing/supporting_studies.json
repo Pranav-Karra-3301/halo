@@ -1,0 +1,478 @@
+{
+  "code_commit": "9ffec5e54463fa43611c4f2a17a00346e66ba8d7",
+  "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+  "halo_image": "public.ecr.aws/whitecircle/halo:blackwell-1.3.0",
+  "pinned_versions": {
+    "model": "Qwen/Qwen3-4B-Instruct-2507",
+    "model_revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+    "dataset": "HuggingFaceFW/fineweb-edu (sample-10BT, 100,000-row pinned Parquet)",
+    "python": "3.12.3",
+    "transformers": "5.24.1",
+    "datasets": "5.0.1",
+    "tokenizers": "0.23.1",
+    "pyarrow": "24.0.0"
+  },
+  "official_b200_stage_breakdowns": {
+    "primary_bulk_gigatoken": {
+      "base-1": {
+        "total_s": 28.058,
+        "cpu_seconds": 308.34,
+        "stage_seconds": {
+          "load": 2.632,
+          "map operation (tokenizing train)": 19.598,
+          "filter operation (filtering train)": 4.431,
+          "packing the train split": 0.952,
+          "write": 0.427
+        },
+        "input_rows_per_second": 3564.045904911255,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 3228683.481326821,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "base-2": {
+        "total_s": 27.768,
+        "cpu_seconds": 308.95,
+        "stage_seconds": {
+          "load": 2.501,
+          "map operation (tokenizing train)": 19.362,
+          "filter operation (filtering train)": 4.544,
+          "packing the train split": 0.91,
+          "write": 0.431
+        },
+        "input_rows_per_second": 3601.2676462114664,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 3262415.552391586,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "base-3": {
+        "total_s": 27.677,
+        "cpu_seconds": 307.14,
+        "stage_seconds": {
+          "load": 2.404,
+          "map operation (tokenizing train)": 19.398,
+          "filter operation (filtering train)": 4.526,
+          "packing the train split": 0.952,
+          "write": 0.378
+        },
+        "input_rows_per_second": 3613.10835711963,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 3273186.409769656,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "head-1": {
+        "total_s": 2.424,
+        "cpu_seconds": 7.39,
+        "stage_seconds": {
+          "load": 1.508,
+          "tokenizing and packing train": 0.706,
+          "write": 0.21
+        },
+        "input_rows_per_second": 41254.12541254125,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 37369834.57714298,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "head-2": {
+        "total_s": 2.361,
+        "cpu_seconds": 7.54,
+        "stage_seconds": {
+          "load": 1.473,
+          "tokenizing and packing train": 0.691,
+          "write": 0.197
+        },
+        "input_rows_per_second": 42354.934349851756,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 38376666.68709089,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "head-3": {
+        "total_s": 2.395,
+        "cpu_seconds": 7.5,
+        "stage_seconds": {
+          "load": 1.496,
+          "tokenizing and packing train": 0.701,
+          "write": 0.199
+        },
+        "input_rows_per_second": 41753.653444676405,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 37830544.043234296,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      }
+    },
+    "default_pure_hf": {
+      "base-1": {
+        "total_s": 38.796,
+        "cpu_seconds": 422.98,
+        "stage_seconds": {
+          "load": 4.713,
+          "map operation (tokenizing train)": 28.195,
+          "filter operation (filtering train)": 4.567,
+          "packing the train split": 0.93,
+          "write": 0.373
+        },
+        "input_rows_per_second": 2577.5853180740282,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 2335039.7449984215,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "base-2": {
+        "total_s": 32.392,
+        "cpu_seconds": 357.5,
+        "stage_seconds": {
+          "load": 2.994,
+          "map operation (tokenizing train)": 23.128,
+          "filter operation (filtering train)": 4.485,
+          "packing the train split": 1.034,
+          "write": 0.735
+        },
+        "input_rows_per_second": 3087.182020251914,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 2796666.6643172326,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "base-3": {
+        "total_s": 37.57,
+        "cpu_seconds": 422.15,
+        "stage_seconds": {
+          "load": 3.119,
+          "map operation (tokenizing train)": 27.268,
+          "filter operation (filtering train)": 5.208,
+          "packing the train split": 1.373,
+          "write": 0.573
+        },
+        "input_rows_per_second": 2661.6981634282674,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 2411253.9363164045,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "head-1": {
+        "total_s": 16.62,
+        "cpu_seconds": 206.56,
+        "stage_seconds": {
+          "load": 1.117,
+          "tokenizing and packing train": 15.276,
+          "write": 0.227
+        },
+        "input_rows_per_second": 6016.847172081829,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 5450636.3625777215,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "head-2": {
+        "total_s": 18.593,
+        "cpu_seconds": 212.27,
+        "stage_seconds": {
+          "load": 1.477,
+          "tokenizing and packing train": 16.828,
+          "write": 0.288
+        },
+        "input_rows_per_second": 5378.368203087183,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 4872368.982558455,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      },
+      "head-3": {
+        "total_s": 18.723,
+        "cpu_seconds": 229.3,
+        "stage_seconds": {
+          "load": 1.009,
+          "tokenizing and packing train": 17.074,
+          "write": 0.64
+        },
+        "input_rows_per_second": 5341.024408481547,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": 4838442.01156261,
+        "output_rows": 22199,
+        "output_tokens": 90590358,
+        "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211"
+      }
+    },
+    "supporting_tokenization_bulk_gigatoken": {
+      "base-1": {
+        "total_s": 29.609,
+        "cpu_seconds": 337.94,
+        "stage_seconds": {},
+        "input_rows_per_second": null,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": null,
+        "output_rows": null,
+        "output_tokens": null,
+        "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62"
+      },
+      "base-2": {
+        "total_s": 29.369,
+        "cpu_seconds": 338.71,
+        "stage_seconds": {},
+        "input_rows_per_second": null,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": null,
+        "output_rows": null,
+        "output_tokens": null,
+        "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62"
+      },
+      "base-3": {
+        "total_s": 29.198,
+        "cpu_seconds": 335.53,
+        "stage_seconds": {},
+        "input_rows_per_second": null,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": null,
+        "output_rows": null,
+        "output_tokens": null,
+        "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62"
+      },
+      "head-1": {
+        "total_s": 3.297,
+        "cpu_seconds": 7.75,
+        "stage_seconds": {},
+        "input_rows_per_second": null,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": null,
+        "output_rows": null,
+        "output_tokens": null,
+        "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62"
+      },
+      "head-2": {
+        "total_s": 3.136,
+        "cpu_seconds": 7.28,
+        "stage_seconds": {},
+        "input_rows_per_second": null,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": null,
+        "output_rows": null,
+        "output_tokens": null,
+        "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62"
+      },
+      "head-3": {
+        "total_s": 3.305,
+        "cpu_seconds": 7.4,
+        "stage_seconds": {},
+        "input_rows_per_second": null,
+        "text_tokens_per_second": null,
+        "output_tokens_per_second": null,
+        "output_rows": null,
+        "output_tokens": null,
+        "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62"
+      }
+    }
+  },
+  "pure_hf_encoder_ceiling_cpu16": {
+    "corpus": "FineWeb-Edu 100,000 rows, Qwen/Qwen3-4B-Instruct-2507, 16 pinned CPUs (Modal cpu16)",
+    "measurements": [
+      {
+        "variant": "rayon_only_enc (encode only, PAR=true, zero packing)",
+        "work_s": 24.557,
+        "packed_rows": 0,
+        "est_rows_per_s": 4072.1
+      },
+      {
+        "variant": "thread_old (Wave 1 ThreadPool16 + len(enc.ids) + max(ids) + py list)",
+        "work_s": 21.702,
+        "packed_rows": 22199,
+        "est_rows_per_s": 4607.9
+      },
+      {
+        "variant": "thread_opt_list (len(enc) + no max(ids) + py list)",
+        "work_s": 20.992,
+        "packed_rows": 22199,
+        "est_rows_per_s": 4763.7
+      },
+      {
+        "variant": "thread_opt_np (len(enc) + no max(ids) + NumPy buffers)",
+        "work_s": 18.217,
+        "packed_rows": 22199,
+        "est_rows_per_s": 5489.4
+      },
+      {
+        "variant": "fork_16 (16 forked workers + encode + pack + IPC)",
+        "work_s": 17.428,
+        "packed_rows": 22199,
+        "est_rows_per_s": 5738.0
+      },
+      {
+        "variant": "fork_16_enc_only (hard bare-Rust tokenizers==0.23.1 encode-only ceiling, zero pack/IPC)",
+        "work_s": 17.049,
+        "packed_rows": 0,
+        "est_rows_per_s": 5865.4
+      },
+      {
+        "variant": "head_pure_hf_cold (ThreadPool16 + enable_truncation(4096) + immediate 1000-row NumPy BFD pack)",
+        "work_s": 17.083,
+        "packed_rows": 22199,
+        "est_rows_per_s": 5853.8,
+        "bit_exact": true
+      },
+      {
+        "variant": "head_pure_hf_warm (same, warm page/allocator cache)",
+        "work_s": 15.858,
+        "packed_rows": 22199,
+        "est_rows_per_s": 6306.0,
+        "bit_exact": true
+      }
+    ]
+  },
+  "attribution_4way_cpu16_cold": {
+    "description": "Isolated per-worktree PYTHONPATH + fresh per-run HF_DATASETS_CACHE on 100k FineWeb-Edu Qwen3-4B (Modal cpu16, 2 interleaved repeats completed prior to workspace quota cap; all 8 outputs matched exact Arrow SHA-256 89a733a6b8ce).",
+    "bit_exact_table_sha256_prefix": "89a733a6b8ce",
+    "variants": [
+      {
+        "name": "base_hf",
+        "commit": "4a6c0a60",
+        "backend": "hf",
+        "rep0_inside_s": 41.631,
+        "rep1_inside_s": 44.207,
+        "mean_inside_s": 42.919,
+        "rep0_wall_s": 70.912,
+        "rep1_wall_s": 72.002,
+        "mean_wall_s": 71.457,
+        "inside_speedup_vs_base_hf": 1.0,
+        "peak_rss_mb": 7332.3
+      },
+      {
+        "name": "base_gigatoken_proxy",
+        "commit": "4a6c0a60",
+        "backend": "gigatoken (stock Halo proxy)",
+        "rep0_inside_s": 20.127,
+        "rep1_inside_s": 24.133,
+        "mean_inside_s": 22.13,
+        "rep0_wall_s": 44.93,
+        "rep1_wall_s": 53.26,
+        "mean_wall_s": 49.095,
+        "inside_speedup_vs_base_hf": 1.939,
+        "peak_rss_mb": 7446.7
+      },
+      {
+        "name": "head_pure_hf",
+        "commit": "9ffec5e5",
+        "backend": "hf (default, zero env var)",
+        "rep0_inside_s": 19.187,
+        "rep1_inside_s": 20.402,
+        "mean_inside_s": 19.795,
+        "rep0_wall_s": 44.166,
+        "rep1_wall_s": 51.851,
+        "mean_wall_s": 48.009,
+        "inside_speedup_vs_base_hf": 2.168,
+        "peak_rss_mb": 8249.9
+      },
+      {
+        "name": "head_bulk_gigatoken",
+        "commit": "9ffec5e5",
+        "backend": "gigatoken (HALO_BULK_GIGATOKEN=1)",
+        "rep0_inside_s": 3.576,
+        "rep1_inside_s": 3.513,
+        "mean_inside_s": 3.545,
+        "rep0_wall_s": 32.452,
+        "rep1_wall_s": 33.808,
+        "mean_wall_s": 33.13,
+        "inside_speedup_vs_base_hf": 12.107,
+        "inside_speedup_vs_base_gigatoken_proxy": 6.243,
+        "peak_rss_mb": 8379.3
+      }
+    ]
+  },
+  "bounded_multifile_scale_4x_cpu16": {
+    "corpus": "4-shard FineWeb-Edu Parquet directory (400,000 rows, ~1.76 GiB uncompressed, 88,796 packed rows, 362,361,432 output tokens; triggers multi-window streaming + Arrow IPC MemoryMappedTable spill)",
+    "bit_exact_table_sha256_prefix": "556eb8b595fc",
+    "head_streaming_pure_hf_4x": {
+      "inside_s": 73.488,
+      "wall_s": 100.888,
+      "peak_rss_mb": 11308.8,
+      "packed_rows": 88796
+    },
+    "head_streaming_bulk_gt_4x": {
+      "inside_s": 11.012,
+      "wall_s": 36.853,
+      "peak_rss_mb": 11137.2,
+      "packed_rows": 88796,
+      "inside_speedup_vs_streaming_pure_hf": 6.673,
+      "rows_per_s_inside": 36324.0
+    }
+  },
+  "all_8_kit_tokenizers_parity_cpu16": [
+    {
+      "row_id": "gpt-oss-20b-data-processing-cpu16",
+      "model": "openai/gpt-oss-20b",
+      "is_fast": true,
+      "gigatoken_parity": true,
+      "probe_init_s": 1.08
+    },
+    {
+      "row_id": "gemma4-26b-a4b-data-processing-cpu16",
+      "model": "google/gemma-4-26B-A4B-it",
+      "is_fast": true,
+      "gigatoken_parity": true,
+      "probe_init_s": 1.02
+    },
+    {
+      "row_id": "mistral-small-4-data-processing-cpu16",
+      "model": "mistralai/Mistral-Small-4-119B-2603",
+      "is_fast": true,
+      "gigatoken_parity": true,
+      "probe_init_s": 0.78
+    },
+    {
+      "row_id": "nemotron-3.5-lightning-data-processing-cpu16",
+      "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "is_fast": true,
+      "gigatoken_parity": true,
+      "probe_init_s": 0.77
+    },
+    {
+      "row_id": "inkling2-small-data-processing-cpu16",
+      "model": "thinkingmachines/Inkling-2-Small",
+      "is_fast": true,
+      "gigatoken_parity": true,
+      "probe_init_s": 0.94
+    },
+    {
+      "row_id": "qwen3-4b-data-processing-cpu16",
+      "model": "Qwen/Qwen3-4B-Instruct-2507",
+      "is_fast": true,
+      "gigatoken_parity": true,
+      "probe_init_s": 0.7
+    },
+    {
+      "row_id": "muse-glimmer-30b-data-processing-cpu16",
+      "model": "meta-models/Muse-Glimmer-30B",
+      "is_fast": true,
+      "gigatoken_parity": true,
+      "probe_init_s": 1.24
+    },
+    {
+      "row_id": "muse-spark-open-data-processing-cpu16",
+      "model": "unsloth/Muse-Spark-Open-816B-A42B",
+      "is_fast": true,
+      "gigatoken_parity": true,
+      "probe_init_s": 1.14
+    }
+  ],
+  "test_suite_verification": {
+    "ruff_check": "pass (0 errors)",
+    "ruff_format_check": "pass",
+    "docs_link_check": "pass",
+    "pytest_full_data_and_conventions": "283 passed, 51 skipped (uncached optional tokenizers), 1050 subtests passed, 0 failed",
+    "pytest_precommit_fastcheck": "82 passed, 10 skipped, 1050 subtests passed, 0 failed"
+  }
+}

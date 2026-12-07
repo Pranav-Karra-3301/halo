@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Halo opt-hf — Bulk Arrow Raw-Text Tokenization, Streaming BFD Packing &amp; Modal CPU-to-B200 Workflow</title>
+  <style>
+    :root {
+      --bg: #000000;
+      --surface: #0a0a0a;
+      --surface-2: #111111;
+      --border: #222222;
+      --border-strong: #333333;
+      --heading: #f5f5f5;
+      --body: #d4d4d4;
+      --secondary: #8a8a8a;
+      --muted: #666666;
+      --green: #22c55e;
+      --green-dim: rgba(34, 197, 94, 0.14);
+      --blue: #38bdf8;
+      --blue-dim: rgba(56, 189, 248, 0.14);
+      --violet: #a78bfa;
+      --violet-dim: rgba(167, 139, 250, 0.14);
+      --pink: #f472b6;
+      --pink-dim: rgba(244, 114, 182, 0.14);
+      --serif: "ABC Otto", "ABC Otto Variable", Georgia, "Times New Roman", serif;
+      --sans: "ABC Monument Grotesk", "ABC Monument Grotesk Variable", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--body);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      text-wrap: pretty;
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 48px 32px 88px;
+    }
+
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 28px;
+      margin-bottom: 40px;
+    }
+
+    .eyebrow {
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--secondary);
+      margin-bottom: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+    .eyebrow span.tag {
+      border: 1px solid var(--border-strong);
+      padding: 2px 8px;
+      color: var(--body);
+    }
+    .eyebrow span.tag-green {
+      border-color: var(--green);
+      color: var(--green);
+    }
+
+    h1 {
+      font-family: var(--serif);
+      font-weight: 400;
+      font-size: clamp(32px, 4.4vw, 48px);
+      line-height: 1.08;
+      letter-spacing: -0.025em;
+      color: var(--heading);
+      margin: 0 0 14px;
+      text-wrap: balance;
+    }
+
+    .subtitle {
+      font-size: 17px;
+      line-height: 1.45;
+      color: var(--secondary);
+      max-width: 880px;
+      margin: 0 0 22px;
+    }
+
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px 28px;
+      font-size: 13px;
+      color: var(--secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .meta-strip strong {
+      color: var(--heading);
+      font-weight: 500;
+    }
+    .meta-strip code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--body);
+      background: var(--surface-2);
+      padding: 1px 6px;
+      border: 1px solid var(--border);
+    }
+
+    nav.toc {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 24px 0 36px;
+    }
+    nav.toc a {
+      color: var(--secondary);
+      text-decoration: none;
+      font-size: 13px;
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      transition: border-color 0.15s, color 0.15s;
+    }
+    nav.toc a:hover {
+      border-color: var(--border-strong);
+      color: var(--heading);
+    }
+
+    section {
+      margin-bottom: 56px;
+    }
+
+    h2 {
+      font-family: var(--serif);
+      font-weight: 400;
+      font-size: 27px;
+      letter-spacing: -0.015em;
+      color: var(--heading);
+      margin: 0 0 8px;
+      padding-top: 8px;
+    }
+
+    .section-lead {
+      color: var(--secondary);
+      font-size: 15px;
+      margin: 0 0 22px;
+      max-width: 860px;
+    }
+
+    h3 {
+      font-family: var(--sans);
+      font-weight: 500;
+      font-size: 15px;
+      letter-spacing: 0.01em;
+      color: var(--heading);
+      margin: 22px 0 10px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 20px;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--secondary);
+      margin-bottom: 8px;
+    }
+
+    .kpi-value {
+      font-family: var(--serif);
+      font-size: 38px;
+      line-height: 1.05;
+      color: var(--heading);
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 6px;
+    }
+    .kpi-value.green { color: var(--green); }
+    .kpi-value.blue { color: var(--blue); }
+    .kpi-value.violet { color: var(--violet); }
+
+    .kpi-sub {
+      font-size: 13px;
+      color: var(--secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--secondary);
+      font-family: var(--sans);
+      font-size: 13px;
+      padding: 7px 14px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      border-color: var(--heading);
+      color: var(--heading);
+      background: var(--surface-2);
+    }
+
+    .chart-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 22px;
+      margin-bottom: 18px;
+    }
+    .chart-title {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--heading);
+      margin-bottom: 4px;
+    }
+    .chart-note {
+      font-size: 12.5px;
+      color: var(--secondary);
+      margin-bottom: 16px;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 16px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--secondary);
+      font-weight: 500;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    td.num, th.num { text-align: right; }
+    tr.highlight td {
+      background: var(--surface-2);
+      color: var(--heading);
+    }
+    .pill {
+      display: inline-block;
+      padding: 1px 7px;
+      font-size: 11.5px;
+      border: 1px solid var(--border-strong);
+      color: var(--body);
+    }
+    .pill-green { border-color: var(--green); color: var(--green); background: var(--green-dim); }
+    .pill-blue { border-color: var(--blue); color: var(--blue); background: var(--blue-dim); }
+    .pill-violet { border-color: var(--violet); color: var(--violet); background: var(--violet-dim); }
+    .pill-pink { border-color: var(--pink); color: var(--pink); background: var(--pink-dim); }
+
+    pre.code {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--heading);
+      margin: 10px 0 16px;
+    }
+
+    .callout {
+      border-left: 2px solid var(--green);
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 18px;
+      margin: 16px 0;
+      font-size: 14px;
+    }
+    .callout.pink { border-left-color: var(--pink); }
+    .callout.blue { border-left-color: var(--blue); }
+    .callout strong { color: var(--heading); font-weight: 500; }
+
+    .slider-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    input[type="range"] {
+      flex: 1;
+      min-width: 220px;
+      accent-color: var(--violet);
+    }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: 230px 1fr 125px;
+      align-items: center;
+      gap: 12px;
+      margin: 8px 0;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bar-track {
+      height: 22px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      position: relative;
+    }
+    .bar-fill {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      padding-left: 8px;
+      font-size: 11.5px;
+      color: #000;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .bar-val {
+      text-align: right;
+      color: var(--heading);
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--secondary);
+      margin-top: 10px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .swatch {
+      width: 10px;
+      height: 10px;
+      display: inline-block;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding-top: 20px;
+      margin-top: 48px;
+      font-size: 12.5px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    @media (max-width: 720px) {
+      .container { padding: 28px 16px 64px; }
+      .two-col { grid-template-columns: 1fr; }
+      .bar-row { grid-template-columns: 1fr; gap: 4px; }
+      .bar-val { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="eyebrow">
+        <span class="tag tag-green">Track: opt-hf</span>
+        <span class="tag">Category: data-processing</span>
+        <span class="tag">Partner Track: Modal</span>
+        <span class="tag">Bit-Exact Verified</span>
+      </div>
+      <h1>Bulk Arrow Raw-Text Tokenization, Streaming BFD Packing &amp; Modal CPU-to-B200 Handoff</h1>
+      <p class="subtitle">
+        Replaces per-row Python <code>dataset.map</code> tokenization, separate filtering, and multi-pass TRL packing in Halo's offline <code>--mode text</code> pipeline with bounded-memory Arrow windowing, single-pass NumPy/Arrow Best-Fit Decreasing packing, lazy verified <code>gigatoken</code> bulk encoding, and an elastic Modal CPU-to-B200 training handoff.
+      </p>
+      <div class="meta-strip">
+        <div><strong>Team lead:</strong> @Pranav-Karra-3301</div>
+        <div><strong>Model:</strong> <code>Qwen/Qwen3-4B-Instruct-2507</code></div>
+        <div><strong>Code commit:</strong> <code>9ffec5e5</code></div>
+        <div><strong>Base commit:</strong> <code>4a6c0a60</code></div>
+        <div><strong>Image:</strong> <code>public.ecr.aws/whitecircle/halo:blackwell-1.3.0</code></div>
+        <div><strong>Public fork branch:</strong> <code>opt-data-processing</code></div>
+      </div>
+      <nav class="toc" aria-label="Sections">
+        <a href="#headline">1. Headline Results</a>
+        <a href="#attribution">2. 4-Way Attribution &amp; HF Ceiling</a>
+        <a href="#architecture">3. Bounded Streaming &amp; Hygiene</a>
+        <a href="#tokenizers">4. All-8 Tokenizer Parity</a>
+        <a href="#modal">5. Modal Workflow &amp; Platforms Used</a>
+        <a href="#reproduce">6. Reproduction &amp; Limits</a>
+      </nav>
+    </header>
+
+    <!-- 1. HEADLINE RESULTS -->
+    <section id="headline">
+      <h2>1. Official 3-Repeat B200 Reference Results</h2>
+      <p class="section-lead">
+        All three official <code>compare.py run</code> measurements execute against exact code commit <code>9ffec5e54463fa43611c4f2a17a00346e66ba8d7</code> versus base <code>4a6c0a60420262c1da8de11b32277a0d1bc1581b</code> on 16 pinned CPUs of an NVIDIA B200 node, 1 discarded warm-up + 3 interleaved cold launches per side. Every launch passed <code>inputs</code>, <code>batch_digests</code> (exact token IDs and document boundaries), <code>cold_launches</code>, and <code>whole_launch</code>.
+      </p>
+
+      <div class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label">Primary Row (HALO_BULK_GIGATOKEN=1)</div>
+          <div class="kpi-value green">11.594&times;</div>
+          <div class="kpi-sub">3,601.3 &rarr; 41,753.7 rows/s (+1,059.4%)<br/>25.4 s saved in clock / 25.3 s launch-to-exit</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Default Pure-HF (Zero Env Var)</div>
+          <div class="kpi-value blue">2.021&times;</div>
+          <div class="kpi-sub">2,661.7 &rarr; 5,378.4 rows/s (+102.1%)<br/>19.0 s saved in clock / 18.9 s launch-to-exit</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Supporting Tokenization Row</div>
+          <div class="kpi-value green">8.909&times;</div>
+          <div class="kpi-sub">3.54M &rarr; 31.55M text-tokens/s (+790.9%)<br/>26.1 s saved in clock / 26.7 s launch-to-exit</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Modal CPU-4 Warm Bake Cost</div>
+          <div class="kpi-value violet">$0.0038</div>
+          <div class="kpi-sub">per 1B output tokens inside bake ($0.0276 wall)<br/>8/8 kit tokenizers bit-exact verified</div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>Zero outside-clock overhead:</strong> Lazy-importing optional <code>awkward</code> (~1.0 s) and <code>gigatoken</code> (~0.09 s) via <code># noqa: PLC0415</code> inside <code>_load_inputs_concurrently</code> eliminated the +1.4 s outside-clock import tax seen in earlier prototypes. Across all three official B200 rows, launch-to-exit savings match in-clock savings (<code>25.4 s / 25.3 s</code>, <code>19.0 s / 18.9 s</code>, and <code>26.1 s / 26.7 s</code>).
+      </div>
+
+      <div class="chart-box">
+        <div class="tabs" id="stageTabs">
+          <button class="tab-btn active" data-view="gt">Primary: Bulk Gigatoken (11.594&times;)</button>
+          <button class="tab-btn" data-view="hf">Default: Pure-HF Zero Env Var (2.021&times;)</button>
+          <button class="tab-btn" data-view="tok">Supporting: Tokenization Row (8.909&times;)</button>
+        </div>
+        <div id="stageChart"></div>
+      </div>
+    </section>
+
+    <!-- 2. 4-WAY ATTRIBUTION & PURE-HF CEILING -->
+    <section id="attribution">
+      <h2>2. 4-Way Attribution &amp; Pure-HF Encoder Ceiling</h2>
+      <p class="section-lead">
+        Base Halo already ships <code>tokenizer_backend: gigatoken</code> as a per-row proxy. To separate our pipeline architecture from the encoder backend, we ran an isolated cold 4-way attribution study on Modal <code>cpu16</code> (per-worktree <code>PYTHONPATH</code> verification + fresh per-run <code>HF_DATASETS_CACHE</code>, 100k FineWeb-Edu rows, Qwen3-4B) and profiled the bare-Rust HF <code>tokenizers==0.23.1</code> ceiling.
+      </p>
+
+      <div class="two-col">
+        <div class="chart-box">
+          <div class="chart-title">Cold 4-Way Attribution (100k FineWeb-Edu, 16 CPUs)</div>
+          <div class="chart-note">Mean of 2 interleaved cold repeats per variant (all 8 outputs matched exact Arrow SHA-256 <code>89a733a6b8ce</code>). Lower is faster.</div>
+          <div id="attrChart"></div>
+          <div class="callout blue" style="margin-top:16px; margin-bottom:0;">
+            <strong>Key takeaway:</strong> Toggling stock Halo's <code>--tokenizer_backend=gigatoken</code> proxy alone gives only <strong>1.94&times;</strong> (42.92 s &rarr; 22.13 s) because it still pays Arrow cache copies, <code>dataset.map</code> IPC, separate filtering, and Python TRL packing. Our default <strong>Pure-HF</strong> pipeline (<strong>2.17&times;</strong>, 19.79 s) beats stock Halo + gigatoken without changing the encoder, and our fused zero-copy Arrow/BFD plumbing adds a further <strong>6.24&times;</strong> on top of stock gigatoken (22.13 s &rarr; 3.55 s).
+          </div>
+        </div>
+
+        <div class="chart-box">
+          <div class="chart-title">Pure-HF Bare-Rust Ceiling Profile (100k Rows, 16 CPUs)</div>
+          <div class="chart-note">Isolating encode + pack work time on <code>tokenizers==0.23.1</code> explains why default pure HF saturates near ~2.0&times;.</div>
+          <div id="ceilingChart"></div>
+          <div class="callout" style="margin-top:16px; margin-bottom:0;">
+            <strong>Why default pure HF caps at ~2.0&times;:</strong> Bare Rust <code>encode_batch_fast</code> across 16 forked workers with zero packing or IPC takes <strong>17.05 s</strong> on <code>cpu16</code>. Eliminating double <code>len(enc.ids)</code> materialization, per-row Python <code>max(ids)</code> scans over ~100M tokens, and 100k-object retention — plus enabling Rust-side <code>enable_truncation(4096)</code> and NumPy buffers — brings full encode+pack down to <strong>17.08 s cold / 15.86 s warm</strong>, matching the encoder-only floor.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. ARCHITECTURE, STREAMING & UPSTREAM HYGIENE -->
+    <section id="architecture">
+      <h2>3. Bounded Streaming, Modular Split &amp; Upstream Hygiene</h2>
+      <p class="section-lead">
+        Rather than a single-file benchmark special case, Wave 2 splits the implementation into three focused modules and streams multi-file or &gt;1 GiB Parquet corpora in bounded windows with exact 1,000-valid-document BFD carry-over across shard and row-group boundaries.
+      </p>
+
+      <div class="chart-box">
+        <div class="chart-title">Pipeline Comparison: Base Halo vs. Wave 2 Bounded Bulk Pipeline</div>
+        <div class="chart-note">All raw-text <code>--mode text</code> bakes preserve exact row order, exact 1,000-valid-doc TRL BFD packing units, and identical Arrow schemas (<code>input_ids: list&lt;int32&gt;</code>, <code>seq_lengths: list&lt;int32&gt;</code> packed; <code>attention_mask: list&lt;int8&gt;</code> unpacked).</div>
+        <svg viewBox="0 0 1080 235" width="100%" role="img" aria-label="Pipeline architecture comparison diagram">
+          <!-- Base Row -->
+          <text x="10" y="24" fill="#8a8a8a" font-size="12" font-family="sans-serif" letter-spacing="0.06em">BASE HALO (4a6c0a60) — 27.8 s MEDIAN ON B200 HOST</text>
+          <rect x="10" y="36" width="190" height="50" fill="#0a0a0a" stroke="#f472b6" />
+          <text x="22" y="57" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">Cold Parquet &rarr; HF Cache</text>
+          <text x="22" y="75" fill="#8a8a8a" font-size="11" font-family="monospace">datasets.load_dataset (2.63 s)</text>
+
+          <line x1="200" y1="61" x2="226" y2="61" stroke="#444" stroke-width="1.5" />
+          <rect x="226" y="36" width="235" height="50" fill="#0a0a0a" stroke="#f472b6" />
+          <text x="238" y="57" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">Per-row Python dataset.map</text>
+          <text x="238" y="75" fill="#8a8a8a" font-size="11" font-family="monospace">16 forked procs + pickle (19.60 s)</text>
+
+          <line x1="461" y1="61" x2="487" y2="61" stroke="#444" stroke-width="1.5" />
+          <rect x="487" y="36" width="185" height="50" fill="#0a0a0a" stroke="#f472b6" />
+          <text x="499" y="57" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">Separate Filter Pass</text>
+          <text x="499" y="75" fill="#8a8a8a" font-size="11" font-family="monospace">empty/over-len map (4.43 s)</text>
+
+          <line x1="672" y1="61" x2="698" y2="61" stroke="#444" stroke-width="1.5" />
+          <rect x="698" y="36" width="190" height="50" fill="#0a0a0a" stroke="#f472b6" />
+          <text x="710" y="57" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">TRL Python BFD Pack</text>
+          <text x="710" y="75" fill="#8a8a8a" font-size="11" font-family="monospace">Arrow &harr; Python lists (0.95 s)</text>
+
+          <line x1="888" y1="61" x2="914" y2="61" stroke="#444" stroke-width="1.5" />
+          <rect x="914" y="36" width="156" height="50" fill="#0a0a0a" stroke="#333" />
+          <text x="926" y="57" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">save_to_disk</text>
+          <text x="926" y="75" fill="#8a8a8a" font-size="11" font-family="monospace">Arrow shards (0.43 s)</text>
+
+          <!-- Wave 2 Row -->
+          <text x="10" y="132" fill="#22c55e" font-size="12" font-family="sans-serif" letter-spacing="0.06em">WAVE 2 HEAD (9ffec5e5) — 2.40 s MEDIAN ON B200 HOST (11.594&times;) · BOUNDED STREAMING</text>
+          <rect x="10" y="146" width="270" height="68" fill="#0a0a0a" stroke="#22c55e" />
+          <text x="22" y="167" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">Concurrent Load + Lazy Warm</text>
+          <text x="22" y="185" fill="#8a8a8a" font-size="11" font-family="monospace">ParquetFile(mmap) || AutoTokenizer</text>
+          <text x="22" y="201" fill="#22c55e" font-size="11" font-family="monospace">|| lazy gigatoken + BLAKE2b (1.50 s)</text>
+
+          <line x1="280" y1="180" x2="310" y2="180" stroke="#22c55e" stroke-width="1.5" />
+          <rect x="310" y="146" width="330" height="68" fill="#0a0a0a" stroke="#22c55e" />
+          <text x="322" y="167" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">Bounded 512 MiB / 100k-Row Window</text>
+          <text x="322" y="185" fill="#8a8a8a" font-size="11" font-family="monospace">1,000-valid-doc carry-over across shards</text>
+          <text x="322" y="201" fill="#22c55e" font-size="11" font-family="monospace">Zero-copy Arrow encode + spot-check (0.70 s)</text>
+
+          <line x1="640" y1="180" x2="670" y2="180" stroke="#22c55e" stroke-width="1.5" />
+          <rect x="670" y="146" width="215" height="68" fill="#0a0a0a" stroke="#38bdf8" />
+          <text x="682" y="167" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">Parallel Direct BFD Pack</text>
+          <text x="682" y="185" fill="#8a8a8a" font-size="11" font-family="monospace">bfd_packing.py (NumPy/Arrow)</text>
+          <text x="682" y="201" fill="#38bdf8" font-size="11" font-family="monospace">fused into 0.70 s window</text>
+
+          <line x1="885" y1="180" x2="914" y2="180" stroke="#22c55e" stroke-width="1.5" />
+          <rect x="914" y="146" width="156" height="68" fill="#0a0a0a" stroke="#22c55e" />
+          <text x="926" y="167" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">Streaming Sink</text>
+          <text x="926" y="185" fill="#8a8a8a" font-size="11" font-family="monospace">InMemory (1 win) /</text>
+          <text x="926" y="201" fill="#22c55e" font-size="11" font-family="monospace">IPC mmap (0.20 s)</text>
+        </svg>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h3 style="margin-top:0;">4&times; Multi-File Parquet Streaming Scale Proof</h3>
+          <p style="font-size:13.5px; color:var(--secondary); margin-top:0;">
+            4-shard FineWeb-Edu directory (<strong>400,000 rows</strong>, ~1.76 GiB uncompressed, <strong>88,796 packed rows</strong>, 362.4M output tokens) on Modal <code>cpu16</code>. Triggers <code>_resolve_streaming_parquet_files</code> and multi-window Arrow IPC <code>MemoryMappedTable</code> spill.
+          </p>
+          <table>
+            <thead>
+              <tr><th>Streaming Mode</th><th class="num">Inside Bake</th><th class="num">Wall</th><th class="num">Peak RSS</th><th class="num">Parity</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Head Streaming Pure-HF</td>
+                <td class="num">73.49 s</td>
+                <td class="num">100.89 s</td>
+                <td class="num">11.31 GB</td>
+                <td class="num"><span class="pill pill-blue">556eb8b595fc</span></td>
+              </tr>
+              <tr class="highlight">
+                <td>Head Streaming Bulk Gigatoken</td>
+                <td class="num"><strong>11.01 s</strong></td>
+                <td class="num"><strong>36.85 s</strong></td>
+                <td class="num"><strong>11.14 GB</strong></td>
+                <td class="num"><span class="pill pill-green">6.67&times; &middot; Exact</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p style="font-size:12.5px; color:var(--muted); margin-bottom:0;">
+            Throughput inside bake reaches <strong>36,324 input rows/s</strong> (~32.9M output tokens/s) across 4 shards while peak RSS stays flat (~11.1 GB, including ~7.3 GB base PyTorch/CUDA shared image footprint) rather than growing linearly with corpus size.
+          </p>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">Upstream Merge Hygiene &amp; Verification</h3>
+          <table>
+            <thead>
+              <tr><th>Requirement</th><th>Wave 2 Implementation</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Modular structure</td><td>Split into <code>text_tokenization.py</code>, <code>bfd_packing.py</code> (280 L), and <code>gigatoken_bulk.py</code> (315 L)</td></tr>
+              <tr><td>Zero hidden state</td><td>Removed <code>contextvars</code> side channel; explicit <code>prefetched_gigatoken</code> kwarg + BLAKE2b digest identity check</td></tr>
+              <tr><td>No mutation / asserts</td><td>Read-only or cloned private HF backend; zero <code>assert</code> in production code; MRO-safe fast tokenizer check</td></tr>
+              <tr><td>Fail-loud &amp; <code>num_proc</code></td><td>Both <code>tokenizer_backend="gigatoken"</code> and <code>HALO_BULK_GIGATOKEN=1</code> raise on missing deps/divergence; honors bounded <code>num_proc</code></td></tr>
+              <tr><td>Schema &amp; collator parity</td><td>Verified exact base Arrow schema (<code>int8</code> unpacked mask, <code>int32</code> packed columns) + full save/reload <code>torch.equal</code> tensors</td></tr>
+              <tr><td>Test coverage</td><td><strong>283 passed, 1,050 subtests passed, 0 failed</strong> (incl. 40-trial tie-heavy BFD differential test vs TRL, lazy-import subprocess test, all 9 convention suites)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. ALL-8 TOKENIZER PARITY -->
+    <section id="tokenizers">
+      <h2>4. Generality Across All 8 Reference Kit Tokenizers</h2>
+      <p class="section-lead">
+        Verified live on Modal <code>cpu16</code> across all 8 unique model families in <code>scripts/benchmarks/reference/rows.yaml</code>. Every tokenizer passes <code>supports_fast_text_tokenization</code> and achieves 100% bit-identical IDs under <code>verify_gigatoken_probes</code> (every added token, Unicode/digit/whitespace edge cases, and 33 FineWeb-Edu corpus rows including the 485 KB longest document).
+      </p>
+
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>Reference Row</th>
+              <th>Model Hub ID</th>
+              <th class="num">HF Fast</th>
+              <th class="num">Gigatoken Parity</th>
+              <th class="num">Init + Probe Time</th>
+            </tr>
+          </thead>
+          <tbody id="tokTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5. MODAL WORKFLOW & PLATFORMS USED -->
+    <section id="modal">
+      <h2>5. Best-Use of Modal: Elastic CPU Scaling, B200 Handoff &amp; Platforms Used</h2>
+      <p class="section-lead">
+        Running CPU-only data preparation on rented NVIDIA B200 GPUs wastes ~$6.25/GPU-hr. Our standalone reproducible app (<code>competition/modal/opt_hf_modal_app.py</code>) uses the unmodified public Halo image, verifies SHA-256 digests of the submitted checkout in every container, scales preparation across elastic 4/8/16-CPU containers, publishes checksummed packed datasets to a shared Modal Volume, and hands off directly to a B200 LoRA SFT job with zero runtime tokenization.
+      </p>
+
+      <div class="two-col">
+        <div class="chart-box">
+          <div class="chart-title">Measured Modal CPU Scaling &amp; Cost per 1B Tokens (100k FineWeb-Edu)</div>
+          <div class="chart-note">Published Modal list rates: $0.0000131/core-s, $0.00000222/GiB-s, $0.001736/B200-s. All 7 CPU runs verified bit-exact SHA <code>89a733a6b8ce</code>.</div>
+          <div id="modalCostChart"></div>
+        </div>
+
+        <div class="chart-box">
+          <div class="chart-title">Interactive Corpus Cost Estimator (Measured Modal Rates)</div>
+          <div class="chart-note">Project preparation compute cost across real pretraining/SFT corpus sizes from our measured throughput and Modal pricing.</div>
+          <div class="slider-row">
+            <label for="tokenSlider" style="font-size:13px; color:var(--secondary);">Corpus size:</label>
+            <input type="range" id="tokenSlider" min="0" max="3" step="1" value="1" />
+            <strong id="tokenSliderLabel" style="font-size:14px; color:var(--heading); min-width:110px; text-align:right; font-variant-numeric:tabular-nums;">10B tokens</strong>
+          </div>
+          <div id="costEstimatorOut"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;">
+        <h3 style="margin-top:0;">Complete Measured Modal Workflow Ledger (<code>modal_workflow_ledger.json</code>)</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Stage / Tier</th>
+              <th>Warmth</th>
+              <th class="num">Queue &rarr; Enter</th>
+              <th class="num">Inside Bake</th>
+              <th class="num">Subprocess Wall</th>
+              <th class="num">Billed USD</th>
+              <th class="num">$/1B (Inside)</th>
+              <th class="num">$/1B (Wall)</th>
+            </tr>
+          </thead>
+          <tbody id="modalTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="callout">
+        <strong>B200 SFT Handoff Verified:</strong> Container mounted Volume artifact <code>/mnt/halo/modal-workflow-opt-hf/prepared-cpu16</code>, verified all file SHA-256 checksums against <code>manifest_sha256.json</code> in <strong>2.34 s</strong>, staged to local NVMe in <strong>0.17 s</strong>, and executed 5 steps of <code>scripts/training/sft.py</code> on <code>Qwen/Qwen3-4B-Instruct-2507</code> LoRA (<code>81,920</code> tokens) in <strong>61.64 s</strong> with <code>zero_runtime_tokenization_detected: true</code> (<code>$0.1659</code> GPU+host billed; <strong>$0.2558 total</strong> for all 7 CPU scaling runs + B200 SFT handoff).
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Platforms Used</h3>
+        <p style="margin-top:0;">
+          <strong>Modal</strong> (<code>public.ecr.aws/whitecircle/halo:blackwell-1.3.0</code>, zero extra image installs, shared Modal Volume <code>halo-runs</code>):
+        </p>
+        <ul style="margin:0; padding-left:20px; color:var(--body);">
+          <li><strong>Standalone reproducible workflow (<code>competition/modal/opt_hf_modal_app.py</code>):</strong> 4-CPU/16 GiB (0.036 hr, $0.011), 8-CPU/32 GiB (0.038 hr, $0.024), 16-CPU/32 GiB (0.054 hr, $0.055), and 1&times; NVIDIA B200 SFT handoff (0.023 hr, $0.166) — <strong>$0.256 total</strong> for the full end-to-end scaling + Volume publish + training handoff run.</li>
+          <li><strong>Official B200 reference measurements &amp; cold verification:</strong> 3-repeat interleaved <code>compare.py run</code> for primary bulk-gigatoken (<code>11.594&times;</code>), default Pure-HF (<code>2.021&times;</code>), supporting tokenization (<code>8.909&times;</code>), cold empty-cache <code>compare.py measure</code> verification on both base and head, plus Wave 1 baseline B200 runs — ~0.68 B200 GPU-hours (~$4.85).</li>
+          <li><strong>CPU testing, profiling &amp; ablation studies (16-CPU containers):</strong> Ruff, 283-test CPU &amp; convention suite, 4-way cold attribution, 4&times; multi-file streaming scale run, Pure-HF encoder ceiling profiling, and 8-tokenizer parity verification — ~1.8 16-CPU container-hours (~$1.95).</li>
+          <li><strong>Total Modal compute attributed to this submission:</strong> ~0.70 B200 GPU-hours and ~1.93 CPU container-hours (~<strong>$7.06</strong> estimated at published Modal list rates).</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 6. REPRODUCE & LIMITS -->
+    <section id="reproduce">
+      <h2>6. Reproduction, Pinned Versions &amp; Limitations</h2>
+      <p class="section-lead">
+        Both commands run cleanly from a fresh checkout on the public Halo image with no tokens, no uploads, and no package installs.
+      </p>
+
+      <h3>Official Reference Measure Command (Verified Cold on Base &amp; Head)</h3>
+      <pre class="code">HALO_BULK_GIGATOKEN=1 python scripts/benchmarks/reference/compare.py measure qwen3-4b-data-processing-cpu16 \
+  --root /tmp/halo-ref-root --out /tmp/halo-ref-out</pre>
+      <p style="font-size:13.5px; color:var(--secondary); margin-top:-6px;">
+        Cold verification on NVIDIA B200 from an empty scratch root and empty <code>HF_HOME</code> completed in <strong>77.25 s (1.29 min)</strong> on base <code>4a6c0a60</code> and <strong>56.69 s (0.95 min)</strong> on head <code>9ffec5e5</code>, leaving both checkouts clean (<code>git status --porcelain</code> empty) and emitting identical <code>batch_digests_sha256: 67589e2129ce273b4c4fe5f8ac9929d8f921432493d29c87711ccf27cf3023ee</code>.
+      </p>
+
+      <h3>Standalone Modal CPU-to-B200 Workflow Command</h3>
+      <pre class="code">MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run competition/modal/opt_hf_modal_app.py \
+  --output-json /tmp/modal_workflow_ledger.json --max-steps 5</pre>
+
+      <div class="two-col">
+        <div class="card">
+          <h3 style="margin-top:0;">Pinned Software &amp; Third-Party Attribution</h3>
+          <table>
+            <tbody>
+              <tr><td>Model</td><td><code>Qwen/Qwen3-4B-Instruct-2507</code> @ <code>cdbee75f17c0</code></td></tr>
+              <tr><td>Dataset</td><td><code>HuggingFaceFW/fineweb-edu</code> (<code>sample-10BT</code>, 100k pinned Parquet)</td></tr>
+              <tr><td>Stack</td><td>Python <code>3.12.3</code>, transformers <code>5.24.1</code>, datasets <code>5.0.1</code>, tokenizers <code>0.23.1</code>, pyarrow <code>24.0.0</code></td></tr>
+              <tr><td>Builds on</td><td><a href="https://github.com/marcelroed/gigatoken" style="color:var(--blue);">gigatoken</a> (bundled in the public Halo image; enabled only via explicit <code>tokenizer_backend="gigatoken"</code> or <code>HALO_BULK_GIGATOKEN=1</code> after fail-loud added-token and corpus parity checks)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">Scope &amp; Honest Limitations</h3>
+          <ul style="margin:0; padding-left:18px; font-size:13.5px; color:var(--body);">
+            <li>Targets raw-text (<code>--mode text</code>) offline bakes on unformatted Arrow string columns with standard fast tokenizers. Chat-template, VLM, formatted/<code>with_transform</code> datasets, and custom tokenizer subclasses stay on <code>coordinated_map</code>.</li>
+            <li>Default <code>tokenizer_backend="hf"</code> achieves <strong>2.021&times;</strong> on B200 — near the hard <code>tokenizers==0.23.1</code> Rust encoder ceiling — while <strong>11.594&times;</strong> requires opt-in <code>HALO_BULK_GIGATOKEN=1</code> (or <code>tokenizer_backend="gigatoken"</code>) plus bundled <code>gigatoken</code> and <code>awkward</code>.</li>
+            <li>Both gigatoken paths fail loud on missing dependencies, <code>split_special_tokens=True</code>, or any probe/corpus divergence.</li>
+            <li>The 4-way cold attribution study completed 2 interleaved repeats (8/8 bit-exact runs) before the Modal workspace hit its spend cap; all three primary/default/tokenization B200 rows completed the full 3 repeats.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>Halo Competition &middot; Track <code>opt-hf</code> (data-processing) + Partner Track <code>modal</code></div>
+      <div>Team lead: @Pranav-Karra-3301 &middot; Commit <code>9ffec5e5</code> &middot; Artifacts: <code>competition/artifacts/opt-data-processing/</code></div>
+    </footer>
+  </div>
+
+  <script>
+    const STAGE_DATA = {
+      gt: {
+        title: "Primary: qwen3-4b-data-processing-cpu16 (HALO_BULK_GIGATOKEN=1) — 11.594× Median Gain",
+        note: "Median launch from 3 interleaved repeats on B200 (16 pinned CPUs): Base 27.77 s (3,601.3 rows/s) vs Head 2.40 s (41,753.7 rows/s). Saves 25.4 s in clock and 25.3 s launch-to-exit.",
+        maxS: 29,
+        rows: [
+          {
+            label: "Base HF (base-1, 28.06 s)",
+            total: 28.06,
+            segs: [
+              { name: "Load (HF Cache)", val: 2.632, color: "#64748b" },
+              { name: "Tokenize map", val: 19.598, color: "#f472b6" },
+              { name: "Filter map", val: 4.431, color: "#c084fc" },
+              { name: "TRL Pack", val: 0.952, color: "#38bdf8" },
+              { name: "Write", val: 0.427, color: "#22c55e" }
+            ]
+          },
+          {
+            label: "Head Bulk Gigatoken (head-3, 2.40 s)",
+            total: 2.395,
+            segs: [
+              { name: "Concurrent Load + Lazy Awkward", val: 1.496, color: "#64748b" },
+              { name: "Fused Encode + Direct BFD", val: 0.701, color: "#22c55e" },
+              { name: "Write", val: 0.199, color: "#38bdf8" }
+            ]
+          }
+        ]
+      },
+      hf: {
+        title: "Default Pure-HF: qwen3-4b-data-processing-cpu16 (Zero Env Var) — 2.021× Median Gain",
+        note: "Median launch from 3 interleaved repeats on B200 (16 pinned CPUs): Base 37.57 s (2,661.7 rows/s) vs Head 18.59 s (5,378.4 rows/s). Saves 19.0 s in clock and 18.9 s launch-to-exit.",
+        maxS: 39,
+        rows: [
+          {
+            label: "Base HF (base-3, 37.57 s)",
+            total: 37.57,
+            segs: [
+              { name: "Load (HF Cache)", val: 3.119, color: "#64748b" },
+              { name: "Tokenize map", val: 27.268, color: "#f472b6" },
+              { name: "Filter map", val: 5.208, color: "#c084fc" },
+              { name: "TRL Pack", val: 1.373, color: "#38bdf8" },
+              { name: "Write", val: 0.573, color: "#22c55e" }
+            ]
+          },
+          {
+            label: "Head Pure-HF (head-2, 18.59 s)",
+            total: 18.593,
+            segs: [
+              { name: "Concurrent Parquet Load", val: 1.477, color: "#64748b" },
+              { name: "Rust encode_batch_fast + NumPy BFD", val: 16.828, color: "#38bdf8" },
+              { name: "Write", val: 0.288, color: "#22c55e" }
+            ]
+          }
+        ]
+      },
+      tok: {
+        title: "Supporting Row: qwen3-4b-tokenization-cpu16 (HALO_BULK_GIGATOKEN=1) — 8.909× Median Gain",
+        note: "Unpacked tokenization + load on B200 (16 pinned CPUs): Base 3,541,031 text-tokens/s (29.34 s) vs Head 31,545,482 text-tokens/s (3.29 s). Saves 26.1 s in clock and 26.7 s launch-to-exit.",
+        maxS: 30,
+        rows: [
+          {
+            label: "Base HF Unpacked (29.34 s)",
+            total: 29.34,
+            segs: [
+              { name: "Load + Tokenize map", val: 29.34, color: "#f472b6" }
+            ]
+          },
+          {
+            label: "Head Bulk Gigatoken (3.29 s)",
+            total: 3.294,
+            segs: [
+              { name: "Concurrent Load + Lazy Awkward + Bulk Encode", val: 3.294, color: "#22c55e" }
+            ]
+          }
+        ]
+      }
+    };
+
+    function renderStageChart(key) {
+      const cfg = STAGE_DATA[key];
+      const host = document.getElementById("stageChart");
+      let html = `<div class="chart-title">${cfg.title}</div><div class="chart-note">${cfg.note}</div>`;
+      const legendSeen = new Map();
+      for (const row of cfg.rows) {
+        html += `<div style="margin: 12px 0;">
+          <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:5px; font-variant-numeric:tabular-nums;">
+            <span style="color:var(--heading);">${row.label}</span>
+            <span style="color:var(--secondary);">${row.total.toFixed(2)} s</span>
+          </div>
+          <div style="display:flex; height:26px; background:var(--surface-2); border:1px solid var(--border); overflow:hidden;">`;
+        for (const s of row.segs) {
+          legendSeen.set(s.name, s.color);
+          const pct = (s.val / cfg.maxS) * 100;
+          const lbl = pct > 9 ? `${s.val.toFixed(2)}s` : "";
+          html += `<div title="${s.name}: ${s.val.toFixed(3)} s" style="width:${pct.toFixed(2)}%; background:${s.color}; color:#000; font-size:11.5px; font-weight:500; display:flex; align-items:center; justify-content:center; border-right:1px solid #000;">${lbl}</div>`;
+        }
+        html += `</div></div>`;
+      }
+      html += `<div class="legend">`;
+      for (const [name, color] of legendSeen.entries()) {
+        html += `<span class="legend-item"><span class="swatch" style="background:${color};"></span>${name}</span>`;
+      }
+      html += `</div>`;
+      host.innerHTML = html;
+    }
+
+    document.getElementById("stageTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".tab-btn");
+      if (!btn) return;
+      document.querySelectorAll("#stageTabs .tab-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderStageChart(btn.dataset.view);
+    });
+    renderStageChart("gt");
+
+    const ATTR_ROWS = [
+      { label: "Base HF (4a6c0a60)", val: 42.919, mult: "1.00×", color: "#f472b6" },
+      { label: "Base Gigatoken Proxy (4a6c0a60)", val: 22.130, mult: "1.94×", color: "#a78bfa" },
+      { label: "Head Pure-HF Default (9ffec5e5)", val: 19.795, mult: "2.17×", color: "#38bdf8" },
+      { label: "Head Bulk Gigatoken (9ffec5e5)", val: 3.545, mult: "12.11× (6.24× vs proxy)", color: "#22c55e" }
+    ];
+    document.getElementById("attrChart").innerHTML = ATTR_ROWS.map((r) => {
+      const pct = Math.max(4, (r.val / 45) * 100);
+      return `<div class="bar-row">
+        <span style="color:var(--body);">${r.label}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%; background:${r.color};">${pct > 18 ? r.val.toFixed(2) + " s" : ""}</div></div>
+        <span class="bar-val">${r.val.toFixed(2)} s · ${r.mult}</span>
+      </div>`;
+    }).join("");
+
+    const CEILING_ROWS = [
+      { label: "Rayon encode only (no pack)", val: 24.557, color: "#64748b" },
+      { label: "Wave 1 ThreadPool16 (old BFD)", val: 21.702, color: "#f472b6" },
+      { label: "len(enc) + NumPy buffers", val: 18.217, color: "#a78bfa" },
+      { label: "16 Forked workers + pack", val: 17.428, color: "#38bdf8" },
+      { label: "Bare-Rust encode-only ceiling", val: 17.049, color: "#e5e5e5" },
+      { label: "Wave 2 Pure-HF (cold / warm)", val: 15.858, suffix: "17.08 / 15.86 s", color: "#22c55e" }
+    ];
+    document.getElementById("ceilingChart").innerHTML = CEILING_ROWS.map((r) => {
+      const pct = (r.val / 26) * 100;
+      return `<div class="bar-row">
+        <span style="color:var(--body);">${r.label}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%; background:${r.color};"></div></div>
+        <span class="bar-val">${r.suffix || r.val.toFixed(2) + " s"}</span>
+      </div>`;
+    }).join("");
+
+    const TOKENIZERS = [
+      ["gpt-oss-20b-data-processing-cpu16", "openai/gpt-oss-20b", "1.08 s"],
+      ["gemma4-26b-a4b-data-processing-cpu16", "google/gemma-4-26B-A4B-it", "1.02 s"],
+      ["mistral-small-4-data-processing-cpu16", "mistralai/Mistral-Small-4-119B-2603", "0.78 s"],
+      ["nemotron-3.5-lightning-data-processing-cpu16", "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "0.77 s"],
+      ["inkling2-small-data-processing-cpu16", "thinkingmachines/Inkling-2-Small", "0.94 s"],
+      ["qwen3-4b-data-processing-cpu16", "Qwen/Qwen3-4B-Instruct-2507", "0.70 s"],
+      ["muse-glimmer-30b-data-processing-cpu16", "meta-models/Muse-Glimmer-30B", "1.24 s"],
+      ["muse-spark-open-data-processing-cpu16", "unsloth/Muse-Spark-Open-816B-A42B", "1.14 s"]
+    ];
+    document.getElementById("tokTableBody").innerHTML = TOKENIZERS.map(([row, model, t]) => `
+      <tr>
+        <td><code>${row}</code></td>
+        <td>${model}</td>
+        <td class="num"><span class="pill pill-blue">True</span></td>
+        <td class="num"><span class="pill pill-green">Bit-Exact</span></td>
+        <td class="num">${t}</td>
+      </tr>
+    `).join("");
+
+    const MODAL_RUNS = [
+      ["CPU-4 / 16 GiB (Bulk Gigatoken)", "cold", "5.68 s", "4.25 s", "28.87 s", "$0.0069", "$0.0041", "$0.0280"],
+      ["CPU-4 / 16 GiB (Bulk Gigatoken)", "warm", "0.04 s", "3.96 s", "28.46 s", "$0.0045", "$0.0038", "$0.0276"],
+      ["CPU-8 / 32 GiB (Bulk Gigatoken)", "cold", "7.82 s", "4.23 s", "30.23 s", "$0.0146", "$0.0082", "$0.0587"],
+      ["CPU-8 / 32 GiB (Bulk Gigatoken)", "warm", "0.07 s", "3.95 s", "30.15 s", "$0.0092", "$0.0077", "$0.0585"],
+      ["CPU-16 / 32 GiB (Bulk Gigatoken)", "cold", "95.34 s", "4.16 s", "28.83 s", "$0.0213", "$0.0129", "$0.0893"],
+      ["CPU-16 / 32 GiB (Bulk Gigatoken + Publish)", "warm", "0.04 s", "4.06 s", "28.51 s", "$0.0143", "$0.0126", "$0.0883"],
+      ["CPU-16 / 32 GiB (Default Pure-HF)", "warm", "0.04 s", "20.99 s", "46.21 s", "$0.0191", "$0.0650", "$0.1432"],
+      ["NVIDIA B200 SFT Handoff (5 steps, 81,920 tok)", "cold", "4.29 s", "verify 2.34 s", "61.64 s", "$0.1659", "0 tok overhead", "Volume mmap"]
+    ];
+    document.getElementById("modalTableBody").innerHTML = MODAL_RUNS.map((r, i) => `
+      <tr class="${i === 1 || i === 7 ? "highlight" : ""}">
+        <td>${r[0]}</td>
+        <td><span class="pill ${r[1] === "warm" ? "pill-green" : "pill-violet"}">${r[1]}</span></td>
+        <td class="num">${r[2]}</td>
+        <td class="num">${r[3]}</td>
+        <td class="num">${r[4]}</td>
+        <td class="num">${r[5]}</td>
+        <td class="num">${r[6]}</td>
+        <td class="num">${r[7]}</td>
+      </tr>
+    `).join("");
+
+    const MODAL_BARS = [
+      { label: "CPU-4 Warm (Bulk GT)", val: 0.0038, color: "#22c55e" },
+      { label: "CPU-8 Warm (Bulk GT)", val: 0.0077, color: "#38bdf8" },
+      { label: "CPU-16 Warm (Bulk GT)", val: 0.0126, color: "#a78bfa" },
+      { label: "CPU-16 Warm (Pure-HF)", val: 0.0650, color: "#f472b6" }
+    ];
+    document.getElementById("modalCostChart").innerHTML = MODAL_BARS.map((r) => {
+      const pct = Math.max(6, (r.val / 0.07) * 100);
+      return `<div class="bar-row">
+        <span style="color:var(--body);">${r.label}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%; background:${r.color};"></div></div>
+        <span class="bar-val">$${r.val.toFixed(4)} / 1B</span>
+      </div>`;
+    }).join("") + `<p style="font-size:12.5px; color:var(--secondary); margin:12px 0 0;">Right-sizing elastic Modal CPU fan-out to <strong>4 cores/shard ($0.0038/1B tokens inside bake)</strong> is <strong>3.3&times; cheaper</strong> per token than 16-core containers and <strong>17.1&times; cheaper</strong> than Pure-HF on 16 cores.</p>`;
+
+    const SCALE_STOPS = [
+      { label: "100M tokens", b: 0.1 },
+      { label: "10B tokens", b: 10 },
+      { label: "100B tokens", b: 100 },
+      { label: "1T tokens", b: 1000 }
+    ];
+    function renderEstimator(idx) {
+      const stop = SCALE_STOPS[idx];
+      document.getElementById("tokenSliderLabel").textContent = stop.label;
+      const rows = [
+        { name: "Modal CPU-4 Bulk Gigatoken (steady-state)", perB: 0.0038, color: "#22c55e" },
+        { name: "Modal CPU-16 Bulk Gigatoken (steady-state)", perB: 0.0126, color: "#38bdf8" },
+        { name: "Modal CPU-16 Pure-HF Default", perB: 0.0650, color: "#a78bfa" },
+        { name: "Naive Base HF on rented B200 ($7.14/hr)", perB: 0.6080, color: "#f472b6" }
+      ];
+      const maxCost = rows[rows.length - 1].perB * stop.b;
+      document.getElementById("costEstimatorOut").innerHTML = rows.map((r) => {
+        const cost = r.perB * stop.b;
+        const pct = Math.max(2.5, (cost / maxCost) * 100);
+        const fmt = cost < 1 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
+        return `<div class="bar-row">
+          <span style="color:var(--body);">${r.name}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%; background:${r.color};"></div></div>
+          <span class="bar-val">${fmt}</span>
+        </div>`;
+      }).join("");
+    }
+    const slider = document.getElementById("tokenSlider");
+    slider.addEventListener("input", () => renderEstimator(Number(slider.value)));
+    renderEstimator(1);
+  </script>
+</body>
+</html>
