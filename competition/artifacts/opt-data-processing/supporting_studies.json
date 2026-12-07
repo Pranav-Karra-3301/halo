@@ -10,7 +10,13 @@
     "transformers": "5.24.1",
     "datasets": "5.0.1",
     "tokenizers": "0.23.1",
-    "pyarrow": "24.0.0"
+    "pyarrow": "24.0.0",
+    "dataset_revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+    "dataset_file": "sample/10BT/000_00000.parquet",
+    "dataset_text_sha256": "387c4828c71b4461d730216b73216f3bd748445a3dada02bd49e5a1d554933c5",
+    "dataset_parquet_sha256": "6c28be092469c33d983d50786511908b4a77261e8dda3c677e8c2d04f1889bcf",
+    "gigatoken": "0.9.0",
+    "awkward": "2.12.0"
   },
   "official_b200_stage_breakdowns": {
     "primary_bulk_gigatoken": {
@@ -474,5 +480,12 @@
     "docs_link_check": "pass",
     "pytest_full_data_and_conventions": "283 passed, 51 skipped (uncached optional tokenizers), 1050 subtests passed, 0 failed",
     "pytest_precommit_fastcheck": "82 passed, 10 skipped, 1050 subtests passed, 0 failed"
+  },
+  "modal_pricing_note": {
+    "ledger_b200_rate_usd_per_sec": 0.001736,
+    "current_modal_list_b200_rate_usd_per_sec": 0.002081,
+    "sft_handoff_83_67s_at_baseline_rate_usd": 0.165903,
+    "sft_handoff_83_67s_at_current_list_rate_usd": 0.194768,
+    "sft_handoff_status": "Verified checksummed smoke handoff (61.64s SFT subprocess, zero_runtime_tokenization_detected=true, configured max_steps=5 -> 81,920 configured step tokens); step_logs/TTFB were null in the recorded run due to Transformers 5.x quoted float format (regex fix committed in opt_hf_modal_app.py, awaiting workspace top-up to re-capture step losses)."
   }
 }

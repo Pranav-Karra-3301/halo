@@ -38,14 +38,15 @@ logger = logging.getLogger(__name__)
 # Published Modal baseline per-second rates (https://modal.com/pricing):
 #   CPU: $0.0000131 / physical core-sec ($0.04716 / core-hr)
 #   RAM: $0.00000222 / GiB-sec ($0.007992 / GiB-hr)
-#   B200 GPU: $0.001736 / GPU-sec ($6.25 / GPU-hr)
+#   B200 GPU: $0.002081 / GPU-sec ($7.49 / GPU-hr; current Modal list rate, up from $0.001736 baseline)
 MODAL_USD_PER_CORE_SEC = 0.0000131
 MODAL_USD_PER_GIB_SEC = 0.00000222
-MODAL_USD_PER_B200_SEC = 0.001736
+MODAL_USD_PER_B200_SEC = 0.002081
 
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 MODEL_ID = "Qwen/Qwen3-4B-Instruct-2507"
 MODEL_REVISION = "cdbee75f17c01a7cc42f958dc650907174af0554"
+SAMPLE_FILE_SHA256 = "6c28be092469c33d983d50786511908b4a77261e8dda3c677e8c2d04f1889bcf"
 PREP_CONFIG_REL = "scripts/benchmarks/reference/configs/preparation-fineweb-edu.yaml"
 DEFAULT_SAMPLE_VOL_PATH = "/mnt/halo/ref-data/data/samples/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet"
 WORKFLOW_VOL_ROOT = "/mnt/halo/modal-workflow-opt-hf"
@@ -54,6 +55,10 @@ VERIFIED_REL_FILES = (
     "halo/data/preprocessed/bfd_packing.py",
     "halo/data/preprocessed/gigatoken_bulk.py",
     "halo/data/preprocessed/prepare_dataset_tool.py",
+    "halo/data/preprocessed/preparation.py",
+    "halo/data/preprocessed/tokenization.py",
+    "halo/model_loading/tokenizer_backend.py",
+    "halo/env.py",
 )
 
 REMOTE_REPO = "/workspace/halo-submission"
@@ -164,6 +169,11 @@ def _ensure_sample_parquet(sample_path: Path) -> tuple[Path, float]:
     t0 = time.perf_counter()
     volume.reload()
     if sample_path.exists():
+        actual_sha = _sha256_file(sample_path)
+        if actual_sha != SAMPLE_FILE_SHA256:
+            raise ValueError(
+                f"Cached FineWeb-Edu Parquet digest mismatch at {sample_path}: expected {SAMPLE_FILE_SHA256}, got {actual_sha}"
+            )
         return sample_path, round(time.perf_counter() - t0, 4)
 
     ref_root = Path("/mnt/halo/ref-data")
@@ -654,10 +664,11 @@ def main(
     cpu_runs: list[dict[str, Any]] = []
 
     # 1. Elastic CPU scaling at 4, 8, and 16 cores (cold + warm per tier) using verified bulk gigatoken.
+    #    Publish from the cost-optimal 4-core tier (warm) so downstream B200 SFT consumes the cheapest CPU artifact.
     tiers = [
-        (4, bake_cpu4, False),
+        (4, bake_cpu4, True),
         (8, bake_cpu8, False),
-        (16, bake_cpu16, True),
+        (16, bake_cpu16, False),
     ]
     for cores, fn, publish in tiers:
         for pass_idx, label in enumerate(("cold", "warm")):

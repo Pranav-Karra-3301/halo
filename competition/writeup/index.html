@@ -433,27 +433,27 @@
         <div class="card">
           <div class="kpi-label">Primary Row (HALO_BULK_GIGATOKEN=1)</div>
           <div class="kpi-value green">11.594&times;</div>
-          <div class="kpi-sub">3,601.3 &rarr; 41,753.7 rows/s (+1,059.4%)<br/>25.4 s saved in clock / 25.3 s launch-to-exit</div>
+          <div class="kpi-sub">3,601.3 &rarr; 41,753.7 rows/s (2.30&times; launch-to-exit)<br/>25.4 s saved in clock / 25.3 s launch-to-exit</div>
         </div>
         <div class="card">
           <div class="kpi-label">Default Pure-HF (Zero Env Var)</div>
           <div class="kpi-value blue">2.021&times;</div>
-          <div class="kpi-sub">2,661.7 &rarr; 5,378.4 rows/s (+102.1%)<br/>19.0 s saved in clock / 18.9 s launch-to-exit</div>
+          <div class="kpi-sub">2,661.7 &rarr; 5,378.4 rows/s (1.50&times; launch-to-exit)<br/>19.0 s saved in clock / 18.9 s launch-to-exit</div>
         </div>
         <div class="card">
           <div class="kpi-label">Supporting Tokenization Row</div>
           <div class="kpi-value green">8.909&times;</div>
-          <div class="kpi-sub">3.54M &rarr; 31.55M text-tokens/s (+790.9%)<br/>26.1 s saved in clock / 26.7 s launch-to-exit</div>
+          <div class="kpi-sub">3.54M &rarr; 31.55M text-tokens/s (2.21&times; launch-to-exit)<br/>26.1 s saved in clock / 26.7 s launch-to-exit</div>
         </div>
         <div class="card">
-          <div class="kpi-label">Modal CPU-4 Warm Bake Cost</div>
-          <div class="kpi-value violet">$0.0038</div>
-          <div class="kpi-sub">per 1B output tokens inside bake ($0.0276 wall)<br/>8/8 kit tokenizers bit-exact verified</div>
+          <div class="kpi-label">Modal CPU-4 Est. Cost / 1B Output Tok</div>
+          <div class="kpi-value violet">$0.0493</div>
+          <div class="kpi-sub">container e2e ($0.0276 wall &middot; $0.0038 inside bake)<br/>8/8 kit tokenizers passed parity probes</div>
         </div>
       </div>
 
       <div class="callout">
-        <strong>Zero outside-clock overhead:</strong> Lazy-importing optional <code>awkward</code> (~1.0 s) and <code>gigatoken</code> (~0.09 s) via <code># noqa: PLC0415</code> inside <code>_load_inputs_concurrently</code> eliminated the +1.4 s outside-clock import tax seen in earlier prototypes. Across all three official B200 rows, launch-to-exit savings match in-clock savings (<code>25.4 s / 25.3 s</code>, <code>19.0 s / 18.9 s</code>, and <code>26.1 s / 26.7 s</code>).
+        <strong>No material added outside-clock overhead:</strong> Lazy-importing optional <code>awkward</code> (~1.0 s) and <code>gigatoken</code> (~0.09 s) via <code># noqa: PLC0415</code> inside <code>_load_inputs_concurrently</code> eliminated the +1.4 s outside-clock import penalty seen in earlier prototypes. Roughly 17 s of harness/Python startup sits outside the bake clock on both sides (base 44.7 &minus; 27.8 = 16.9 s vs head 19.4 &minus; 2.4 = 17.0 s), so launch-to-exit savings match in-clock savings across all three official B200 rows (<code>25.4 s / 25.3 s</code>, <code>19.0 s / 18.9 s</code>, and <code>26.1 s / 26.7 s</code>).
       </div>
 
       <div class="chart-box">
@@ -488,7 +488,7 @@
           <div class="chart-note">Isolating encode + pack work time on <code>tokenizers==0.23.1</code> explains why default pure HF saturates near ~2.0&times;.</div>
           <div id="ceilingChart"></div>
           <div class="callout" style="margin-top:16px; margin-bottom:0;">
-            <strong>Why default pure HF caps at ~2.0&times;:</strong> Bare Rust <code>encode_batch_fast</code> across 16 forked workers with zero packing or IPC takes <strong>17.05 s</strong> on <code>cpu16</code>. Eliminating double <code>len(enc.ids)</code> materialization, per-row Python <code>max(ids)</code> scans over ~100M tokens, and 100k-object retention — plus enabling Rust-side <code>enable_truncation(4096)</code> and NumPy buffers — brings full encode+pack down to <strong>17.08 s cold / 15.86 s warm</strong>, matching the encoder-only floor.
+            <strong>Why default pure HF caps near ~2.0&times;:</strong> On Modal <code>cpu16</code>, the fastest cold bare-Rust <code>encode_batch_fast</code> run tested (16 forked workers, zero packing or IPC) takes <strong>17.05 s</strong>. Eliminating double <code>len(enc.ids)</code> materialization, per-row Python <code>max(ids)</code> scans over ~100M tokens, and 100k-object retention — plus enabling Rust-side <code>enable_truncation(4096)</code> and NumPy buffers — brings full encode+pack down to <strong>17.08 s cold / 15.86 s warm</strong> on the same host class, matching that cold encode-only profile.
           </div>
         </div>
       </div>
@@ -498,11 +498,11 @@
     <section id="architecture">
       <h2>3. Bounded Streaming, Modular Split &amp; Upstream Hygiene</h2>
       <p class="section-lead">
-        Rather than a single-file benchmark special case, Wave 2 splits the implementation into three focused modules and streams multi-file or &gt;1 GiB Parquet corpora in bounded windows with exact 1,000-valid-document BFD carry-over across shard and row-group boundaries.
+        Rather than a single-file benchmark special case, the implementation splits into three focused modules and streams multi-file or &gt;1 GiB Parquet corpora in bounded 512 MiB / 100k-row target windows with exact 1,000-valid-document BFD carry-over across shard and row-group boundaries.
       </p>
 
       <div class="chart-box">
-        <div class="chart-title">Pipeline Comparison: Base Halo vs. Wave 2 Bounded Bulk Pipeline</div>
+        <div class="chart-title">Pipeline Comparison: Base Halo vs. Submitted Bounded Bulk Pipeline</div>
         <div class="chart-note">All raw-text <code>--mode text</code> bakes preserve exact row order, exact 1,000-valid-doc TRL BFD packing units, and identical Arrow schemas (<code>input_ids: list&lt;int32&gt;</code>, <code>seq_lengths: list&lt;int32&gt;</code> packed; <code>attention_mask: list&lt;int8&gt;</code> unpacked).</div>
         <svg viewBox="0 0 1080 235" width="100%" role="img" aria-label="Pipeline architecture comparison diagram">
           <!-- Base Row -->
@@ -531,8 +531,8 @@
           <text x="926" y="57" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">save_to_disk</text>
           <text x="926" y="75" fill="#8a8a8a" font-size="11" font-family="monospace">Arrow shards (0.43 s)</text>
 
-          <!-- Wave 2 Row -->
-          <text x="10" y="132" fill="#22c55e" font-size="12" font-family="sans-serif" letter-spacing="0.06em">WAVE 2 HEAD (9ffec5e5) — 2.40 s MEDIAN ON B200 HOST (11.594&times;) · BOUNDED STREAMING</text>
+          <!-- Submitted Row -->
+          <text x="10" y="132" fill="#22c55e" font-size="12" font-family="sans-serif" letter-spacing="0.06em">SUBMITTED HEAD (9ffec5e5) — 2.40 s MEDIAN ON B200 HOST (11.594&times;) · BOUNDED STREAMING</text>
           <rect x="10" y="146" width="270" height="68" fill="#0a0a0a" stroke="#22c55e" />
           <text x="22" y="167" fill="#f5f5f5" font-size="12.5" font-family="sans-serif">Concurrent Load + Lazy Warm</text>
           <text x="22" y="185" fill="#8a8a8a" font-size="11" font-family="monospace">ParquetFile(mmap) || AutoTokenizer</text>
@@ -586,7 +586,7 @@
             </tbody>
           </table>
           <p style="font-size:12.5px; color:var(--muted); margin-bottom:0;">
-            Throughput inside bake reaches <strong>36,324 input rows/s</strong> (~32.9M output tokens/s) across 4 shards while peak RSS stays flat (~11.1 GB, including ~7.3 GB base PyTorch/CUDA shared image footprint) rather than growing linearly with corpus size.
+            Throughput inside bake reaches <strong>36,324 input rows/s</strong> (~32.9M packed output tokens/s) across 4 shards. Peak RSS rose modestly from <strong>8.38 GB</strong> at 100k rows to <strong>11.14 GB</strong> at 400k rows (+2.76 GB for 4&times; input rows, with Arrow IPC <code>MemoryMappedTable</code> spilling packed chunks); a base-Halo 400k RSS baseline awaits Modal workspace top-up.
           </p>
         </div>
 
@@ -594,7 +594,7 @@
           <h3 style="margin-top:0;">Upstream Merge Hygiene &amp; Verification</h3>
           <table>
             <thead>
-              <tr><th>Requirement</th><th>Wave 2 Implementation</th></tr>
+              <tr><th>Requirement</th><th>Submitted Implementation</th></tr>
             </thead>
             <tbody>
               <tr><td>Modular structure</td><td>Split into <code>text_tokenization.py</code>, <code>bfd_packing.py</code> (280 L), and <code>gigatoken_bulk.py</code> (315 L)</td></tr>
@@ -611,9 +611,9 @@
 
     <!-- 4. ALL-8 TOKENIZER PARITY -->
     <section id="tokenizers">
-      <h2>4. Generality Across All 8 Reference Kit Tokenizers</h2>
+      <h2>4. Parity Probes Across All 8 Reference Kit Tokenizers</h2>
       <p class="section-lead">
-        Verified live on Modal <code>cpu16</code> across all 8 unique model families in <code>scripts/benchmarks/reference/rows.yaml</code>. Every tokenizer passes <code>supports_fast_text_tokenization</code> and achieves 100% bit-identical IDs under <code>verify_gigatoken_probes</code> (every added token, Unicode/digit/whitespace edge cases, and 33 FineWeb-Edu corpus rows including the 485 KB longest document).
+        Verified live on Modal <code>cpu16</code> across all 8 unique model families in <code>scripts/benchmarks/reference/rows.yaml</code>. Every checkpoint passes <code>supports_fast_text_tokenization</code> and achieves 100% bit-identical IDs under <code>verify_gigatoken_probes</code> (every added token, Unicode/digit/whitespace edge cases, and 33 FineWeb-Edu corpus rows including the 485 KB longest document). Qwen3-4B is the full-sample benchmarked checkpoint; full 3-repeat bakes on the remaining 7 checkpoints are left as follow-up work.
       </p>
 
       <div class="card">
@@ -641,14 +641,14 @@
 
       <div class="two-col">
         <div class="chart-box">
-          <div class="chart-title">Measured Modal CPU Scaling &amp; Cost per 1B Tokens (100k FineWeb-Edu)</div>
-          <div class="chart-note">Published Modal list rates: $0.0000131/core-s, $0.00000222/GiB-s, $0.001736/B200-s. All 7 CPU runs verified bit-exact SHA <code>89a733a6b8ce</code>.</div>
+          <div class="chart-title">Measured Modal CPU Right-Sizing &amp; Est. Cost / 1B Packed Output Tokens</div>
+          <div class="chart-note">List-rate estimates ($0.0000131/core-s, $0.00000222/GiB-s) across all three measured clocks (inside bake, subprocess wall including ~24.5 s Python/PyTorch startup, and full container active e2e). All 7 CPU runs verified identical packed Arrow SHA <code>89a733a6b8ce</code>.</div>
           <div id="modalCostChart"></div>
         </div>
 
         <div class="chart-box">
-          <div class="chart-title">Interactive Corpus Cost Estimator (Measured Modal Rates)</div>
-          <div class="chart-note">Project preparation compute cost across real pretraining/SFT corpus sizes from our measured throughput and Modal pricing.</div>
+          <div class="chart-title">Interactive Corpus Cost Estimator (List-Rate Projection)</div>
+          <div class="chart-note">Steady-state inside-bake list-rate estimates per billion packed output tokens (large corpora amortize fixed ~24.5 s startup).</div>
           <div class="slider-row">
             <label for="tokenSlider" style="font-size:13px; color:var(--secondary);">Corpus size:</label>
             <input type="range" id="tokenSlider" min="0" max="3" step="1" value="1" />
@@ -668,9 +668,9 @@
               <th class="num">Queue &rarr; Enter</th>
               <th class="num">Inside Bake</th>
               <th class="num">Subprocess Wall</th>
-              <th class="num">Billed USD</th>
+              <th class="num">Est. Cost</th>
               <th class="num">$/1B (Inside)</th>
-              <th class="num">$/1B (Wall)</th>
+              <th class="num">$/1B (Wall / E2E)</th>
             </tr>
           </thead>
           <tbody id="modalTableBody"></tbody>
@@ -678,7 +678,7 @@
       </div>
 
       <div class="callout">
-        <strong>B200 SFT Handoff Verified:</strong> Container mounted Volume artifact <code>/mnt/halo/modal-workflow-opt-hf/prepared-cpu16</code>, verified all file SHA-256 checksums against <code>manifest_sha256.json</code> in <strong>2.34 s</strong>, staged to local NVMe in <strong>0.17 s</strong>, and executed 5 steps of <code>scripts/training/sft.py</code> on <code>Qwen/Qwen3-4B-Instruct-2507</code> LoRA (<code>81,920</code> tokens) in <strong>61.64 s</strong> with <code>zero_runtime_tokenization_detected: true</code> (<code>$0.1659</code> GPU+host billed; <strong>$0.2558 total</strong> for all 7 CPU scaling runs + B200 SFT handoff).
+        <strong>B200 SFT Smoke Handoff Verified:</strong> The B200 container mounted Volume artifact <code>/mnt/halo/modal-workflow-opt-hf/prepared-cpu16</code>, verified all file SHA-256 checksums against <code>manifest_sha256.json</code> in <strong>2.34 s</strong>, staged to local NVMe in <strong>0.17 s</strong>, and exited cleanly after running <code>scripts/training/sft.py</code> on <code>Qwen/Qwen3-4B-Instruct-2507</code> LoRA (<code>max_steps=5</code>, <code>81,920</code> configured step tokens) in <strong>61.64 s</strong> with <code>zero_runtime_tokenization_detected: true</code> (estimated <code>$0.1659</code> at the ledger's $0.001736/B200-s baseline rate, or <code>$0.1948</code> at Modal's current $0.002081/B200-s list rate). Note: per-step <code>step_logs</code> and <code>time_to_first_training_batch_s</code> were not parsed in that run because Transformers 5.x quotes float log values; the fixed parser and <code>disable_tqdm: true</code> are committed in <code>opt_hf_modal_app.py</code> for re-capture once workspace credits top up.
       </div>
 
       <div class="card">
@@ -687,10 +687,10 @@
           <strong>Modal</strong> (<code>public.ecr.aws/whitecircle/halo:blackwell-1.3.0</code>, zero extra image installs, shared Modal Volume <code>halo-runs</code>):
         </p>
         <ul style="margin:0; padding-left:20px; color:var(--body);">
-          <li><strong>Standalone reproducible workflow (<code>competition/modal/opt_hf_modal_app.py</code>):</strong> 4-CPU/16 GiB (0.036 hr, $0.011), 8-CPU/32 GiB (0.038 hr, $0.024), 16-CPU/32 GiB (0.054 hr, $0.055), and 1&times; NVIDIA B200 SFT handoff (0.023 hr, $0.166) — <strong>$0.256 total</strong> for the full end-to-end scaling + Volume publish + training handoff run.</li>
-          <li><strong>Official B200 reference measurements &amp; cold verification:</strong> 3-repeat interleaved <code>compare.py run</code> for primary bulk-gigatoken (<code>11.594&times;</code>), default Pure-HF (<code>2.021&times;</code>), supporting tokenization (<code>8.909&times;</code>), cold empty-cache <code>compare.py measure</code> verification on both base and head, plus Wave 1 baseline B200 runs — ~0.68 B200 GPU-hours (~$4.85).</li>
-          <li><strong>CPU testing, profiling &amp; ablation studies (16-CPU containers):</strong> Ruff, 283-test CPU &amp; convention suite, 4-way cold attribution, 4&times; multi-file streaming scale run, Pure-HF encoder ceiling profiling, and 8-tokenizer parity verification — ~1.8 16-CPU container-hours (~$1.95).</li>
-          <li><strong>Total Modal compute attributed to this submission:</strong> ~0.70 B200 GPU-hours and ~1.93 CPU container-hours (~<strong>$7.06</strong> estimated at published Modal list rates).</li>
+          <li><strong>Standalone reproducible workflow (<code>competition/modal/opt_hf_modal_app.py</code>):</strong> 4-CPU/16 GiB (0.036 hr, $0.011 est.), 8-CPU/32 GiB (0.038 hr, $0.024 est.), 16-CPU/32 GiB (0.054 hr, $0.055 est.), and 1&times; NVIDIA B200 SFT smoke handoff (0.023 hr, $0.166 baseline / $0.195 current list est.) — <strong>$0.256 baseline ($0.285 current list)</strong> for the complete scaling + Volume publish + training handoff run.</li>
+          <li><strong>Official B200 reference measurements &amp; cold verification:</strong> 3-repeat interleaved <code>compare.py run</code> for primary bulk-gigatoken (<code>11.594&times;</code>), default Pure-HF (<code>2.021&times;</code>), supporting tokenization (<code>8.909&times;</code>), cold empty-cache <code>compare.py measure</code> verification on both base and head, plus earlier prototype B200 runs — ~0.68 B200 GPU-hours (~$4.85–$5.70 est.).</li>
+          <li><strong>CPU testing, profiling &amp; ablation studies (16-CPU containers):</strong> Ruff, 283-test CPU &amp; convention suite, 4-way cold attribution, 4&times; multi-file streaming scale run, Pure-HF encoder ceiling profiling, and 8-tokenizer parity probes — ~1.80 16-CPU container-hours (~$1.95 est.).</li>
+          <li><strong>Total Modal compute attributed to this submission:</strong> ~0.70 B200 GPU-hours and ~1.93 CPU container-hours (~<strong>$7.06–$7.95</strong> estimated at Modal list rates; not from a billing invoice export).</li>
         </ul>
       </div>
     </section>
@@ -718,10 +718,10 @@
           <h3 style="margin-top:0;">Pinned Software &amp; Third-Party Attribution</h3>
           <table>
             <tbody>
-              <tr><td>Model</td><td><code>Qwen/Qwen3-4B-Instruct-2507</code> @ <code>cdbee75f17c0</code></td></tr>
-              <tr><td>Dataset</td><td><code>HuggingFaceFW/fineweb-edu</code> (<code>sample-10BT</code>, 100k pinned Parquet)</td></tr>
-              <tr><td>Stack</td><td>Python <code>3.12.3</code>, transformers <code>5.24.1</code>, datasets <code>5.0.1</code>, tokenizers <code>0.23.1</code>, pyarrow <code>24.0.0</code></td></tr>
-              <tr><td>Builds on</td><td><a href="https://github.com/marcelroed/gigatoken" style="color:var(--blue);">gigatoken</a> (bundled in the public Halo image; enabled only via explicit <code>tokenizer_backend="gigatoken"</code> or <code>HALO_BULK_GIGATOKEN=1</code> after fail-loud added-token and corpus parity checks)</td></tr>
+              <tr><td>Model</td><td><code>Qwen/Qwen3-4B-Instruct-2507</code> @ <code>cdbee75f17c01a7cc42f958dc650907174af0554</code></td></tr>
+              <tr><td>Dataset</td><td><code>HuggingFaceFW/fineweb-edu</code> (<code>sample-10BT</code> @ <code>87f09149ef4734204d70ed1d046ddc9ca3f2b8f9</code>, 100k pinned Parquet)</td></tr>
+              <tr><td>Stack</td><td>Python <code>3.12.3</code>, transformers <code>5.24.1</code>, datasets <code>5.0.1</code>, tokenizers <code>0.23.1</code>, pyarrow <code>24.0.0</code>, gigatoken <code>0.9.0</code>, awkward <code>2.12.0</code></td></tr>
+              <tr><td>Builds on</td><td><a href="https://github.com/marcelroed/gigatoken" style="color:var(--blue);">gigatoken 0.9.0</a> (bundled in the public Halo image; enabled only via explicit <code>tokenizer_backend="gigatoken"</code> or <code>HALO_BULK_GIGATOKEN=1</code> after fail-loud added-token and corpus parity checks)</td></tr>
             </tbody>
           </table>
         </div>
@@ -877,11 +877,11 @@
 
     const CEILING_ROWS = [
       { label: "Rayon encode only (no pack)", val: 24.557, color: "#64748b" },
-      { label: "Wave 1 ThreadPool16 (old BFD)", val: 21.702, color: "#f472b6" },
+      { label: "Earlier ThreadPool16 (old BFD)", val: 21.702, color: "#f472b6" },
       { label: "len(enc) + NumPy buffers", val: 18.217, color: "#a78bfa" },
       { label: "16 Forked workers + pack", val: 17.428, color: "#38bdf8" },
-      { label: "Bare-Rust encode-only ceiling", val: 17.049, color: "#e5e5e5" },
-      { label: "Wave 2 Pure-HF (cold / warm)", val: 15.858, suffix: "17.08 / 15.86 s", color: "#22c55e" }
+      { label: "Cold encode-only profile", val: 17.049, color: "#e5e5e5" },
+      { label: "Submitted Pure-HF (cold / warm)", val: 15.858, suffix: "17.08 / 15.86 s", color: "#22c55e" }
     ];
     document.getElementById("ceilingChart").innerHTML = CEILING_ROWS.map((r) => {
       const pct = (r.val / 26) * 100;
@@ -913,14 +913,14 @@
     `).join("");
 
     const MODAL_RUNS = [
-      ["CPU-4 / 16 GiB (Bulk Gigatoken)", "cold", "5.68 s", "4.25 s", "28.87 s", "$0.0069", "$0.0041", "$0.0280"],
-      ["CPU-4 / 16 GiB (Bulk Gigatoken)", "warm", "0.04 s", "3.96 s", "28.46 s", "$0.0045", "$0.0038", "$0.0276"],
-      ["CPU-8 / 32 GiB (Bulk Gigatoken)", "cold", "7.82 s", "4.23 s", "30.23 s", "$0.0146", "$0.0082", "$0.0587"],
-      ["CPU-8 / 32 GiB (Bulk Gigatoken)", "warm", "0.07 s", "3.95 s", "30.15 s", "$0.0092", "$0.0077", "$0.0585"],
-      ["CPU-16 / 32 GiB (Bulk Gigatoken)", "cold", "95.34 s", "4.16 s", "28.83 s", "$0.0213", "$0.0129", "$0.0893"],
-      ["CPU-16 / 32 GiB (Bulk Gigatoken + Publish)", "warm", "0.04 s", "4.06 s", "28.51 s", "$0.0143", "$0.0126", "$0.0883"],
-      ["CPU-16 / 32 GiB (Default Pure-HF)", "warm", "0.04 s", "20.99 s", "46.21 s", "$0.0191", "$0.0650", "$0.1432"],
-      ["NVIDIA B200 SFT Handoff (5 steps, 81,920 tok)", "cold", "4.29 s", "verify 2.34 s", "61.64 s", "$0.1659", "0 tok overhead", "Volume mmap"]
+      ["CPU-4 / 16 GiB (Bulk Gigatoken)", "cold", "5.68 s", "4.25 s", "28.87 s", "$0.0069", "$0.0041", "$0.0280 / $0.0758"],
+      ["CPU-4 / 16 GiB (Bulk Gigatoken)", "warm", "0.04 s", "3.96 s", "28.46 s", "$0.0045", "$0.0038", "$0.0276 / $0.0493"],
+      ["CPU-8 / 32 GiB (Bulk Gigatoken)", "cold", "7.82 s", "4.23 s", "30.23 s", "$0.0146", "$0.0082", "$0.0587 / $0.1617"],
+      ["CPU-8 / 32 GiB (Bulk Gigatoken)", "warm", "0.07 s", "3.95 s", "30.15 s", "$0.0092", "$0.0077", "$0.0585 / $0.1017"],
+      ["CPU-16 / 32 GiB (Bulk Gigatoken)", "cold", "95.34 s", "4.16 s", "28.83 s", "$0.0213", "$0.0129", "$0.0893 / $0.2347"],
+      ["CPU-16 / 32 GiB (Bulk Gigatoken + Publish)", "warm", "0.04 s", "4.06 s", "28.51 s", "$0.0143", "$0.0126", "$0.0883 / $0.1583"],
+      ["CPU-16 / 32 GiB (Default Pure-HF)", "warm", "0.04 s", "20.99 s", "46.21 s", "$0.0191", "$0.0650", "$0.1432 / $0.2105"],
+      ["NVIDIA B200 SFT Smoke Handoff (5 cfg steps)", "cold", "4.29 s", "verify 2.34 s", "61.64 s", "$0.1659*", "0 tok overhead", "Volume mmap"]
     ];
     document.getElementById("modalTableBody").innerHTML = MODAL_RUNS.map((r, i) => `
       <tr class="${i === 1 || i === 7 ? "highlight" : ""}">
@@ -936,19 +936,19 @@
     `).join("");
 
     const MODAL_BARS = [
-      { label: "CPU-4 Warm (Bulk GT)", val: 0.0038, color: "#22c55e" },
-      { label: "CPU-8 Warm (Bulk GT)", val: 0.0077, color: "#38bdf8" },
-      { label: "CPU-16 Warm (Bulk GT)", val: 0.0126, color: "#a78bfa" },
-      { label: "CPU-16 Warm (Pure-HF)", val: 0.0650, color: "#f472b6" }
+      { label: "CPU-4 Warm (Bulk GT, container e2e)", val: 0.0493, suffix: "$0.0493 e2e ($0.0038 bake)", color: "#22c55e" },
+      { label: "CPU-8 Warm (Bulk GT, container e2e)", val: 0.1017, suffix: "$0.1017 e2e ($0.0077 bake)", color: "#38bdf8" },
+      { label: "CPU-16 Warm (Bulk GT, container e2e)", val: 0.1583, suffix: "$0.1583 e2e ($0.0126 bake)", color: "#a78bfa" },
+      { label: "CPU-16 Warm (Pure-HF, container e2e)", val: 0.2105, suffix: "$0.2105 e2e ($0.0650 bake)", color: "#f472b6" }
     ];
     document.getElementById("modalCostChart").innerHTML = MODAL_BARS.map((r) => {
-      const pct = Math.max(6, (r.val / 0.07) * 100);
+      const pct = Math.max(6, (r.val / 0.22) * 100);
       return `<div class="bar-row">
         <span style="color:var(--body);">${r.label}</span>
         <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%; background:${r.color};"></div></div>
-        <span class="bar-val">$${r.val.toFixed(4)} / 1B</span>
+        <span class="bar-val">${r.suffix}</span>
       </div>`;
-    }).join("") + `<p style="font-size:12.5px; color:var(--secondary); margin:12px 0 0;">Right-sizing elastic Modal CPU fan-out to <strong>4 cores/shard ($0.0038/1B tokens inside bake)</strong> is <strong>3.3&times; cheaper</strong> per token than 16-core containers and <strong>17.1&times; cheaper</strong> than Pure-HF on 16 cores.</p>`;
+    }).join("") + `<p style="font-size:12.5px; color:var(--secondary); margin:12px 0 0;">Inside-bake time stays ~4.0 s across 4, 8, and 16 cores (fixed tokenizer/awkward load dominates at 100k rows), making right-sized <strong>4-core containers ($0.0493/1B e2e, $0.0038/1B steady-state bake)</strong> <strong>3.2&times; cheaper e2e</strong> than 16-core containers.</p>`;
 
     const SCALE_STOPS = [
       { label: "100M tokens", b: 0.1 },
