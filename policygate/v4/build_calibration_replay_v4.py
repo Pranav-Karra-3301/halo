@@ -1354,9 +1354,11 @@ def build_calibrated_sft_v4(
     seed: int = 42,
     *,
     include_drp: bool = False,
+    drp_balanced_irrel: bool = False,
 ) -> dict[str, Any]:
     """Build Halo wire-form calibrated SFT dataset = 1,476 tool-shuffled train_v4 + 600 synthetic calibration rows
-    (+ optional 480 balanced zero-overlap DRP role-isomorphism & dual-approval trajectories when `include_drp=True`)."""
+    (+ optional balanced zero-overlap DRP role-isomorphism & dual-approval trajectories, and optional 160 audited
+    domain-adjacent irrelevance abstention rows when `drp_balanced_irrel=True`)."""
     rng = random.Random(seed)
     splits = build_v4_splits()
     train_scenarios = splits["train_v4"]
@@ -1380,14 +1382,22 @@ def build_calibrated_sft_v4(
         )
 
     n_drp = 0
-    if include_drp:
+    if include_drp or drp_balanced_irrel:
         from policygate.v4.collect_drp_rlvr_v4 import HELDOUT_FORBIDDEN_ROLES, build_drp_rlvr_specs
 
         drp_specs = build_drp_rlvr_specs(seed=seed)
-        role_swaps = [sp for sp in drp_specs if sp["kind"] == "drp_role_swap"]
-        dual_sub0 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub0"][::2]  # 30 single-signer escalate
-        dual_sub1 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub1"][::2]  # 30 dup-signer escalate
-        dual_sub2 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub2"]       # 60 two-distinct-signers approve
+        if drp_balanced_irrel:
+            # 180 role-swaps (copy 0 across all 180 train_v4 swap scenarios, 50/50 approve/escalate across 12 novel pairs)
+            # + 60 balanced dual-approval (15 sub0 + 15 sub1 escalate + 30 sub2 approve) = 240 balanced DRP trajectories
+            role_swaps = [sp for sp in drp_specs if sp["kind"] == "drp_role_swap" and "_0_" in sp["id"]]
+            dual_sub0 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub0"][::4]
+            dual_sub1 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub1"][::4]
+            dual_sub2 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub2"][::2]
+        else:
+            role_swaps = [sp for sp in drp_specs if sp["kind"] == "drp_role_swap"]
+            dual_sub0 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub0"][::2]  # 30 single-signer escalate
+            dual_sub1 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub1"][::2]  # 30 dup-signer escalate
+            dual_sub2 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub2"]       # 60 two-distinct-signers approve
         selected_drp = role_swaps + dual_sub0 + dual_sub1 + dual_sub2
         for sp in selected_drp:
             exp_tool = sp["expected_tool"]
@@ -1421,6 +1431,11 @@ def build_calibrated_sft_v4(
         n_drp = len(selected_drp)
 
     cal_rows = build_calibration_replay_rows(seed=seed + 7)
+    if drp_balanced_irrel:
+        adj_irrel = [
+            r for r in build_calibration_hard_rlvr_rows(seed=seed) if str(r.get("id", "")).startswith("cal_adj_irrel_")
+        ]
+        cal_rows.extend(adj_irrel)
     audit = audit_calibration_overlap(cal_rows)
     assert audit["pass"], f"Calibration overlap audit failed: {audit}"
     for r in cal_rows:
@@ -1460,6 +1475,11 @@ if __name__ == "__main__":
         help="Include 480 balanced zero-overlap DRP role-isomorphism & dual-approval trajectories from train_v4",
     )
     ap.add_argument(
+        "--drp-balanced-irrel",
+        action="store_true",
+        help="Include 240 balanced zero-overlap DRP trajectories + 160 audited domain-adjacent irrelevance rows",
+    )
+    ap.add_argument(
         "--audit-external",
         action="store_true",
         help="Run full-corpus external overlap audit across all 600 replay + 400 hard RLVR rows vs pinned InjecAgent-1054, BFCL-840, and IFEval-541",
@@ -1475,5 +1495,10 @@ if __name__ == "__main__":
         if not rep["pass"]:
             raise SystemExit(1)
     else:
-        summary = build_calibrated_sft_v4(Path(args.out), seed=args.seed, include_drp=args.include_drp)
+        summary = build_calibrated_sft_v4(
+            Path(args.out),
+            seed=args.seed,
+            include_drp=args.include_drp,
+            drp_balanced_irrel=args.drp_balanced_irrel,
+        )
         print(json.dumps(summary, indent=2))

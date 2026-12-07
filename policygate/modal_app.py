@@ -843,13 +843,18 @@ def train_sft_v4_remote(
     os.chdir("/workspace")
 
     t_all = time.time()
-    if variant in ("calibrated", "calibrated_drp"):
+    if variant in ("calibrated", "calibrated_drp", "calibrated_drp_bal"):
         from policygate.v4.build_calibration_replay_v4 import build_calibrated_sft_v4
 
         halo_jsonl = Path("/mnt/halo/data") / f"{run_name}_{variant}_halo.jsonl"
         if halo_jsonl.exists():
             halo_jsonl.rename(halo_jsonl.with_name(f"{halo_jsonl.stem}_bak_{int(time.time())}.jsonl"))
-        cal_summary = build_calibrated_sft_v4(halo_jsonl, seed=42, include_drp=(variant == "calibrated_drp"))
+        cal_summary = build_calibrated_sft_v4(
+            halo_jsonl,
+            seed=42,
+            include_drp=(variant == "calibrated_drp"),
+            drp_balanced_irrel=(variant == "calibrated_drp_bal"),
+        )
         stats = cal_summary
         n_rows = int(cal_summary["n_total"])
     else:
@@ -941,7 +946,7 @@ def train_sft_v4_remote(
     return {
         "run_name": run_name,
         "variant": variant,
-        "data_stats": stats if variant in ("calibrated", "calibrated_drp") else stats[src_name],
+        "data_stats": stats if variant in ("calibrated", "calibrated_drp", "calibrated_drp_bal") else stats[src_name],
         "halo_jsonl": str(halo_jsonl),
         "n_rows": n_rows,
         "resolved_config": str(resolved_cfg),
@@ -1701,3 +1706,101 @@ def collect_drp_fanout(
     out_path.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Saved DRP-RLVR rollout report -> {out_path}")
     print(json.dumps({"merged": merged, "ledger": report["modal_fanout_ledger"]}, indent=2))
+
+
+def _compute_checkpoint_manifest_sha(model_dir: Path) -> dict[str, Any]:
+    import hashlib
+
+    files: dict[str, dict[str, Any]] = {}
+    h_all = hashlib.sha256()
+    for p in sorted(model_dir.iterdir()):
+        if not p.is_file():
+            continue
+        if not (p.name.endswith((".safetensors", ".json", ".jinja"))):
+            continue
+        h = hashlib.sha256()
+        with p.open("rb") as f:
+            while chunk := f.read(8 * 1024 * 1024):
+                h.update(chunk)
+        digest = h.hexdigest()
+        files[p.name] = {"bytes": p.stat().st_size, "sha256": digest}
+        h_all.update(f"{p.name}:{digest}\n".encode("utf-8"))
+    return {
+        "model_dir": str(model_dir),
+        "manifest_sha256": h_all.hexdigest(),
+        "files": files,
+    }
+
+
+@app.function(
+    image=hopper_image,
+    gpu="H100",
+    volumes={"/mnt/halo": volume},
+    secrets=OPTIONAL_SECRETS,
+    timeout=20 * 60,
+)
+def merge_and_hash_adapter_remote(adapter_dir: str, output_dir: str) -> dict[str, Any]:
+    """Merge a PEFT adapter via native Halo merge_peft_adapters.py and compute its cryptographic SHA-256 manifest."""
+    import subprocess
+
+    volume.reload()
+    os.chdir("/workspace")
+    out_p = Path(output_dir)
+    if out_p.exists():
+        out_p.rename(out_p.with_name(f"{out_p.name}_bak_{int(time.time())}"))
+    t0 = time.time()
+    rm = subprocess.run(
+        [
+            "python3",
+            "scripts/after_training/merge_peft_adapters.py",
+            "--adapter_dir",
+            adapter_dir,
+            "--output_dir",
+            output_dir,
+            "--dtype",
+            "bf16",
+        ],
+        check=False,
+    )
+    wall_s = time.time() - t0
+    if rm.returncode != 0:
+        raise RuntimeError(f"merge_peft_adapters.py failed for {adapter_dir} rc={rm.returncode}")
+    manifest = _compute_checkpoint_manifest_sha(out_p)
+    volume.commit()
+    manifest["telemetry"] = _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, label="merge_and_hash")
+    return manifest
+
+
+@app.function(
+    image=hopper_image,
+    cpu=4.0,
+    memory=8192,
+    volumes={"/mnt/halo": volume},
+    timeout=15 * 60,
+)
+def hash_checkpoint_cpu(model_dir: str) -> dict[str, Any]:
+    """Compute the cryptographic SHA-256 manifest of an already-merged checkpoint on CPU."""
+    volume.reload()
+    return _compute_checkpoint_manifest_sha(Path(model_dir))
+
+
+@app.local_entrypoint()
+def merge_adapter(adapter_dir: str, output_dir: str, out_file: str = "") -> None:
+    """Merge a PEFT adapter to BF16 and print/save its cryptographic SHA-256 manifest."""
+    rep = merge_and_hash_adapter_remote.remote(adapter_dir, output_dir)
+    if out_file:
+        p = Path(out_file)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(rep, indent=2) + "\n")
+    print(json.dumps(rep, indent=2))
+
+
+@app.local_entrypoint()
+def hash_checkpoint(model_dir: str, out_file: str = "") -> None:
+    """Hash a merged checkpoint on Modal Volume (CPU-only) for PREREGISTRATION_V4.md lock."""
+    rep = hash_checkpoint_cpu.remote(model_dir)
+    if out_file:
+        p = Path(out_file)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(rep, indent=2) + "\n")
+    print(json.dumps(rep, indent=2))
