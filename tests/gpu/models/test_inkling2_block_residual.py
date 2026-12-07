@@ -555,10 +555,11 @@ def check_inkling2_fused_layer_kernels() -> None:
         (x_ref * (thr / (ref_n + 1e-6)).clamp(max=1.0)).sum().backward()
         torch.testing.assert_close(x_edge.grad, x_ref.grad, rtol=1e-5, atol=1e-5)
 
-    # Native bf16 static-conv cancellation witness: compare fused fp32 accumulation against both exact fp64 and stock
-    # native bf16 F.conv1d + residual on forward and backward. Fused forward matches exact fp64 (0.000873464) to the
-    # exact nearest bf16 value (0.0008735657, 0 ULP), and fused last-input dx matches exact fp64 (0.0), whereas
-    # double-rounded native bf16 F.conv1d cancels forward to 0.0 (gap ~8.74e-4) and shifts dx by ~-5.20e-5.
+    # Native bf16 static-conv cancellation witness: compare fused fp32 accumulation against both exact fp64 and pinned
+    # Transformers 5.24's stock path (bf16 F.conv1d + fp32 residual add and 5^-0.5 scaling before bf16 cast). Fused
+    # forward matches exact fp64 (0.000873464) to the nearest bf16 value (0.0008735657, 0 ULP) and fused last-input dx
+    # matches exact fp64 (0.0), whereas stock bf16 conv1d cancels forward to 0.0 and leaves dx = -5.1975e-5 from the
+    # bf16-vs-fp32 residual backward rounding mismatch.
     x_can_f = torch.tensor([[[0.0], [0.0], [1.0], [1.0]]], device=DEV, dtype=torch.bfloat16, requires_grad=True)
     w_can_f = torch.tensor([[0.0, 0.0, 1.0 / 512.0, -1.0]], device=DEV, dtype=torch.bfloat16, requires_grad=True)
     y_can_f = fused_static_short_conv_k4(x_can_f, w_can_f)
@@ -566,18 +567,22 @@ def check_inkling2_fused_layer_kernels() -> None:
 
     x_can_s = x_can_f.detach().clone().requires_grad_(True)
     w_can_s = w_can_f.detach().clone().requires_grad_(True)
-    y_can_s = (
-        F.conv1d(x_can_s.transpose(1, 2), w_can_s.unsqueeze(1), padding=3, groups=1)[:, :, :4].transpose(1, 2)
-        + x_can_s
-    ) * (5.0**-0.5)
+    y_conv_s = F.conv1d(x_can_s.transpose(1, 2), w_can_s.unsqueeze(1), padding=3, groups=1)[:, :, :4].transpose(1, 2)
+    y_can_s = ((y_conv_s.float() + x_can_s.float()) * (5.0**-0.5)).to(torch.bfloat16)
     y_can_s[0, 3, 0].backward()
 
     y_can_fp64_bf16 = torch.tensor((1.0 / 512.0) / math.sqrt(5.0), device=DEV, dtype=torch.bfloat16)
     assert torch.equal(y_can_f[0, 3, 0], y_can_fp64_bf16), (
         f"fused static conv cancellation={y_can_f[0, 3, 0].item()} vs exact nearest bf16={y_can_fp64_bf16.item()}"
     )
+    assert y_can_s[0, 3, 0].item() == 0.0, (
+        f"expected stock bf16 conv cancellation to 0.0, got {y_can_s[0, 3, 0].item()}"
+    )
     assert abs(y_can_f[0, 3, 0].float().item() - y_can_s[0, 3, 0].float().item()) < 1e-3
     assert x_can_f.grad[0, 3, 0].item() == 0.0
+    assert abs(x_can_s.grad[0, 3, 0].float().item() - (-5.197525e-5)) < 1e-6, (
+        f"expected stock bf16/fp32 residual dx ~ -5.1975e-5, got {x_can_s.grad[0, 3, 0].float().item()}"
+    )
     assert abs(x_can_f.grad[0, 3, 0].float().item() - x_can_s.grad[0, 3, 0].float().item()) < 1e-4
     assert torch.allclose(w_can_f.grad.float(), w_can_s.grad.float(), atol=2e-3, rtol=2e-3)
 

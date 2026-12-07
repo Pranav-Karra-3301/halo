@@ -508,6 +508,35 @@ def test_frozen_head_flce_skips_ineligible_cases():
         assert rank._resolve_sft_fused_head(model) is not None
         rank.args.liger_kernel_config = None
 
+        # On a preloaded model whose Liger stamp omits FLCE, an explicit trainer-constructor
+        # liger_kernel_config={"fused_linear_cross_entropy": False} captured before distributed_trainer
+        # normalization still opts out, while an omitted trainer setting stays eligible.
+        rank._sft_fused_head_cache.clear()
+        rank._sft_flce_explicitly_disabled = True
+        assert rank._resolve_sft_fused_head(model) is None
+        rank._sft_flce_explicitly_disabled = False
+        assert rank._resolve_sft_fused_head(model) is not None
+
+        for raw_cfg, expected_disabled in (
+            ({"fused_linear_cross_entropy": False}, True),
+            ({}, False),
+            (None, False),
+        ):
+            t = object.__new__(DistributedSFTTrainer)
+            t.parallelism_config = types.SimpleNamespace(is_cp_mode=False)
+            t.model = model
+            ctor_args = types.SimpleNamespace(liger_kernel_config=raw_cfg)
+            with (
+                mock.patch("halo.trainers.sft._replace_chunked_nll_loss_type"),
+                mock.patch.object(DistributedSFTTrainer, "_init_distributed_config", side_effect=lambda kw, **_: kw),
+                mock.patch("halo.trainers.sft.SFTTrainer.__init__", return_value=None),
+                mock.patch("halo.trainers.sft.reject_cp_packed_collator"),
+                mock.patch("halo.trainers.sft.reject_multi_document_collator"),
+                mock.patch.object(DistributedSFTTrainer, "_configure_distributed_modes"),
+            ):
+                DistributedSFTTrainer.__init__(t, model=model, args=ctor_args)
+            assert t._sft_flce_explicitly_disabled is expected_disabled
+
         # Non-long targets must raise RuntimeError before either frozen-head CE or Liger FLCE runs.
         for bad_dtype in (torch.float32, torch.int32):
             with pytest.raises(RuntimeError, match="Long"):

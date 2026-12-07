@@ -3,7 +3,7 @@ metrics, folded across the world once per log."""
 
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
@@ -168,7 +168,10 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
     RECORDS_LOSS_METRICS: ClassVar[bool] = True
 
     def __init__(self, *args, **kwargs):
-        _replace_chunked_nll_loss_type(get_ctor_config(args, kwargs, _CTOR_POSITIONS))
+        ctor_cfg = get_ctor_config(args, kwargs, _CTOR_POSITIONS)
+        raw_liger = getattr(ctor_cfg, "liger_kernel_config", None)
+        explicit_flce_off = isinstance(raw_liger, Mapping) and raw_liger.get("fused_linear_cross_entropy") is False
+        _replace_chunked_nll_loss_type(ctor_cfg)
         kwargs = self._init_distributed_config(kwargs, ctor_args=args, ctor_positions=_CTOR_POSITIONS)
         collator = get_ctor_arg(args, kwargs, "data_collator", _CTOR_POSITIONS)
         reject_cp_packed_collator(collator, is_cp_mode=self.parallelism_config.is_cp_mode)
@@ -188,6 +191,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         self._sft_fused_head_cache: dict[int, _SftFusedHead | None] = {}
         self._sft_fused_head_active_logged: set[int] = set()
         self._sft_fused_head_miss_logged: set[tuple[int, str]] = set()
+        self._sft_flce_explicitly_disabled = explicit_flce_off
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Under CP, the wrapper's loss on this rank's chunk. Metrics are recorded for the once-per-log flush, where
@@ -229,7 +233,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         """Resolve once per base model whether SFT can score a frozen bias-free head through Liger's chunked FLCE
         without materializing ``[B, S, V]`` fp32 logits (e.g. softcapped or vocab-truncated heads that Liger's
         ``lce_forward`` does not patch)."""
-        if model is None:
+        if model is None or getattr(self, "_sft_flce_explicitly_disabled", False):
             return None
         base = base_transformers_model(model)
         cache = self._sft_fused_head_cache
