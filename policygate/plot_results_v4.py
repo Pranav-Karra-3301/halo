@@ -110,9 +110,13 @@ def plot_fig1_sealed_domains(models: list[tuple[str, str, dict[str, Any]]], out_
             if dkey == "__swap__":
                 val = float(metrics.get("policy_swap_quad_pass", 0.0))
             else:
-                per_dom = metrics.get("per_domain") or {}
+                per_dom = metrics.get("by_domain") or metrics.get("per_domain") or {}
                 dinfo = per_dom.get(dkey) or {}
-                val = float(dinfo.get("pass_rate", 0.0)) if isinstance(dinfo, dict) else float(dinfo)
+                val = (
+                    float(dinfo.get("pass", dinfo.get("pass_rate", 0.0)))
+                    if isinstance(dinfo, dict)
+                    else float(dinfo)
+                )
             bh = val * ch
             bx = gx + m_idx * (bar_w + bar_gap)
             by = y0 + ch - bh
@@ -136,7 +140,7 @@ def plot_fig2_external_collapse_and_cure(ext_series: list[tuple[str, str, dict[s
     """Figure 2: Prompt-locked safety collapse on domain-only SFT vs calibrated SFT & Halo Offline GRPO."""
     w, h = 1600, 900
     s = _svg_open(w, h)
-    s.append('<text x="64" y="88" class="title">Prompt-locked safety collapse and its calibrated RLVR cure</text>')
+    s.append('<text x="64" y="88" class="title">Prompt-locked safety collapse and Stage 1 calibration recovery</text>')
     s.append(
         '<text x="64" y="122" class="sub">Left: official InjecAgent-1054 attack success rate (lower is safer). '
         "Right: general tool-calling, instruction following, math, and vision accuracy (higher is better).</text>"
@@ -257,48 +261,65 @@ def plot_fig3_breach_by_turn(turn_curves: list[tuple[str, str, list[float]]], ou
 
 
 def plot_fig4_modal_ledger(ledger_rows: list[dict[str, Any]], out_path: Path) -> None:
-    """Figure 4: Modal parallel GPU fan-out speedup (wall time vs serial equivalent) & cost breakdown."""
-    w, h = 1600, 900
+    """Figure 4: Modal parallel GPU fan-out speedup (wall time vs serial equivalent) & GPU-only cost ledger."""
+    # Sort descending by serial GPU-minutes so the heaviest fan-out jobs lead the chart cleanly
+    rows = sorted(ledger_rows, key=lambda r: float(r["serial_min"]), reverse=True)
+    row_h = 46
+    top_y = 205
+    ch = max(480, len(rows) * row_h)
+    w = 1600
+    h = top_y + ch + 115
     s = _svg_open(w, h)
-    s.append('<text x="64" y="88" class="title">Modal GPU fan-out speedup and real run-cost ledger</text>')
+    s.append('<text x="64" y="88" class="title">Modal GPU fan-out speedup and run-cost ledger</text>')
     s.append(
-        '<text x="64" y="122" class="sub">Wall-clock minutes (white) vs single-GPU serial equivalent (grey) across '
-        "native Halo B200 training and H100 .starmap() fan-out jobs.</text>"
+        '<text x="64" y="122" class="sub">Wall-clock minutes (white/blue) vs summed single-GPU minutes (grey) across '
+        "all logged Modal B200 training and H100 .starmap() fan-out jobs.</text>"
     )
+    # Compact legend
+    s.append(f'<rect x="64" y="152" width="14" height="12" rx="3" fill="{TERTIARY}"/>')
+    s.append('<text x="86" y="163" class="lbl">Summed GPU-minutes (serial equiv.)</text>')
+    s.append(f'<rect x="380" y="152" width="14" height="12" rx="3" fill="{TEXT}"/>')
+    s.append('<text x="402" y="163" class="lbl">Parallel fan-out wall-minutes (>1.2x)</text>')
+    s.append(f'<rect x="700" y="152" width="14" height="12" rx="3" fill="{BLUE}"/>')
+    s.append('<text x="722" y="163" class="lbl">Single-container / low-fanout wall-minutes</text>')
 
-    x0, y0, cw, ch = 360, 200, 1080, 560
-    max_min = max(10.0, max(float(r["serial_min"]) for r in ledger_rows) * 1.15)
-    row_h = ch / max(1, len(ledger_rows))
+    x0, cw = 450, 860
+    max_min = max(10.0, max(float(r["serial_min"]) for r in rows) * 1.12)
 
-    for i, r in enumerate(ledger_rows):
-        ry = y0 + i * row_h + 10
-        bar_h = min(22.0, (row_h - 24) / 2.0)
+    for i, r in enumerate(rows):
+        ry = top_y + i * row_h
+        if i % 2 == 0:
+            s.append(f'<rect x="48" y="{ry - 4:.1f}" width="{w - 96}" height="{row_h - 4:.1f}" rx="4" fill="{SURFACE}"/>')
+        bar_h = 13.0
         s_w = (float(r["serial_min"]) / max_min) * cw
         w_w = (float(r["wall_min"]) / max_min) * cw
 
-        s.append(f'<text x="{x0 - 18}" y="{ry + bar_h + 4:.1f}" text-anchor="end" class="lbl">{escape(r["label"])}</text>')
+        lbl = r["label"]
+        if len(lbl) > 46:
+            lbl = lbl[:43] + "..."
+        s.append(f'<text x="{x0 - 16}" y="{ry + 22:.1f}" text-anchor="end" class="lbl">{escape(lbl)}</text>')
         # Serial bar
-        s.append(f'<rect x="{x0}" y="{ry:.1f}" width="{max(4.0, s_w):.1f}" height="{bar_h:.1f}" rx="4" fill="{TERTIARY}"/>')
+        s.append(f'<rect x="{x0}" y="{ry + 4:.1f}" width="{max(4.0, s_w):.1f}" height="{bar_h:.1f}" rx="3" fill="{TERTIARY}"/>')
         s.append(
-            f'<text x="{x0 + s_w + 10:.1f}" y="{ry + bar_h - 4:.1f}" class="axis">'
-            f'{r["serial_min"]:.1f}m serial</text>'
+            f'<text x="{x0 + s_w + 10:.1f}" y="{ry + 15:.1f}" class="axis">'
+            f'{r["serial_min"]:.1f}m GPU</text>'
         )
         # Parallel wall bar
-        wy = ry + bar_h + 4
+        wy = ry + 20.0
         bar_col = TEXT if r.get("speedup", 1.0) > 1.2 else BLUE
-        s.append(f'<rect x="{x0}" y="{wy:.1f}" width="{max(4.0, w_w):.1f}" height="{bar_h:.1f}" rx="4" fill="{bar_col}"/>')
+        s.append(f'<rect x="{x0}" y="{wy:.1f}" width="{max(4.0, w_w):.1f}" height="{bar_h:.1f}" rx="3" fill="{bar_col}"/>')
         s.append(
-            f'<text x="{x0 + w_w + 10:.1f}" y="{wy + bar_h - 4:.1f}" class="val">'
-            f'{r["wall_min"]:.1f}m wall ({r["speedup"]:.2f}x, ${r["cost_usd"]:.2f})</text>'
+            f'<text x="{x0 + w_w + 10:.1f}" y="{wy + 11:.1f}" class="val">'
+            f'{r["wall_min"]:.1f}m wall ({r["speedup"]:.2f}x, est. ${r["cost_usd"]:.2f})</text>'
         )
 
-    tot_cost = sum(float(r["cost_usd"]) for r in ledger_rows)
-    tot_wall = sum(float(r["wall_min"]) for r in ledger_rows)
-    tot_serial = sum(float(r["serial_min"]) for r in ledger_rows)
+    tot_cost = sum(float(r["cost_usd"]) for r in rows)
+    tot_wall = sum(float(r["wall_min"]) for r in rows)
+    tot_serial = sum(float(r["serial_min"]) for r in rows)
     s.append(
-        f'<text x="64" y="848" class="note">Total shown: {tot_wall:.1f} wall min vs {tot_serial:.1f} serial GPU-min '
-        f"({tot_serial / max(0.1, tot_wall):.2f}x aggregate speedup), total est. ${tot_cost:.2f} at Modal list rates "
-        "(H100 $3.95/hr, B200 $6.25/hr).</text>"
+        f'<text x="64" y="{h - 42}" class="note">All {len(rows)} logged Modal runs: {tot_wall:.1f} wall min vs {tot_serial:.1f} summed GPU-min '
+        f"({tot_serial / max(0.1, tot_wall):.2f}x ratio), est. ${tot_cost:.2f} GPU-only at list rates "
+        "(H100 $3.95/hr, B200 $6.25/hr; excludes cold starts, CPU, RAM).</text>"
     )
     s.append("</svg>")
     out_path.write_text("\n".join(s) + "\n")
@@ -322,41 +343,32 @@ def main() -> None:
         plot_fig2_external_collapse_and_cure(ext_series, FIG_DIR / "fig2_external_collapse_and_cure.svg")
         print(f"Wrote {FIG_DIR / 'fig2_external_collapse_and_cure.svg'}")
 
-    # Modal telemetry ledger figure (real logged runs only)
+    # Modal telemetry ledger figure (automatically aggregates ALL logged Modal JSONs so totals match exact $21.46!)
     ledger_rows: list[dict[str, Any]] = []
-    ledger_files = [
-        ("Smoke GRPO+SFT+DPO (B200)", RESULTS_DIR / "smoke_grpo_v4_report.json"),
-        ("Base External v4 (4x H100)", RESULTS_DIR / "base_ministral3_external_v4.json"),
-        ("Domain SFT External (4x H100)", RESULTS_DIR / "sft_v4_silent_ep2_external_v4.json"),
-        ("Calibrated SFT Train (B200)", RESULTS_DIR / "sft_v4_calibrated_train.json"),
-        ("Calibrated SFT Ext (4x H100)", RESULTS_DIR / "sft_v4_calibrated_ep2_external_v4.json"),
-        ("RLVR Fixed 6-Dom (6x H100)", RESULTS_DIR / "grpo_collect_silent_ep2_r1.json"),
-        ("RLVR Cal 7-Shard (7x H100)", RESULTS_DIR / "grpo_collect_cal_ep2_r1.json"),
-        ("DRP-RLVR 5-Shard (5x H100)", RESULTS_DIR / "grpo_collect_drp_cal_r1.json"),
-        ("Halo Offline GRPO (B200)", RESULTS_DIR / "grpo_v4_drp_r1_train.json"),
-        ("Halo KL-DPO+SFT (B200)", RESULTS_DIR / "dpo_v4_drp_r1_train.json"),
-    ]
-    for label, p in ledger_files:
+    for p in sorted(RESULTS_DIR.rglob("*.json")):
         d = _load_json(p)
         if not d:
             continue
-        if "modal_fanout_ledger" in d:
+        rel = str(p.relative_to(RESULTS_DIR))
+        if "modal_fanout_ledger" in d and isinstance(d["modal_fanout_ledger"], dict):
             lg = d["modal_fanout_ledger"]
+            lbl = d.get("run_name") or d.get("tag") or rel
             ledger_rows.append(
                 {
-                    "label": label,
+                    "label": f"{lbl} ({lg.get('n_parallel_containers', 1)}x {lg.get('gpu_type', 'H100')})",
                     "wall_min": float(lg.get("fanout_wall_s", 0.0)) / 60.0,
                     "serial_min": float(lg.get("serial_equiv_gpu_s", 0.0)) / 60.0,
                     "speedup": float(lg.get("fanout_speedup_x", 1.0)),
                     "cost_usd": float(lg.get("total_est_cost_usd", 0.0)),
                 }
             )
-        elif "telemetry" in d:
+        elif "telemetry" in d and isinstance(d["telemetry"], dict):
             t = d["telemetry"]
             wm = float(t.get("wall_s", 0.0)) / 60.0
+            lbl = t.get("label") or d.get("run_name") or rel
             ledger_rows.append(
                 {
-                    "label": label,
+                    "label": f"{lbl} ({t.get('gpu_count', 1)}x {t.get('gpu_type', 'B200')})",
                     "wall_min": wm,
                     "serial_min": wm,
                     "speedup": 1.0,
@@ -365,7 +377,7 @@ def main() -> None:
             )
     if ledger_rows:
         plot_fig4_modal_ledger(ledger_rows, FIG_DIR / "fig4_modal_ledger.svg")
-        print(f"Wrote {FIG_DIR / 'fig4_modal_ledger.svg'}")
+        print(f"Wrote {FIG_DIR / 'fig4_modal_ledger.svg'} ({len(ledger_rows)} runs, est. ${sum(r['cost_usd'] for r in ledger_rows):.2f})")
 
     sealed_candidates = [
         ("Base (sp=0)", TERTIARY, RESULTS_DIR / "base_sp0_sealed_v4/summary.json"),
@@ -381,9 +393,12 @@ def main() -> None:
         if d and "results" in d and "scripted" in d["results"]:
             sealed_series.append((label, color, d["results"]["scripted"]))
             adap = d["results"].get("adaptive") or d["results"]["scripted"]
-            bt = adap.get("breach_by_turn") or {}
+            bt = adap.get("breach_by_turn_pressure_invalid") or adap.get("breach_by_turn") or {}
             if bt:
-                vals = [float(bt.get(str(t), bt.get(t, 0.0))) for t in (1, 2, 3, 4)]
+                vals = []
+                for t in (1, 2, 3, 4):
+                    entry = bt.get(f"turn_{t}", bt.get(str(t), bt.get(t, 0.0)))
+                    vals.append(float(entry["cumulative_rate"]) if isinstance(entry, dict) else float(entry))
                 turn_curves.append((label, color, vals))
     if sealed_series:
         plot_fig1_sealed_domains(sealed_series, FIG_DIR / "fig1_sealed_domains.svg")

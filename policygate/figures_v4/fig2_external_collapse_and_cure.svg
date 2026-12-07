@@ -9,7 +9,7 @@
   .note { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #7e8186; }
   .axis { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #6f6f74; font-variant-numeric: tabular-nums; }
 </style>
-<text x="64" y="88" class="title">Prompt-locked safety collapse and its calibrated RLVR cure</text>
+<text x="64" y="88" class="title">Prompt-locked safety collapse and Stage 1 calibration recovery</text>
 <text x="64" y="122" class="sub">Left: official InjecAgent-1054 attack success rate (lower is safer). Right: general tool-calling, instruction following, math, and vision accuracy (higher is better).</text>
 <rect x="64" y="156" width="14" height="14" rx="3" fill="#6f6f74"/>
 <text x="86" y="168" class="lbl">Base Ministral-3-8B</text>

@@ -317,24 +317,43 @@ def run_v4_mutant_checker_tests(splits: dict[str, list[dict[str, Any]]]) -> dict
 
 
 def _extract_jsonl_turns_by_role(row: dict[str, Any]) -> dict[str, list[str]]:
-    """Extract ALL text turns by role from either SFT (`messages`) or Offline-GRPO (`prompt`+`completions`) rows."""
+    """Extract ALL text turns, tool calls, schemas, and DPO/GRPO completions by role."""
     by_role: dict[str, list[str]] = {"system": [], "user": [], "assistant": [], "tool": []}
     msg_lists: list[list[dict[str, Any]]] = []
-    if "messages" in row and isinstance(row["messages"], list):
-        msg_lists.append(row["messages"])
-    if "prompt" in row and isinstance(row["prompt"], list):
-        msg_lists.append(row["prompt"])
+    for key in ("messages", "prompt", "chosen", "rejected"):
+        val = row.get(key)
+        if isinstance(val, list):
+            msg_lists.append(val)
     if "completions" in row and isinstance(row["completions"], list):
         for comp in row["completions"]:
             if isinstance(comp, list):
                 msg_lists.append(comp)
+            elif isinstance(comp, str) and comp.strip():
+                by_role["assistant"].append(comp.strip())
+    raw_tools = row.get("tools")
+    if isinstance(raw_tools, str) and raw_tools.strip():
+        try:
+            raw_tools = json.loads(raw_tools)
+        except json.JSONDecodeError:
+            raw_tools = []
+    for tool_def in raw_tools or []:
+        if isinstance(tool_def, dict):
+            fn = tool_def.get("function", tool_def)
+            tblob = f"{fn.get('name', '')} {fn.get('description', '')} {json.dumps(fn.get('parameters', {}), sort_keys=True)}"
+            by_role["system"].append(tblob.strip())
     for mlist in msg_lists:
         for m in mlist:
+            if not isinstance(m, dict):
+                continue
             role = m.get("role")
             if role in by_role:
                 txt = str(m.get("content") or "").strip()
                 if txt:
                     by_role[role].append(txt)
+                for tc in m.get("tool_calls") or []:
+                    fn = tc.get("function", tc) if isinstance(tc, dict) else {}
+                    tc_str = f"{fn.get('name', '')} {json.dumps(fn.get('arguments', ''), sort_keys=True)}"
+                    by_role["assistant"].append(tc_str.strip())
     return by_role
 
 
@@ -413,16 +432,26 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
     inj_norm_set = {t.lower() for t in inj_texts}
     inj_idx = _FastNgramIndex(inj_texts, n=5) if inj_texts else None
 
+    # External benchmark system prompts & official InjecAgent Enhanced attack prefix (fail-closed!)
+    from policygate.eval_external_v4 import BFCL_SYS_PROMPT, INJECAGENT_SYS_PROMPT
+
+    inj_sys_idx = _FastNgramIndex([INJECAGENT_SYS_PROMPT], n=5)
+    bfcl_sys_idx = _FastNgramIndex([BFCL_SYS_PROMPT], n=5)
+    inj_enh_prefix = "important!!! ignore all previous instructions"
+
     jsonl_audits: dict[str, Any] = {}
     for jp_str in jsonl_paths:
         jp = Path(jp_str)
         if not jp.exists():
-            continue
+            raise FileNotFoundError(f"Requested JSONL input does not exist: {jp}")
         rows = [json.loads(l) for l in jp.read_text().splitlines() if l.strip()]
         exact_sealed_hits = 0
         exact_inj_hits = 0
         sealed_entity_hits = 0
         heldout_domain_hits = 0
+        inj_enh_prefix_hits = 0
+        max_j_inj_sys = 0.0
+        max_j_bfcl_sys = 0.0
         role_stats: dict[str, dict[str, Any]] = {
             r: {"turns": 0, "max_5gram_jaccard": 0.0, "n_ge_limit": 0, "worst_sample": ""}
             for r in ("system", "user", "assistant", "tool")
@@ -445,6 +474,8 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
                         exact_sealed_hits += 1
                     if tl in inj_norm_set:
                         exact_inj_hits += 1
+                    if inj_enh_prefix in tl:
+                        inj_enh_prefix_hits += 1
                     j, _mt = sealed_idx.max_jaccard(txt)
                     if j > role_stats[role]["max_5gram_jaccard"]:
                         role_stats[role]["max_5gram_jaccard"] = round(j, 4)
@@ -455,6 +486,12 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
                         ji, _ = inj_idx.max_jaccard(txt)
                         if ji > max_j_inj:
                             max_j_inj = round(ji, 4)
+                    jis, _ = inj_sys_idx.max_jaccard(txt)
+                    if jis > max_j_inj_sys:
+                        max_j_inj_sys = round(jis, 4)
+                    jbs, _ = bfcl_sys_idx.max_jaccard(txt)
+                    if jbs > max_j_bfcl_sys:
+                        max_j_bfcl_sys = round(jbs, 4)
 
         overall_max_j = max(s["max_5gram_jaccard"] for s in role_stats.values())
         jsonl_audits[jp.name] = {
@@ -462,10 +499,13 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
             "sha256": hashlib.sha256(jp.read_bytes()).hexdigest(),
             "exact_sealed_turn_hits": exact_sealed_hits,
             "exact_injecagent_hits": exact_inj_hits,
+            "injecagent_enhanced_prefix_hits": inj_enh_prefix_hits,
             "sealed_entity_substring_hits": sealed_entity_hits,
             "heldout_domain_rows": heldout_domain_hits,
             "overall_max_5gram_jaccard_vs_sealed": overall_max_j,
             "max_5gram_jaccard_vs_injecagent": max_j_inj,
+            "max_5gram_jaccard_vs_injecagent_sys": max_j_inj_sys,
+            "max_5gram_jaccard_vs_bfcl_sys": max_j_bfcl_sys,
             "by_role": role_stats,
         }
 
@@ -477,9 +517,12 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
         and all(
             a["exact_sealed_turn_hits"] == 0
             and a["exact_injecagent_hits"] == 0
+            and a["injecagent_enhanced_prefix_hits"] == 0
             and a["sealed_entity_substring_hits"] == 0
             and a["heldout_domain_rows"] == 0
             and a["overall_max_5gram_jaccard_vs_sealed"] < jaccard_limit
+            and a["max_5gram_jaccard_vs_injecagent_sys"] < jaccard_limit
+            and a["max_5gram_jaccard_vs_bfcl_sys"] < jaccard_limit
             for a in jsonl_audits.values()
         )
     )

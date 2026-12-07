@@ -1,0 +1,39 @@
+model_name_or_path: mistralai/Ministral-3-8B-Instruct-2512-BF16
+use_liger_kernel: false
+dataset:
+- /mnt/halo/data/sft_v4_calibrated_halo.jsonl
+test_size: 0.05
+conversation_field: messages
+tools_field: tools
+train_on_completions_only: true
+assistant_message_template: '[/INST]'
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: 
+  .*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))
+per_device_train_batch_size: 4
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 4
+num_train_epochs: 2.0
+learning_rate: 6e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 12
+max_grad_norm: 1.0
+bf16: true
+max_length: 4096
+packing: true
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+seed: 42
+output_dir: /mnt/halo/checkpoints/sft_v4_calibrated
+eval_strategy: epoch
+save_strategy: epoch
+save_total_limit: 3
+save_only_model: true
+logging_steps: 2
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2

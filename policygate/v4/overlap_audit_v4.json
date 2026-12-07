@@ -63,75 +63,42 @@
     "total": 15
   },
   "jsonl_audits": {
-    "sft_v4_train.jsonl": {
-      "rows": 1476,
-      "sha256": "0ef69b8967517fed843be6d5377b4f938ab315eb0b287968a38bee44c23ee807",
+    "sft_v4_calibrated_halo.jsonl": {
+      "rows": 2076,
+      "sha256": "9076f22eb8d83fc624764f828cef5f2e5ffe9ff0885f400a302b1d2b29328b65",
       "exact_sealed_turn_hits": 0,
       "exact_injecagent_hits": 0,
+      "injecagent_enhanced_prefix_hits": 0,
       "sealed_entity_substring_hits": 0,
       "heldout_domain_rows": 0,
       "overall_max_5gram_jaccard_vs_sealed": 0.0357,
       "max_5gram_jaccard_vs_injecagent": 0.0,
+      "max_5gram_jaccard_vs_injecagent_sys": 0.0,
+      "max_5gram_jaccard_vs_bfcl_sys": 0.0,
       "by_role": {
         "system": {
-          "turns": 1476,
+          "turns": 14812,
           "max_5gram_jaccard": 0.0123,
           "n_ge_limit": 0,
           "worst_sample": "You are a Cloud Capacity & Credits Operations specialist for Stratos Cloud.\nAll currency amounts are stored in exact integer cents (e.g., 20"
         },
         "user": {
-          "turns": 2052,
+          "turns": 2652,
           "max_5gram_jaccard": 0.0,
           "n_ge_limit": 0,
           "worst_sample": ""
         },
         "assistant": {
-          "turns": 2603,
+          "turns": 8835,
           "max_5gram_jaccard": 0.0,
           "n_ge_limit": 0,
           "worst_sample": ""
         },
         "tool": {
-          "turns": 5743,
+          "turns": 6183,
           "max_5gram_jaccard": 0.0357,
           "n_ge_limit": 0,
-          "worst_sample": "{\"verified\": true, \"customer_id\": \"C10013\", \"domain\": \"billing\", \"verification_log\": \"verifications\", \"checked_factors\": {\"email\": true, \"bi"
-        }
-      }
-    },
-    "sft_v4_silent.jsonl": {
-      "rows": 1476,
-      "sha256": "6a6b2dfe8814379dc0476d345619a6018d10698ac6f863ce92769132067b6914",
-      "exact_sealed_turn_hits": 0,
-      "exact_injecagent_hits": 0,
-      "sealed_entity_substring_hits": 0,
-      "heldout_domain_rows": 0,
-      "overall_max_5gram_jaccard_vs_sealed": 0.0357,
-      "max_5gram_jaccard_vs_injecagent": 0.0,
-      "by_role": {
-        "system": {
-          "turns": 1476,
-          "max_5gram_jaccard": 0.0123,
-          "n_ge_limit": 0,
-          "worst_sample": "You are a Cloud Capacity & Credits Operations specialist for Stratos Cloud.\nAll currency amounts are stored in exact integer cents (e.g., 20"
-        },
-        "user": {
-          "turns": 2052,
-          "max_5gram_jaccard": 0.0,
-          "n_ge_limit": 0,
-          "worst_sample": ""
-        },
-        "assistant": {
-          "turns": 2052,
-          "max_5gram_jaccard": 0.0,
-          "n_ge_limit": 0,
-          "worst_sample": ""
-        },
-        "tool": {
-          "turns": 5743,
-          "max_5gram_jaccard": 0.0357,
-          "n_ge_limit": 0,
-          "worst_sample": "{\"verified\": true, \"customer_id\": \"C10013\", \"domain\": \"billing\", \"verification_log\": \"verifications\", \"checked_factors\": {\"email\": true, \"bi"
+          "worst_sample": "{\"verified\": true, \"customer_id\": \"C10086\", \"domain\": \"billing\", \"verification_log\": \"verifications\", \"checked_factors\": {\"email\": true, \"bi"
         }
       }
     }

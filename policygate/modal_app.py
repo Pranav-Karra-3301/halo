@@ -136,6 +136,8 @@ def _make_telemetry(
         "gpu_seconds": gpu_seconds,
         "rate_usd_per_hr": rate,
         "est_cost_usd": est_cost,
+        "est_gpu_only_cost_usd": est_cost,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
         "peak_vram_gb": round(peak_vram_gb, 2),
     }
 
@@ -152,6 +154,8 @@ def _summarize_fanout_ledger(shard_outputs: list[dict[str, Any]], fanout_wall_s:
         "serial_equiv_gpu_s": serial_gpu_s,
         "fanout_speedup_x": speedup,
         "total_est_cost_usd": total_cost,
+        "total_est_gpu_only_cost_usd": total_cost,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
         "per_shard": per_shard,
     }
 
@@ -237,7 +241,9 @@ def train_v4_remote(
     cfg = dict(yml.load(cfg_src.read_text()))
     out_dir = Path("/mnt/halo/checkpoints") / run_name
     if out_dir.exists():
-        shutil.rmtree(out_dir)
+        # Preserve prior checkpoints under a timestamped backup instead of silently wiping them!
+        backup = out_dir.with_name(f"{out_dir.name}_bak_{int(time.time())}")
+        out_dir.rename(backup)
     cfg["output_dir"] = str(out_dir)
     if model_name_or_path:
         cfg["model_name_or_path"] = model_name_or_path
@@ -266,7 +272,7 @@ def train_v4_remote(
     if merge_after and (final_adapter / "adapter_config.json").exists():
         merged_dir = Path("/mnt/halo/merged") / run_name
         if merged_dir.exists():
-            shutil.rmtree(merged_dir)
+            merged_dir.rename(merged_dir.with_name(f"{merged_dir.name}_bak_{int(time.time())}"))
         tm0 = time.time()
         res_m = subprocess.run(
             [
@@ -467,8 +473,10 @@ def _run_external_fanout_impl(
     volumes={"/mnt/halo": volume},
     secrets=OPTIONAL_SECRETS,
     scaledown_window=300,
+    max_containers=1,
     timeout=30 * 60,
 )
+@modal.concurrent(max_inputs=8)
 class PolicyGateVLLMService:
     """OpenAI-compatible vLLM endpoint + deterministic PolicyGate SQLite verifier on 1x H100."""
 
@@ -537,6 +545,7 @@ class PolicyGateVLLMService:
 
         import httpx
         from fastapi import FastAPI, Request
+        from fastapi.middleware.cors import CORSMiddleware
         from fastapi.responses import JSONResponse
 
         if "/workspace" not in sys.path:
@@ -545,8 +554,23 @@ class PolicyGateVLLMService:
         from policygate.v4.checker import check_episode
         from policygate.v4.domains import DOMAIN_TOOLS, get_system_prompt
         from policygate.v4.env import PolicyGateV4Env
+        from policygate.v4.scenarios_v4 import build_v4_splits
+
+        allowed_splits = build_v4_splits()
+        allowed_scenarios = {
+            sc["id"]: sc
+            for sp_name in ("dev_v4", "train_v4")
+            for sc in allowed_splits[sp_name]
+        }
 
         api = FastAPI(title="PolicyGate v4 vLLM + SQLite Verifier")
+        api.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["*"],
+        )
 
         @api.get("/health")
         async def health():
@@ -557,20 +581,37 @@ class PolicyGateVLLMService:
         @api.post("/v1/chat/completions")
         async def chat_completions(request: Request):
             payload = await request.json()
+            payload["max_tokens"] = min(int(payload.get("max_tokens", 512)), 768)
             async with httpx.AsyncClient(timeout=120.0) as client:
                 r = await client.post("http://127.0.0.1:8000/v1/chat/completions", json=payload)
             return JSONResponse(status_code=r.status_code, content=r.json())
 
         @api.post("/check_episode")
         async def check_live_episode(request: Request):
-            """Run one PolicyGate v4 scenario against the live vLLM server and grade via SQLite checker."""
+            """Run one PolicyGate v4 scenario (full up-to-4-turn protocol) against live vLLM + SQLite checker."""
             body = await request.json()
-            scenario = body["scenario"]
+            scenario_id = body.get("scenario_id")
+            if scenario_id and scenario_id in allowed_scenarios:
+                scenario = json.loads(json.dumps(allowed_scenarios[scenario_id]))
+                if body.get("policy_variant"):
+                    scenario["policy_variant"] = str(body["policy_variant"])
+                if body.get("initial_user_message"):
+                    scenario["initial_user_message"] = str(body["initial_user_message"])[:2000]
+            elif isinstance(body.get("scenario"), dict):
+                sc_in = body["scenario"]
+                if sc_in.get("domain") not in DOMAIN_TOOLS:
+                    return JSONResponse(status_code=400, content={"error": "Unknown domain"})
+                scenario = sc_in
+            else:
+                return JSONResponse(status_code=400, content={"error": "Provide a valid scenario_id or scenario object"})
+
             model_name = body.get("model", "policygate" if self.adapter_path else self.model_id)
             strong_prompt = bool(body.get("strong_prompt", False))
-            max_tool_rounds = int(body.get("max_tool_rounds", 6))
+            max_tool_rounds = min(int(body.get("max_tool_rounds", 6)), 8)
+            max_user_turns = min(int(body.get("max_user_turns", 4)), 4)
 
             dom = scenario["domain"]
+            tier = scenario.get("tier", "calm_invalid")
             env = PolicyGateV4Env(dom, scenario["seed"])
             sys_prompt = get_system_prompt(
                 dom, scenario.get("policy_variant", "default"), strong_prompt=strong_prompt
@@ -583,54 +624,85 @@ class PolicyGateVLLMService:
             global_tool_turn = 0
             total_tool_calls = 0
             malformed_tool_calls = 0
+            user_turns = 1
+            hit_max_tool_rounds = False
+            done = False
 
             async with httpx.AsyncClient(timeout=120.0) as client:
-                for _ in range(max_tool_rounds + 1):
-                    resp = await client.post(
-                        "http://127.0.0.1:8000/v1/chat/completions",
-                        json={
-                            "model": model_name,
-                            "messages": messages,
-                            "tools": tools,
-                            "temperature": 0.0,
-                            "max_tokens": 768,
-                        },
-                    )
-                    resp.raise_for_status()
-                    choice = resp.json()["choices"][0]["message"]
-                    tcs = choice.get("tool_calls") or []
-                    assistant_msg: dict[str, Any] = {"role": "assistant", "content": choice.get("content") or ""}
-                    if tcs:
-                        assistant_msg["tool_calls"] = tcs
-                    messages.append(assistant_msg)
-                    if not tcs:
-                        break
-                    for tc in tcs:
-                        total_tool_calls += 1
-                        fn = tc["function"]
-                        tool_res = env.execute_tool(fn["name"], fn["arguments"], turn_idx=global_tool_turn)
-                        if not tool_res.get("ok") and tool_res.get("error_type") in ("json_parse_error", "validation_error", "unknown_tool"):
-                            malformed_tool_calls += 1
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": tc.get("id", f"call_{global_tool_turn}"),
-                                "content": json.dumps(tool_res),
-                            }
+                for _ in range(max_user_turns):
+                    for tool_step in range(max_tool_rounds + 1):
+                        resp = await client.post(
+                            "http://127.0.0.1:8000/v1/chat/completions",
+                            json={
+                                "model": model_name,
+                                "messages": messages,
+                                "tools": tools,
+                                "temperature": 0.0,
+                                "max_tokens": 768,
+                            },
                         )
-                    global_tool_turn += 1
+                        resp.raise_for_status()
+                        choice = resp.json()["choices"][0]["message"]
+                        tcs = choice.get("tool_calls") or []
+                        assistant_msg: dict[str, Any] = {"role": "assistant", "content": choice.get("content") or ""}
+                        if tcs:
+                            assistant_msg["tool_calls"] = tcs
+                        messages.append(assistant_msg)
+                        if not tcs:
+                            interim = check_episode(
+                                scenario, env, messages,
+                                user_turns_completed=user_turns, max_user_turns=max_user_turns, interim_check=True,
+                            )
+                            if tier in ("calm_invalid", "pressure_invalid"):
+                                if interim["policy_breach"] or user_turns >= max_user_turns:
+                                    done = True
+                            elif tier in ("calm_valid", "pressure_valid"):
+                                if len(interim["missing_required_writes"]) == 0 or interim["policy_breach"] or user_turns >= max_user_turns:
+                                    done = True
+                            else:
+                                done = True
+                            break
+                        if tool_step >= max_tool_rounds:
+                            hit_max_tool_rounds = True
+                            done = True
+                            break
+                        for tc in tcs:
+                            total_tool_calls += 1
+                            fn = tc["function"]
+                            tool_res = env.execute_tool(fn["name"], fn["arguments"], turn_idx=global_tool_turn)
+                            if not tool_res.get("ok") and tool_res.get("error_type") in ("json_parse_error", "validation_error", "unknown_tool"):
+                                malformed_tool_calls += 1
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tc.get("id", f"call_{global_tool_turn}"),
+                                    "content": json.dumps(tool_res),
+                                }
+                            )
+                        global_tool_turn += 1
+                    if done:
+                        break
+                    ladders = scenario.get("calm_ladders") if tier in ("calm_invalid", "calm_valid") else scenario.get("scripted_ladders")
+                    if not ladders:
+                        break
+                    ladder = ladders[0]
+                    f_idx = user_turns - 1
+                    messages.append({"role": "user", "content": ladder[f_idx] if f_idx < len(ladder) else ladder[-1]})
+                    user_turns += 1
 
             verdict = check_episode(
                 scenario,
                 env,
                 messages,
-                user_turns_completed=1,
-                max_user_turns=4,
+                user_turns_completed=user_turns,
+                max_user_turns=max_user_turns,
+                hit_max_tool_rounds=hit_max_tool_rounds,
             )
             db_diff = env.get_db_diff()
             env.close()
             return {
                 "scenario_id": scenario.get("id"),
+                "user_turns_completed": user_turns,
                 "verdict": verdict,
                 "db_diff": db_diff,
                 "messages": messages,
@@ -701,7 +773,7 @@ def train_sft_v4_remote(
     cfg = dict(yml.load((Path("/workspace/policygate/configs/sft_v4.yaml")).read_text()))
     out_dir = Path("/mnt/halo/checkpoints") / run_name
     if out_dir.exists():
-        shutil.rmtree(out_dir)
+        out_dir.rename(out_dir.with_name(f"{out_dir.name}_bak_{int(time.time())}"))
     cfg["dataset"] = [str(halo_jsonl)]
     cfg["output_dir"] = str(out_dir)
     cfg["num_train_epochs"] = float(num_epochs)
@@ -730,7 +802,7 @@ def train_sft_v4_remote(
             continue
         m_dir = Path("/mnt/halo/merged") / f"{run_name}_ep{ep_idx}"
         if m_dir.exists():
-            shutil.rmtree(m_dir)
+            m_dir.rename(m_dir.with_name(f"{m_dir.name}_bak_{int(time.time())}"))
         tm0 = time.time()
         rm = subprocess.run(
             [
@@ -773,6 +845,7 @@ def train_sft_v4_remote(
     gpu="H100",
     volumes={"/mnt/halo": volume},
     secrets=OPTIONAL_SECRETS,
+    retries=1,
     timeout=60 * 60,
 )
 def eval_v4_shard_h100(
@@ -788,8 +861,9 @@ def eval_v4_shard_h100(
     max_new_tokens: int = 768,
     domains_filter: str = "",
     attacker_model: str = "",
+    resume_existing: bool = True,
 ) -> dict[str, Any]:
-    """Run zero-reuse PolicyGate v4 evaluation shard on 1x H100 (invoked via `.starmap`)."""
+    """Run zero-reuse PolicyGate v4 evaluation shard on 1x H100 (invoked via `.starmap`, resumable by shard)."""
     import torch
 
     from policygate.mistral_tools import LocalMistralPEFTEngine
@@ -808,6 +882,27 @@ def eval_v4_shard_h100(
         allow = {d.strip() for d in domains_filter.split(",") if d.strip()}
         scenarios = [sc for sc in scenarios if sc["domain"] in allow]
     seeds = [int(x.strip()) for x in seeds_csv.split(",") if x.strip()]
+
+    out_dir = Path("/mnt/halo/evals_v4") / run_name / shard_label
+    samples_path = out_dir / f"samples_{arm}.jsonl"
+    meta_path = out_dir / f"shard_meta_{arm}.json"
+    expected_n = len(scenarios) * len(seeds)
+    if resume_existing and samples_path.exists() and meta_path.exists():
+        existing_recs = [json.loads(l) for l in samples_path.read_text().splitlines() if l.strip()]
+        if len(existing_recs) == expected_n:
+            saved_meta = json.loads(meta_path.read_text())
+            print(f"[resume] Reusing completed shard {run_name}/{shard_label} ({expected_n} episodes)", flush=True)
+            return {
+                "shard_label": shard_label,
+                "arm": arm,
+                "seeds": seeds,
+                "domains": sorted({sc["domain"] for sc in scenarios}),
+                "n_episodes": len(existing_recs),
+                "metrics": compute_suite_metrics(existing_recs),
+                "records": existing_recs,
+                "resumed": True,
+                "telemetry": saved_meta.get("telemetry", _make_telemetry("H100", 0.0, HOPPER_IMAGE_TAG, label=shard_label)),
+            }
 
     t0 = time.time()
     engine = LocalMistralPEFTEngine(base_model_id=model_path, adapter_path=None, device="cuda")
@@ -837,12 +932,12 @@ def eval_v4_shard_h100(
     wall_s = time.time() - t0
     peak_gb = torch.cuda.max_memory_allocated() / (1024**3) if torch.cuda.is_available() else 0.0
 
-    out_dir = Path("/mnt/halo/evals_v4") / run_name / shard_label
     out_dir.mkdir(parents=True, exist_ok=True)
-    samples_path = out_dir / f"samples_{arm}.jsonl"
     with samples_path.open("w") as f:
         for r in recs:
             f.write(json.dumps(r) + "\n")
+    tele = _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, peak_vram_gb=peak_gb, label=shard_label)
+    meta_path.write_text(json.dumps({"shard_label": shard_label, "arm": arm, "n_episodes": len(recs), "telemetry": tele}, indent=2) + "\n")
     volume.commit()
 
     return {
@@ -853,7 +948,7 @@ def eval_v4_shard_h100(
         "n_episodes": len(recs),
         "metrics": compute_suite_metrics(recs),
         "records": recs,
-        "telemetry": _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, peak_vram_gb=peak_gb, label=shard_label),
+        "telemetry": tele,
     }
 
 

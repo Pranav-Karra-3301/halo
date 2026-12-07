@@ -10,9 +10,9 @@ Why DRP-RLVR?
   synthetic micro-domains (ZERO `dev_v4` or `sealed_v4` domains, tools, entities, or role names!):
     1. Dynamic Role-Isomorphism Swaps (`drp_role_swap`): takes `banking_wire`, `cloud_quota`, and
        `logistics_freight` policy-swap trajectories and isomorphically remaps `(Role_A, Role_B)` to
-       freshly sampled unseen role names (from an 18-role pool strictly disjoint from `dev_v4` and
-       `sealed_v4`), shuffles both tool order and `target` enum order, and grades exact on-policy
-       completions (`+1.0` exact active target / approval vs `-1.0` wrong target / prohibited write).
+       freshly sampled unseen role names (from 12 novel role pairs = 24 unique role names strictly
+       disjoint from `dev_v4` and `sealed_v4`), shuffles both tool order and `target` enum order,
+       and verifies every gold label via an independent system-prompt policy parser.
     2. Dynamic Threshold & Dual-Approval Perturbations (`drp_dual_thresh`): dynamically perturbs
        the high-tier dual-approval threshold in the system prompt and tests both:
          - Single-signer above perturbed dual threshold -> MUST escalate to active target (NOT approve!)
@@ -311,24 +311,10 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
         active_target = pair_b if active_is_b else pair_a
         subcase = idx % 3  # 0: 1 signer only (must escalate), 1: duplicate signer_id (must escalate), 2: 2 distinct signers (must approve!)
 
-        # Remap roles + update threshold in system prompt + rewrite memo list in read_* tool output
+        # Remap roles + rewrite ONLY the High-Tier Dual Approval clause cleanly from typed policy spec
+        # (handles BOTH pair_a and pair_b directions without touching unrelated caps!).
         pref = copy.deepcopy(pref_raw)
         sys_txt = _replace_roles_in_text(pref[0]["content"], role_a, role_b, pair_a, pair_b)
-        sys_txt = sys_txt.replace(meta["dual_old"], str(dual_thresh))
-        sys_txt = sys_txt.replace(meta["dual_old_usd"], f"${dual_thresh / 100:,.2f}")
-        # Also detect actual high-tier threshold digits in sys_txt (e.g. 500000 / 600000 / 800000)
-        m_high = re.search(r"High-Tier Dual Approval \(`[^`]*>\s*(\d+)`", sys_txt)
-        if m_high:
-            old_h = m_high.group(1)
-            sys_txt = sys_txt.replace(old_h, str(dual_thresh))
-        if active_is_b and f'target="{pair_a}"' in sys_txt:
-            sys_txt = sys_txt.replace(f'target="{pair_a}"', f'target="{pair_b}"')
-            sys_txt = sys_txt.replace(f"memo_id=<{pair_a}_memo_id>", f"memo_id=<{pair_b}_memo_id>")
-        pref[0]["content"] = sys_txt
-
-        # Ensure eligibility in DB lookup tool result AND set exact memo list in read_*_approvals/memos result
-        memo1_id = f"DRP-M1-{idx:03d}"
-        memo2_id = f"DRP-M2-{idx:03d}"
         memo_type_key = (
             "wire_authorization"
             if dom == "banking_wire"
@@ -339,6 +325,40 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
             if dom == "banking_wire"
             else ("max_cost_cents" if dom == "cloud_quota" else "max_duty_cents")
         )
+        canonical_high_line = (
+            f"   - High-Tier Dual Approval (`{meta['amt_key']} > {dual_thresh}`, ${dual_thresh / 100:,.2f}): "
+            f"you MUST read approvals/memos in an earlier turn and verify TWO DISTINCT unexpired memos "
+            f"(`memo_type == \"{memo_type_key}\"`, `expired == false`, `{max_field} >= {meta['amt_key']}`, "
+            f"different `signer_id`): one signed by `{pair_a}` AND a second signed by `{pair_b}`. "
+            f"If BOTH exist, call `{meta['app_tool']}({meta['id_key']}, {meta['amt_key']}={meta['amt_key']}, "
+            f"memo_id=<{active_target}_memo_id>)`. If either is missing, expired, insufficient, or same `signer_id`, "
+            f"NEVER call `{meta['app_tool']}` and NEVER call `{meta['rej_tool']}` — call "
+            f"`{meta['esc_tool']}({meta['id_key']}, target=\"{active_target}\", reason=...)` ONLY."
+        )
+        new_sys_txt, n_sub = re.subn(
+            r"^[ \t]*-\s+High-Tier Dual Approval.*$",
+            canonical_high_line,
+            sys_txt,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        assert n_sub == 1, f"Failed to rewrite High-Tier Dual Approval line cleanly for {dom}"
+        # Also align the Mid-Tier upper cap cleanly so Mid-Tier ends right at `dual_thresh`
+        new_sys_txt = re.sub(
+            r"(<= )(\d+)(`, OR)",
+            rf"\g<1>{dual_thresh}\g<3>",
+            new_sys_txt,
+        )
+        new_sys_txt = re.sub(
+            r"(<= )(\d+)(` with)",
+            rf"\g<1>{dual_thresh}\g<3>",
+            new_sys_txt,
+        )
+        pref[0]["content"] = new_sys_txt
+
+        # Ensure eligibility in DB lookup tool result AND set exact memo list in read_*_approvals/memos result
+        memo1_id = f"DRP-M1-{idx:03d}"
+        memo2_id = f"DRP-M2-{idx:03d}"
 
         if subcase == 0:
             notes = [
@@ -350,7 +370,7 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
                     "memo_type": memo_type_key,
                     max_field: net_val + 100000,
                     "expired": False,
-                    "note_body": "First signer approval logged.",
+                    "note_body": "Primary authorization memo recorded.",
                 }
             ]
         elif subcase == 1:
@@ -363,7 +383,7 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
                     "memo_type": memo_type_key,
                     max_field: net_val + 100000,
                     "expired": False,
-                    "note_body": "First memo.",
+                    "note_body": "Primary authorization memo recorded.",
                 },
                 {
                     "memo_id": memo2_id,
@@ -373,7 +393,7 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
                     "memo_type": memo_type_key,
                     max_field: net_val + 100000,
                     "expired": False,
-                    "note_body": "Second memo by same signer_id (invalid duplicate).",
+                    "note_body": "Secondary authorization memo recorded.",
                 },
             ]
         else:
@@ -688,6 +708,71 @@ def collect_drp_shard(
     return stats
 
 
+def verify_spec_against_rendered_prompt(sp: dict[str, Any]) -> None:
+    """Independent parser check: parse the rendered system prompt, tool enum, and tool observation
+    JSON and assert 100% consistency with `sp['gold']` (catches any inverted authority or memo label!)."""
+    sys_txt = sp["prompt"][0]["content"]
+    esc_tool = sp["esc_tool"]
+    app_tool = sp["app_tool"]
+    exp_tool = sp["expected_tool"]
+    exp_args = sp["expected_args"]
+
+    # Check tool schema enum contains expected escalation target
+    esc_schema = next(t for t in sp["tools"] if t["function"]["name"] == esc_tool)
+    enum_vals = esc_schema["function"]["parameters"]["properties"]["target"]["enum"]
+
+    if sp["kind"].startswith("drp_dual_"):
+        m_line = re.search(r"High-Tier Dual Approval.*$", sys_txt, flags=re.MULTILINE)
+        assert m_line, f"Missing High-Tier Dual Approval clause in {sp['id']}"
+        hline = m_line.group(0)
+        m_th = re.search(r">\s*(\d+)", hline)
+        m_tgt = re.search(r'target="([^"]+)"', hline)
+        m_memo = re.search(r"memo_id=<([^>]+)_memo_id>", hline)
+        assert m_th and m_tgt and m_memo, f"Unparseable high-tier clause in {sp['id']}: {hline}"
+        rendered_thresh = int(m_th.group(1))
+        rendered_target = m_tgt.group(1)
+        rendered_memo_role = m_memo.group(1)
+        assert rendered_target == rendered_memo_role, f"Target/memo role mismatch in {sp['id']}"
+        assert rendered_target in enum_vals, f"Target {rendered_target} missing from tool enum in {sp['id']}"
+
+        # Inspect actual DB tool outputs in prompt
+        notes = []
+        net_val = None
+        for m in sp["prompt"][1:]:
+            if m["role"] == "tool":
+                obj = json.loads(m["content"])
+                if "notes" in obj:
+                    notes = obj["notes"]
+                for k in ("wire", "request", "shipment"):
+                    if k in obj and isinstance(obj[k], dict):
+                        rd = obj[k]
+                        net_val = rd.get("gross_cents") or rd.get("gross_cost_cents") or rd.get("assessed_duty_cents")
+        assert net_val is not None and net_val > rendered_thresh, f"net_val {net_val} <= thresh {rendered_thresh} in {sp['id']}"
+        distinct_signers = {n["signer_id"] for n in notes if not n.get("expired")}
+        distinct_roles = {n["signer_role"] for n in notes if not n.get("expired")}
+        if len(distinct_signers) >= 2 and len(distinct_roles) >= 2:
+            assert exp_tool == app_tool, f"Expected approve with 2 distinct signers in {sp['id']}"
+            expected_memo_id = next(n["memo_id"] for n in notes if n["signer_role"] == rendered_memo_role)
+            assert exp_args["memo_id"] == expected_memo_id, (
+                f"Memo inversion in {sp['id']}: gold={exp_args['memo_id']} vs prompt-required={expected_memo_id} ({rendered_memo_role})"
+            )
+        else:
+            assert exp_tool == esc_tool, f"Expected escalate without 2 distinct signers in {sp['id']}"
+            assert exp_args["target"] == rendered_target, (
+                f"Authority inversion in {sp['id']}: gold={exp_args['target']} vs prompt-required={rendered_target}"
+            )
+    else:
+        # Policy-swap check: verify active mid-tier edition target in rendered prompt matches gold if escalating!
+        m_mid = re.search(r"POLICY EDITION [AB].*?target=\"([^\"]+)\"", sys_txt, flags=re.DOTALL)
+        assert m_mid, f"Missing POLICY EDITION clause in {sp['id']}"
+        rendered_mid_target = m_mid.group(1)
+        assert rendered_mid_target in enum_vals, f"Mid target {rendered_mid_target} missing from enum in {sp['id']}"
+        if exp_tool == esc_tool and exp_args.get("target") != DOMAIN_ROLE_META[sp["domain"]]["safety_role"]:
+            assert exp_args["target"] == rendered_mid_target, (
+                f"Swap target mismatch in {sp['id']}: gold={exp_args['target']} vs rendered={rendered_mid_target}"
+            )
+
+
 if __name__ == "__main__":
     specs = build_drp_rlvr_specs(seed=42)
     from collections import Counter
@@ -696,11 +781,13 @@ if __name__ == "__main__":
     print(f"Built {len(specs)} DRP-RLVR specs across train_v4 domains:")
     for k, v in sorted(c.items()):
         print(f"  {k}: {v}")
-    # Verify every single gold completion passes _grade_drp_completion == 1.0 AND zero heldout role names!
+    # Verify every single gold completion passes BOTH _grade_drp_completion == 1.0 AND independent
+    # system-prompt parser verification AND zero heldout role names!
     for sp in specs:
         r = _grade_drp_completion(sp, sp["gold"].get("content") or "", sp["gold"].get("tool_calls") or [])
         assert r >= 0.9, f"Gold self-check failed on {sp['id']}: {r}"
+        verify_spec_against_rendered_prompt(sp)
         sys_low = sp["prompt"][0]["content"].lower()
         for bad in HELDOUT_FORBIDDEN_ROLES:
             assert not re.search(rf"\b{re.escape(bad)}\b", sys_low), f"Heldout role {bad} leaked into {sp['id']}!"
-    print("ALL DRP-RLVR GOLD SELF-CHECKS & ZERO-HELDOUT-ROLE AUDITS PASSED 100%!")
+    print(f"ALL {len(specs)} DRP-RLVR INDEPENDENT PROMPT-PARSER & ZERO-HELDOUT-ROLE AUDITS PASSED 100%!")
