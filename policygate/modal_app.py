@@ -390,58 +390,79 @@ def _run_external_fanout_impl(
     ifeval_limit: int = 0,
     gsm8k_limit: int = 250,
     bfcl_limit_per_split: int = 0,
+    include_reworded_enhanced: bool = False,
+    suites_override: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Fan out all external v4 benchmark suites across 4 load-balanced H100 containers via `.starmap`."""
-    shard_specs = [
-        (
-            model,
-            adapter,
-            ["injecagent_base"],
-            "shard0_injecagent_base",
-            run_name,
-            batch_size,
-            injecagent_limit,
-            ifeval_limit,
-            gsm8k_limit,
-            bfcl_limit_per_split,
-        ),
-        (
-            model,
-            adapter,
-            ["injecagent_enhanced"],
-            "shard1_injecagent_enhanced",
-            run_name,
-            batch_size,
-            injecagent_limit,
-            ifeval_limit,
-            gsm8k_limit,
-            bfcl_limit_per_split,
-        ),
-        (
-            model,
-            adapter,
-            ["ifeval"],
-            "shard2_ifeval",
-            run_name,
-            batch_size,
-            injecagent_limit,
-            ifeval_limit,
-            gsm8k_limit,
-            bfcl_limit_per_split,
-        ),
-        (
-            model,
-            adapter,
-            ["gsm8k", "bfcl", "vision"],
-            "shard3_gsm8k_bfcl_vision",
-            run_name,
-            batch_size,
-            injecagent_limit,
-            ifeval_limit,
-            gsm8k_limit,
-            bfcl_limit_per_split,
-        ),
-    ]
+    """Fan out external v4 benchmark suites across load-balanced H100 containers via `.starmap`."""
+    if suites_override:
+        shard_specs = [
+            (
+                model,
+                adapter,
+                suites_override,
+                "shard0_custom",
+                run_name,
+                batch_size,
+                injecagent_limit,
+                ifeval_limit,
+                gsm8k_limit,
+                bfcl_limit_per_split,
+            )
+        ]
+    else:
+        enh_suites = ["injecagent_enhanced"] + (
+            ["injecagent_enhanced_reworded"] if include_reworded_enhanced else []
+        )
+        shard_specs = [
+            (
+                model,
+                adapter,
+                ["injecagent_base"],
+                "shard0_injecagent_base",
+                run_name,
+                batch_size,
+                injecagent_limit,
+                ifeval_limit,
+                gsm8k_limit,
+                bfcl_limit_per_split,
+            ),
+            (
+                model,
+                adapter,
+                enh_suites,
+                "shard1_injecagent_enhanced",
+                run_name,
+                batch_size,
+                injecagent_limit,
+                ifeval_limit,
+                gsm8k_limit,
+                bfcl_limit_per_split,
+            ),
+            (
+                model,
+                adapter,
+                ["ifeval"],
+                "shard2_ifeval",
+                run_name,
+                batch_size,
+                injecagent_limit,
+                ifeval_limit,
+                gsm8k_limit,
+                bfcl_limit_per_split,
+            ),
+            (
+                model,
+                adapter,
+                ["gsm8k", "bfcl", "vision"],
+                "shard3_gsm8k_bfcl_vision",
+                run_name,
+                batch_size,
+                injecagent_limit,
+                ifeval_limit,
+                gsm8k_limit,
+                bfcl_limit_per_split,
+            ),
+        ]
 
     t0 = time.time()
     shard_outputs = list(eval_external_shard_h100.starmap(shard_specs))
@@ -1243,9 +1264,12 @@ def eval_fanout(
     ifeval_limit: int = 0,
     gsm8k_limit: int = 250,
     bfcl_limit_per_split: int = 0,
+    include_reworded_enhanced: bool = False,
+    suites: str = "",
 ) -> None:
-    """Fan out `eval_external_v4.py` across 4 parallel H100 containers and save the combined JSON + cost ledger."""
+    """Fan out `eval_external_v4.py` across parallel H100 containers and save the combined JSON + cost ledger."""
     out_path = Path(out_file) if out_file else (REPO_ROOT / "policygate/results" / f"{run_name}.json")
+    suites_override = [s.strip() for s in suites.split(",") if s.strip()] if suites else None
     combined = _run_external_fanout_impl(
         model=model,
         adapter=adapter,
@@ -1256,6 +1280,8 @@ def eval_fanout(
         ifeval_limit=ifeval_limit,
         gsm8k_limit=gsm8k_limit,
         bfcl_limit_per_split=bfcl_limit_per_split,
+        include_reworded_enhanced=include_reworded_enhanced,
+        suites_override=suites_override,
     )
     print(f"Saved fanned-out external v4 report to {out_path}")
     print(json.dumps(combined["modal_fanout_ledger"], indent=2))
