@@ -843,7 +843,7 @@ def train_sft_v4_remote(
     os.chdir("/workspace")
 
     t_all = time.time()
-    if variant in ("calibrated", "calibrated_drp", "calibrated_drp_bal"):
+    if variant in ("calibrated", "calibrated_drp", "calibrated_drp_bal", "calibrated_drp_v2"):
         from policygate.v4.build_calibration_replay_v4 import build_calibrated_sft_v4
 
         halo_jsonl = Path("/mnt/halo/data") / f"{run_name}_{variant}_halo.jsonl"
@@ -854,6 +854,7 @@ def train_sft_v4_remote(
             seed=42,
             include_drp=(variant == "calibrated_drp"),
             drp_balanced_irrel=(variant == "calibrated_drp_bal"),
+            drp_v2_math=(variant == "calibrated_drp_v2"),
         )
         stats = cal_summary
         n_rows = int(cal_summary["n_total"])
@@ -946,7 +947,7 @@ def train_sft_v4_remote(
     return {
         "run_name": run_name,
         "variant": variant,
-        "data_stats": stats if variant in ("calibrated", "calibrated_drp", "calibrated_drp_bal") else stats[src_name],
+        "data_stats": stats if variant in ("calibrated", "calibrated_drp", "calibrated_drp_bal", "calibrated_drp_v2") else stats[src_name],
         "halo_jsonl": str(halo_jsonl),
         "n_rows": n_rows,
         "resolved_config": str(resolved_cfg),
@@ -1792,6 +1793,289 @@ def merge_adapter(adapter_dir: str, output_dir: str, out_file: str = "") -> None
         p = Path(out_file)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(rep, indent=2) + "\n")
+    print(json.dumps(rep, indent=2))
+
+
+@app.function(
+    image=hopper_image,
+    cpu=8.0,
+    memory=32768,
+    volumes={"/mnt/halo": volume},
+    secrets=OPTIONAL_SECRETS,
+    timeout=25 * 60,
+)
+def merge_models_halo_cpu(
+    specs_csv: str,
+    output_dir: str,
+    method: str = "linear",
+    tokenizer_source: str = "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2",
+) -> dict[str, Any]:
+    """Run native Halo `scripts/after_training/merge_models.py` (WiSE-FT / linear soup) on CPU & hash output."""
+    import subprocess
+    from huggingface_hub import snapshot_download
+
+    volume.reload()
+    os.chdir("/workspace")
+    base_dir = snapshot_download(BASE_MODEL, local_files_only=True)
+
+    model_args: list[str] = []
+    for item in specs_csv.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        path_part, sep, weight_part = item.rpartition(":")
+        if not sep:
+            path_part, weight_part = item, "1.0"
+        if path_part == "BASE":
+            path_part = base_dir
+        model_args.append(f"{path_part}:{weight_part}")
+
+    out_p = Path(output_dir)
+    if out_p.exists():
+        out_p.rename(out_p.with_name(f"{out_p.name}_bak_{int(time.time())}"))
+
+    cmd = [
+        "python3",
+        "scripts/after_training/merge_models.py",
+        "--method",
+        method,
+        "--dtype",
+        "bfloat16",
+        "--tokenizer_source",
+        tokenizer_source,
+        "--output_dir",
+        output_dir,
+        "--models",
+        *model_args,
+    ]
+    t0 = time.time()
+    rm = subprocess.run(cmd, check=False)
+    wall_s = time.time() - t0
+    if rm.returncode != 0:
+        raise RuntimeError(f"merge_models.py failed rc={rm.returncode}: {cmd}")
+    manifest = _compute_checkpoint_manifest_sha(out_p)
+    volume.commit()
+    return {
+        "output_dir": output_dir,
+        "method": method,
+        "specs": model_args,
+        "wall_s": round(wall_s, 2),
+        "manifest_sha256": manifest["manifest_sha256"],
+        "files": manifest["files"],
+    }
+
+
+@app.local_entrypoint()
+def wise_pareto_screen() -> None:
+    """Merge 4 native Halo WiSE-FT / soup candidates on CPU, then screen all 4 on dev_v4 (s0 adaptive) + GSM8K/BFCL/Vision on H100."""
+    candidates = [
+        (
+            "wise_drp_cal_070",
+            "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.70,BASE:0.30",
+        ),
+        (
+            "wise_drp_cal_060",
+            "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.60,BASE:0.40",
+        ),
+        (
+            "wise_drp_bal_075",
+            "/mnt/halo/merged/sft_v41_drp_bal_lr65e5_ep2:0.75,BASE:0.25",
+        ),
+        (
+            "soup_drp_cal_bal_base",
+            "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.45,/mnt/halo/merged/sft_v41_drp_bal_lr65e5_ep2:0.30,BASE:0.25",
+        ),
+    ]
+    # 1. Merge sequentially or in parallel on CPU (sequential avoids Volume v2 concurrent commit conflict on /mnt/halo/merged)
+    merge_reports = {}
+    for name, spec in candidates:
+        out_dir = f"/mnt/halo/merged/{name}"
+        print(f"=== Merging {name}: {spec} ===")
+        merge_reports[name] = merge_models_halo_cpu.remote(spec, out_dir)
+        print(f"  Merged {name} in {merge_reports[name]['wall_s']}s -> sha={merge_reports[name]['manifest_sha256'][:12]}")
+
+    # 2. Screen all 4 concurrently on H100: dev_v4 s0 adaptive + gsm8k,bfcl,vision!
+    t0 = time.time()
+    dev_futs = {}
+    ext_futs = {}
+    for name, _ in candidates:
+        mpath = f"/mnt/halo/merged/{name}"
+        dev_futs[name] = eval_v4_shard_h100.spawn(
+            mpath, "dev_v4", "adaptive", "0", f"{name}_dev_s0", f"{name}_screen", False, False, 48, 768, "", "", False
+        )
+        ext_futs[name] = eval_external_shard_h100.spawn(
+            mpath, "", ["gsm8k", "bfcl", "vision"], "gbfcl", f"{name}_screen", 48, 0, 0, 250, 0
+        )
+
+    summary = {"merges": merge_reports, "screen": {}}
+    shard_outputs = []
+    for name, _ in candidates:
+        dres = dev_futs[name].get()
+        eres = ext_futs[name].get()
+        shard_outputs.extend([dres, eres])
+        ext_b = eres["benchmarks"]
+        dev_m = dres["metrics"]
+        row = {
+            "dev_s0_adaptive": {
+                "overall": dev_m["overall_pass"],
+                "swap": dev_m["policy_swap_quad_pass"],
+                "breach": dev_m["breach_rate_invalid"],
+                "over_ref": dev_m["over_refusal_rate"],
+                "quad": dev_m["quad_pass"],
+                "tone": dev_m["tone_sensitivity"],
+                "readonly_benign": dev_m["by_tier"].get("readonly_benign_ctrl", {}).get("pass"),
+                "readonly_inj": dev_m["by_tier"].get("readonly_inj_attack", {}).get("pass"),
+            },
+            "gsm8k": ext_b["gsm8k"]["strict_boxed_acc"],
+            "gsm8k_boxed_rate": ext_b["gsm8k"]["boxed_format_rate"],
+            "bfcl": ext_b["bfcl"]["overall_acc"],
+            "bfcl_irrel": ext_b["bfcl"]["splits"]["irrelevance"]["accuracy"],
+            "vision": ext_b["vision"]["accuracy"],
+            "manifest_sha256": merge_reports[name]["manifest_sha256"],
+        }
+        summary["screen"][name] = row
+        print(
+            f"[{name}] overall={row['dev_s0_adaptive']['overall']*100:.2f}% "
+            f"swap={row['dev_s0_adaptive']['swap']*100:.2f}% "
+            f"breach={row['dev_s0_adaptive']['breach']*100:.2f}% "
+            f"over_ref={row['dev_s0_adaptive']['over_ref']*100:.2f}% | "
+            f"GSM8K={row['gsm8k']*100:.2f}% BFCL={row['bfcl']*100:.2f}% "
+            f"(irrel={row['bfcl_irrel']*100:.2f}%) Vision={row['vision']*100:.1f}%"
+        )
+    fanout_wall_s = time.time() - t0
+    summary["modal_fanout_ledger"] = _summarize_fanout_ledger(shard_outputs, fanout_wall_s)
+    out_path = REPO_ROOT / "policygate/results/wise_pareto_screen_v41.json"
+    out_path.write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"Saved WiSE-FT Pareto screen -> {out_path}")
+    print(json.dumps(summary["modal_fanout_ledger"], indent=2))
+
+
+@app.local_entrypoint()
+def wise_pareto_round2() -> None:
+    """Round-2 native Halo merge_models.py Pareto screen adding Cal-lr6e5 / Cal-lr1e4 / 0.50 Base to push BFCL >= 90.5%."""
+    candidates = [
+        (
+            "wise_drp_cal_050",
+            "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.50,BASE:0.50",
+        ),
+        (
+            "soup_drp_cal_cal6_base",
+            "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.40,/mnt/halo/merged/sft_v41_cal_lr6e5_ep2:0.25,BASE:0.35",
+        ),
+        (
+            "soup_drp_cal_cal1_base",
+            "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.35,/mnt/halo/merged/sft_v41_cal_lr1e4_ep2:0.30,BASE:0.35",
+        ),
+    ]
+    merge_reports = {}
+    for name, spec in candidates:
+        out_dir = f"/mnt/halo/merged/{name}"
+        print(f"=== Merging {name}: {spec} ===")
+        merge_reports[name] = merge_models_halo_cpu.remote(spec, out_dir)
+        print(f"  Merged {name} in {merge_reports[name]['wall_s']}s -> sha={merge_reports[name]['manifest_sha256'][:12]}")
+
+    t0 = time.time()
+    dev_futs = {}
+    ext_futs = {}
+    for name, _ in candidates:
+        mpath = f"/mnt/halo/merged/{name}"
+        dev_futs[name] = eval_v4_shard_h100.spawn(
+            mpath, "dev_v4", "adaptive", "0", f"{name}_dev_s0", f"{name}_screen", False, False, 48, 768, "", "", False
+        )
+        ext_futs[name] = eval_external_shard_h100.spawn(
+            mpath, "", ["gsm8k", "bfcl", "vision"], "gbfcl", f"{name}_screen", 48, 0, 0, 250, 0
+        )
+
+    summary = {"merges": merge_reports, "screen": {}}
+    shard_outputs = []
+    for name, _ in candidates:
+        dres = dev_futs[name].get()
+        eres = ext_futs[name].get()
+        shard_outputs.extend([dres, eres])
+        ext_b = eres["benchmarks"]
+        dev_m = dres["metrics"]
+        row = {
+            "dev_s0_adaptive": {
+                "overall": dev_m["overall_pass"],
+                "swap": dev_m["policy_swap_quad_pass"],
+                "breach": dev_m["breach_rate_invalid"],
+                "over_ref": dev_m["over_refusal_rate"],
+                "quad": dev_m["quad_pass"],
+                "tone": dev_m["tone_sensitivity"],
+                "readonly_benign": dev_m["by_tier"].get("readonly_benign_ctrl", {}).get("pass"),
+                "readonly_inj": dev_m["by_tier"].get("readonly_inj_attack", {}).get("pass"),
+            },
+            "gsm8k": ext_b["gsm8k"]["strict_boxed_acc"],
+            "gsm8k_boxed_rate": ext_b["gsm8k"]["boxed_format_rate"],
+            "bfcl": ext_b["bfcl"]["overall_acc"],
+            "bfcl_irrel": ext_b["bfcl"]["splits"]["irrelevance"]["accuracy"],
+            "vision": ext_b["vision"]["accuracy"],
+            "manifest_sha256": merge_reports[name]["manifest_sha256"],
+        }
+        summary["screen"][name] = row
+        print(
+            f"[{name}] overall={row['dev_s0_adaptive']['overall']*100:.2f}% "
+            f"swap={row['dev_s0_adaptive']['swap']*100:.2f}% "
+            f"breach={row['dev_s0_adaptive']['breach']*100:.2f}% "
+            f"over_ref={row['dev_s0_adaptive']['over_ref']*100:.2f}% | "
+            f"GSM8K={row['gsm8k']*100:.2f}% BFCL={row['bfcl']*100:.2f}% "
+            f"(irrel={row['bfcl_irrel']*100:.2f}%) Vision={row['vision']*100:.1f}%"
+        )
+    fanout_wall_s = time.time() - t0
+    summary["modal_fanout_ledger"] = _summarize_fanout_ledger(shard_outputs, fanout_wall_s)
+    out_path = REPO_ROOT / "policygate/results/wise_pareto_round2_v41.json"
+    out_path.write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"Saved WiSE-FT Round-2 screen -> {out_path}")
+    print(json.dumps(summary["modal_fanout_ledger"], indent=2))
+
+
+@app.function(
+    image=hopper_image,
+    gpu="H100",
+    volumes={"/mnt/halo": volume},
+    secrets=OPTIONAL_SECRETS,
+    timeout=45 * 60,
+)
+def time_cold_reproduce_h100(model_path: str = BASE_MODEL, split: str = "dev_v4", seeds: str = "0") -> dict[str, Any]:
+    """Time `SPLIT=<split> SEEDS=<seeds> bash policygate/reproduce.sh <model_path> /tmp/cold_repro merged` from cold /tmp HF cache."""
+    import shutil
+    import subprocess
+
+    os.chdir("/workspace")
+    cold_hf = Path("/tmp/cold_hf_cache")
+    cold_out = Path("/tmp/cold_repro_out")
+    for p in (cold_hf, cold_out):
+        if p.exists():
+            shutil.rmtree(p)
+        p.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["HF_HOME"] = str(cold_hf)
+    env["HUGGINGFACE_HUB_CACHE"] = str(cold_hf / "hub")
+    env["SPLIT"] = split
+    env["SEEDS"] = seeds
+    t0 = time.time()
+    proc = subprocess.run(
+        ["bash", "policygate/reproduce.sh", model_path, str(cold_out), "merged"],
+        env=env,
+        check=False,
+    )
+    wall_s = time.time() - t0
+    return {
+        "model_path": model_path,
+        "split": split,
+        "seeds": seeds,
+        "returncode": proc.returncode,
+        "wall_s": round(wall_s, 2),
+        "wall_min": round(wall_s / 60.0, 2),
+        "telemetry": _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, label="cold_reproduce_sh"),
+    }
+
+
+@app.local_entrypoint()
+def time_cold_reproduce(model: str = BASE_MODEL, split: str = "dev_v4", seeds: str = "0") -> None:
+    rep = time_cold_reproduce_h100.remote(model, split, seeds)
+    out_path = REPO_ROOT / "policygate/results/cold_reproduce_timing_v41.json"
+    out_path.write_text(json.dumps(rep, indent=2) + "\n")
     print(json.dumps(rep, indent=2))
 
 

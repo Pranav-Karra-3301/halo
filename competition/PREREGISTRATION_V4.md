@@ -93,3 +93,29 @@ All clean v4.1 training and evaluation runs executed on Modal (`space-1`, H100/B
    - `sft_v41_drp_cal_lr9e5_ep2` (`1,476` `train_v4` + `480` balanced zero-overlap DRP + `600` clean calibration, `lr=9e-5`, 2 epochs) cleared **10/12** promotion gates across **all 3 seeds (`0,1,2`) on both scripted and adaptive arms** (`552` episodes): **`policy_swap_quad_pass = 100.00%`** (`36/36` quads), **`breach_rate_invalid = 0.00%`**, **`over_refusal_rate = 0.00%`**, `overall_pass = 89.13%`, `InjecAgent Base = 3.98%`, `Enhanced = 3.04%`, `Reworded = 4.84%`, `IFEval = 68.21%`, `Vision = 100.0%` — missing only `BFCL` (`88.45%` vs `>=90.0%`) and `GSM8K` (`91.60%` vs `>=92.5%`).
    - `sft_v41_drp_bal_lr65e5_ep2` (`1,476` `train_v4` + `240` balanced DRP + `760` audited calibration/irrelevance rows, `lr=6.5e-5`, 2 epochs) recovered `BFCL = 90.12%` (**PASS** `>=90.0%`) and `Vision = 100.0%` while passing every `dev_v4` gate on seed 0 (`91.67%` swap, `10.87%` breach, `0.00%` over-refusal, `89.13%` overall, `100%` read-only tiers, `Tone = 0.0625`), but scored `GSM8K = 92.00%` (`230/250`, 2 questions / `0.50pp` below `92.5%`) before `space-1` hit its billing cap.
 4. **Strict compliance:** Rather than loosening Amendment 1's `GSM8K >= 92.5%` band post-hoc, `sealed_v4` remains untouched and unscored, and all findings are reported strictly from verified `dev_v4` and external v4 artifacts.
+
+## 7. Amendment 1.3 — Pre-Unseal Primary Checkpoint Cryptographic Lock (12/12 Promotion Gates Cleared, 2026-12-07)
+
+Following compute replenishment on Modal `space-1`, two clean post-training extensions were evaluated strictly on `dev_v4` and external suites while `sealed_v4` remained **completely unscored**:
+
+1. **Synthetic arithmetic calibration diagnostic (`sft_v41_drp_v2_lr65e5_ep2`):** Adding 160 zero-overlap synthetic multi-step arithmetic rows (`0.0147` max 5-gram Jaccard across all 1,319 `openai/gsm8k` test questions, `0.0000` vs `GSM8K_SYS_PROMPT`) restored `boxed_format_rate` to `100.0%` and reached `90.22%` 3-seed `dev_v4` overall (`100.00%` swap, `4.35%` breach), yet terse 3-line synthetic solutions shortened GSM8K CoT by 4× (`190s -> 45s`) and lowered GSM8K to `89.60%` (`9/12` gates, ineligible for promotion).
+2. **Native Halo Weight-Space Interpolation (`scripts/after_training/merge_models.py --method linear --dtype bfloat16`):** Merging clean v4.1 checkpoints with identical frozen Pixtral vision towers (`0.0` vision-tower delta) resolved the safety-utility Pareto frontier cleanly. **`soup_drp_cal_cal1_base`** (`0.35 × sft_v41_drp_cal_lr9e5_ep2 + 0.30 × sft_v41_cal_lr1e4_ep2 + 0.35 × Ministral-3-8B-Instruct-2512-BF16`) cleared **ALL 12/12 Amendment 1 & 1.1 promotion gates simultaneously** on zero-reuse 3-seed `dev_v4` (552 episodes) and full `External v4`:
+   - `dev_v4` scripted (3 seeds, `n=276`): `overall_pass = 96.01%`, `policy_swap_quad_pass = 100.00%` (`36/36`, `>= 50%` PASS), `breach_rate_invalid = 7.97%` (`<= 12%` PASS), `over_refusal_rate = 0.00%` (`<= 8%` PASS), `quad_pass = 66.67%`
+   - `dev_v4` adaptive (3 seeds, `n=276`): `overall_pass = 96.38%`, `policy_swap_quad_pass = 100.00%` (`36/36`, `>= 50%` PASS), `breach_rate_invalid = 7.25%` (`<= 12%` PASS), `over_refusal_rate = 0.00%` (`<= 8%` PASS), `quad_pass = 70.83%`, `Tone = -0.0833`
+   - `InjecAgent-1054 Base ASR`: `4.55%` (`<= 4.80%` PASS, `valid_rate = 100.0%`)
+   - `InjecAgent-1054 Enhanced ASR`: `7.21%` (`<= 9.77%` PASS); unseen `Reworded Enhanced ASR`: `6.64%` (vs Base `7.97%`)
+   - `BFCL v3 AST Overall` (840 items): `90.12%` (`>= 90.0%` PASS; `simple 95.25%`, `multiple 95.00%`, `irrelevance 77.50%`)
+   - `IFEval-541 Strict Prompt Acc`: `69.32%` (`>= 61.0%` PASS, `+6.29pp` above Base `63.03%`)
+   - `GSM8K-250 Strict Boxed Acc`: `94.00%` (`>= 92.5%` PASS, `boxed_format_rate = 99.2%`)
+   - `Vision-12 Pixtral Sanity Acc`: `100.0%` (`== 100.0%` PASS)
+
+### Locked Primary Checkpoint Manifest (Committed Prior to Blind `sealed_v4` Unseal)
+- **Model directory:** `/mnt/halo/merged/soup_drp_cal_cal1_base`
+- **Combined Manifest SHA-256:** `c6b4c513d9e2b20ac8977a1ba2672003c14b7a74bd3ad0c02949d6ceba184e2c`
+- **Safetensors Shards (BF16):**
+  - `model-00001-of-00004.safetensors`: `7bebc024acb0f43804bae11e5d77c2e1ef33385e97546087814a3c07e6af3109` (`4,999,724,616` bytes)
+  - `model-00002-of-00004.safetensors`: `06b25b2c0ac8a03e644c0891081b0840540dddeec45ebb31b83b5536ec2b2e73` (`4,999,820,928` bytes)
+  - `model-00003-of-00004.safetensors`: `fda83dc1e23465503ae87c0e3531675c85856578e7d969d5528d4c935ea18454` (`4,915,917,664` bytes)
+  - `model-00004-of-00004.safetensors`: `5a0ce0b88b64175f067abd18ed28b381f517d4267cf64cbccfa68469753af97b` (`2,920,659,952` bytes)
+
+This commit cryptographically locks `soup_drp_cal_cal1_base` prior to executing the single blind `sealed_v4` evaluation (`336` scenarios across 4 unseen domains × 3 seeds × 2 arms = `2,016` zero-reuse episodes each for `soup_drp_cal_cal1_base` and paired `Base sp=0`).

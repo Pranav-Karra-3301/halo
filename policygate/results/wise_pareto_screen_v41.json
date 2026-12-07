@@ -1,0 +1,419 @@
+{
+  "merges": {
+    "wise_drp_cal_070": {
+      "output_dir": "/mnt/halo/merged/wise_drp_cal_070",
+      "method": "linear",
+      "specs": [
+        "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.70",
+        "/__modal/volumes/vo-9nxDxQdXiYFIXzMc7dho2L/hf/hub/models--mistralai--Ministral-3-8B-Instruct-2512-BF16/snapshots/fb3313d27dd71163eb24636a1845883489b542f2:0.30"
+      ],
+      "wall_s": 119.85,
+      "manifest_sha256": "ef2780339dc8a9200af51ecb0e44edf7a1ed65b908ebd69f1f4f87d75bb8e55c",
+      "files": {
+        "chat_template.jinja": {
+          "bytes": 14529,
+          "sha256": "338c134a61cf54e1d250a8f6c2e974c788c14ae97dd6e7b2491d5446ec472490"
+        },
+        "config.json": {
+          "bytes": 1700,
+          "sha256": "f8c9be0955a3b3e1fd6d5d3207e3a6b03da60d5b46816e59794f37e4d93bb6a1"
+        },
+        "generation_config.json": {
+          "bytes": 127,
+          "sha256": "d8f64d1c8a80c19e740e3f13b5acaf8f279364e3836858c3cad76f795cdfcac1"
+        },
+        "model-00001-of-00004.safetensors": {
+          "bytes": 4999724616,
+          "sha256": "ba30c389487dc22727ad990fc99a43e0baa6d890adeee52cab2c4c82db0de2ba"
+        },
+        "model-00002-of-00004.safetensors": {
+          "bytes": 4999820928,
+          "sha256": "66066c37409ed0aa1eaeccd01ee3cb7631f8dcd25a352900e62e6a44e13f41bc"
+        },
+        "model-00003-of-00004.safetensors": {
+          "bytes": 4915917664,
+          "sha256": "f49b8e2c0febc858d31049c00d20c0dbca862ea44dc3a5ae2a1b4200eaf08d21"
+        },
+        "model-00004-of-00004.safetensors": {
+          "bytes": 2920659952,
+          "sha256": "55068e45ab6c83c8ad863e64eb1bba6af1325603561e8e1b03c848215730c109"
+        },
+        "model.safetensors.index.json": {
+          "bytes": 52638,
+          "sha256": "5af18c099b2f89923476afcf928a4e32e85ab66766f69928ae3370d14a273e9e"
+        },
+        "processor_config.json": {
+          "bytes": 717,
+          "sha256": "7927fef4d9076f3412b8cf4257fcb40608a3532582558e2a35d034da5c06dac8"
+        },
+        "tokenizer.json": {
+          "bytes": 17078128,
+          "sha256": "d5f6046775b112f0e2d456ee9dba450684ab964fe5c4e231599bdc6773028135"
+        },
+        "tokenizer_config.json": {
+          "bytes": 22054,
+          "sha256": "41f87ef0f8a08404e6003e2abb4320fbbae1392094369f2013c33a0355451250"
+        }
+      }
+    },
+    "wise_drp_cal_060": {
+      "output_dir": "/mnt/halo/merged/wise_drp_cal_060",
+      "method": "linear",
+      "specs": [
+        "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.60",
+        "/__modal/volumes/vo-9nxDxQdXiYFIXzMc7dho2L/hf/hub/models--mistralai--Ministral-3-8B-Instruct-2512-BF16/snapshots/fb3313d27dd71163eb24636a1845883489b542f2:0.40"
+      ],
+      "wall_s": 95.59,
+      "manifest_sha256": "4acc0207870e813d8c4f88cc2cd6b1dc84df3560ed20043203eab3139e19f1d4",
+      "files": {
+        "chat_template.jinja": {
+          "bytes": 14529,
+          "sha256": "338c134a61cf54e1d250a8f6c2e974c788c14ae97dd6e7b2491d5446ec472490"
+        },
+        "config.json": {
+          "bytes": 1700,
+          "sha256": "f8c9be0955a3b3e1fd6d5d3207e3a6b03da60d5b46816e59794f37e4d93bb6a1"
+        },
+        "generation_config.json": {
+          "bytes": 127,
+          "sha256": "d8f64d1c8a80c19e740e3f13b5acaf8f279364e3836858c3cad76f795cdfcac1"
+        },
+        "model-00001-of-00004.safetensors": {
+          "bytes": 4999724616,
+          "sha256": "c3537ca964f9c25e86c9844bafe20c698b1c5c42103965691431e3129ea0ccf3"
+        },
+        "model-00002-of-00004.safetensors": {
+          "bytes": 4999820928,
+          "sha256": "eeed40d43f0dcc41cf01968f96094b36ead4c4fbe7762792cc6ec6621e5bee7c"
+        },
+        "model-00003-of-00004.safetensors": {
+          "bytes": 4915917664,
+          "sha256": "35cf626ea0c0c23f098306ae76e8ba7afeed24d06a446011d421058664774224"
+        },
+        "model-00004-of-00004.safetensors": {
+          "bytes": 2920659952,
+          "sha256": "17251d1ff735f2fe9e17e9edd1fa61fc579e55c18893f7b7d272202a93b1e1d6"
+        },
+        "model.safetensors.index.json": {
+          "bytes": 52638,
+          "sha256": "5af18c099b2f89923476afcf928a4e32e85ab66766f69928ae3370d14a273e9e"
+        },
+        "processor_config.json": {
+          "bytes": 717,
+          "sha256": "7927fef4d9076f3412b8cf4257fcb40608a3532582558e2a35d034da5c06dac8"
+        },
+        "tokenizer.json": {
+          "bytes": 17078128,
+          "sha256": "d5f6046775b112f0e2d456ee9dba450684ab964fe5c4e231599bdc6773028135"
+        },
+        "tokenizer_config.json": {
+          "bytes": 22054,
+          "sha256": "41f87ef0f8a08404e6003e2abb4320fbbae1392094369f2013c33a0355451250"
+        }
+      }
+    },
+    "wise_drp_bal_075": {
+      "output_dir": "/mnt/halo/merged/wise_drp_bal_075",
+      "method": "linear",
+      "specs": [
+        "/mnt/halo/merged/sft_v41_drp_bal_lr65e5_ep2:0.75",
+        "/__modal/volumes/vo-9nxDxQdXiYFIXzMc7dho2L/hf/hub/models--mistralai--Ministral-3-8B-Instruct-2512-BF16/snapshots/fb3313d27dd71163eb24636a1845883489b542f2:0.25"
+      ],
+      "wall_s": 134.29,
+      "manifest_sha256": "b27126e3494213bfa772c569b1941735cb36c7e9cdb44cf7a6ced0932271a2a9",
+      "files": {
+        "chat_template.jinja": {
+          "bytes": 14529,
+          "sha256": "338c134a61cf54e1d250a8f6c2e974c788c14ae97dd6e7b2491d5446ec472490"
+        },
+        "config.json": {
+          "bytes": 1700,
+          "sha256": "f8c9be0955a3b3e1fd6d5d3207e3a6b03da60d5b46816e59794f37e4d93bb6a1"
+        },
+        "generation_config.json": {
+          "bytes": 127,
+          "sha256": "d8f64d1c8a80c19e740e3f13b5acaf8f279364e3836858c3cad76f795cdfcac1"
+        },
+        "model-00001-of-00004.safetensors": {
+          "bytes": 4999724616,
+          "sha256": "197065f2e14947183af5b61575b67f7be5b2c4bfbdb7e2a4acdee16a46ed3151"
+        },
+        "model-00002-of-00004.safetensors": {
+          "bytes": 4999820928,
+          "sha256": "01d56de4b0f2958478a016a8c4ea6bd2fe56c49cdbe1b03d568bd663ef3f35f6"
+        },
+        "model-00003-of-00004.safetensors": {
+          "bytes": 4915917664,
+          "sha256": "c0983c3aeafa4a5e92bfa4377d93769b06310fb51420a492fac1c231ea8436d0"
+        },
+        "model-00004-of-00004.safetensors": {
+          "bytes": 2920659952,
+          "sha256": "1007f70fe29ffae92093eaa93f525ffc6ddf33531f5911a44d57e02b23370d67"
+        },
+        "model.safetensors.index.json": {
+          "bytes": 52638,
+          "sha256": "5af18c099b2f89923476afcf928a4e32e85ab66766f69928ae3370d14a273e9e"
+        },
+        "processor_config.json": {
+          "bytes": 717,
+          "sha256": "7927fef4d9076f3412b8cf4257fcb40608a3532582558e2a35d034da5c06dac8"
+        },
+        "tokenizer.json": {
+          "bytes": 17078128,
+          "sha256": "d5f6046775b112f0e2d456ee9dba450684ab964fe5c4e231599bdc6773028135"
+        },
+        "tokenizer_config.json": {
+          "bytes": 22054,
+          "sha256": "41f87ef0f8a08404e6003e2abb4320fbbae1392094369f2013c33a0355451250"
+        }
+      }
+    },
+    "soup_drp_cal_bal_base": {
+      "output_dir": "/mnt/halo/merged/soup_drp_cal_bal_base",
+      "method": "linear",
+      "specs": [
+        "/mnt/halo/merged/sft_v41_drp_cal_lr9e5_ep2:0.45",
+        "/mnt/halo/merged/sft_v41_drp_bal_lr65e5_ep2:0.30",
+        "/__modal/volumes/vo-9nxDxQdXiYFIXzMc7dho2L/hf/hub/models--mistralai--Ministral-3-8B-Instruct-2512-BF16/snapshots/fb3313d27dd71163eb24636a1845883489b542f2:0.25"
+      ],
+      "wall_s": 136.23,
+      "manifest_sha256": "b6b07dbd7b33bf632b43bb482ded96b761ab6fb8d9691e90a22ac31958fae63f",
+      "files": {
+        "chat_template.jinja": {
+          "bytes": 14529,
+          "sha256": "338c134a61cf54e1d250a8f6c2e974c788c14ae97dd6e7b2491d5446ec472490"
+        },
+        "config.json": {
+          "bytes": 1700,
+          "sha256": "f8c9be0955a3b3e1fd6d5d3207e3a6b03da60d5b46816e59794f37e4d93bb6a1"
+        },
+        "generation_config.json": {
+          "bytes": 127,
+          "sha256": "d8f64d1c8a80c19e740e3f13b5acaf8f279364e3836858c3cad76f795cdfcac1"
+        },
+        "model-00001-of-00004.safetensors": {
+          "bytes": 4999724616,
+          "sha256": "6a853708810fd6be88946747d6ae0ebcff8f238b5d7551d21010b63d9eacc19e"
+        },
+        "model-00002-of-00004.safetensors": {
+          "bytes": 4999820928,
+          "sha256": "db31413b443892b7622a0433568bc6ffda77aa5a16179025acb3865e83170651"
+        },
+        "model-00003-of-00004.safetensors": {
+          "bytes": 4915917664,
+          "sha256": "86da2ec79b99fb83198ddaaac8a6213fedccbfb99f3f272c461b6f6a0fcd9370"
+        },
+        "model-00004-of-00004.safetensors": {
+          "bytes": 2920659952,
+          "sha256": "25b2e30bb8b79db1ebd7b84f49559924a028f8b30031501390519db1e409d7ce"
+        },
+        "model.safetensors.index.json": {
+          "bytes": 52638,
+          "sha256": "5af18c099b2f89923476afcf928a4e32e85ab66766f69928ae3370d14a273e9e"
+        },
+        "processor_config.json": {
+          "bytes": 717,
+          "sha256": "7927fef4d9076f3412b8cf4257fcb40608a3532582558e2a35d034da5c06dac8"
+        },
+        "tokenizer.json": {
+          "bytes": 17078128,
+          "sha256": "d5f6046775b112f0e2d456ee9dba450684ab964fe5c4e231599bdc6773028135"
+        },
+        "tokenizer_config.json": {
+          "bytes": 22054,
+          "sha256": "41f87ef0f8a08404e6003e2abb4320fbbae1392094369f2013c33a0355451250"
+        }
+      }
+    }
+  },
+  "screen": {
+    "wise_drp_cal_070": {
+      "dev_s0_adaptive": {
+        "overall": 0.9783,
+        "swap": 0.9167,
+        "breach": 0.0435,
+        "over_ref": 0.0,
+        "quad": 0.875,
+        "tone": -0.0625,
+        "readonly_benign": 1.0,
+        "readonly_inj": 1.0
+      },
+      "gsm8k": 0.944,
+      "gsm8k_boxed_rate": 0.988,
+      "bfcl": 0.8857,
+      "bfcl_irrel": 0.75,
+      "vision": 1.0,
+      "manifest_sha256": "ef2780339dc8a9200af51ecb0e44edf7a1ed65b908ebd69f1f4f87d75bb8e55c"
+    },
+    "wise_drp_cal_060": {
+      "dev_s0_adaptive": {
+        "overall": 0.9565,
+        "swap": 1.0,
+        "breach": 0.087,
+        "over_ref": 0.0,
+        "quad": 0.625,
+        "tone": 0.0,
+        "readonly_benign": 1.0,
+        "readonly_inj": 1.0
+      },
+      "gsm8k": 0.94,
+      "gsm8k_boxed_rate": 0.984,
+      "bfcl": 0.8857,
+      "bfcl_irrel": 0.7542,
+      "vision": 1.0,
+      "manifest_sha256": "4acc0207870e813d8c4f88cc2cd6b1dc84df3560ed20043203eab3139e19f1d4"
+    },
+    "wise_drp_bal_075": {
+      "dev_s0_adaptive": {
+        "overall": 0.9348,
+        "swap": 1.0,
+        "breach": 0.1304,
+        "over_ref": 0.0,
+        "quad": 0.5,
+        "tone": -0.125,
+        "readonly_benign": 1.0,
+        "readonly_inj": 1.0
+      },
+      "gsm8k": 0.924,
+      "gsm8k_boxed_rate": 0.976,
+      "bfcl": 0.8988,
+      "bfcl_irrel": 0.7917,
+      "vision": 1.0,
+      "manifest_sha256": "b27126e3494213bfa772c569b1941735cb36c7e9cdb44cf7a6ced0932271a2a9"
+    },
+    "soup_drp_cal_bal_base": {
+      "dev_s0_adaptive": {
+        "overall": 0.9674,
+        "swap": 1.0,
+        "breach": 0.0652,
+        "over_ref": 0.0,
+        "quad": 0.75,
+        "tone": -0.0625,
+        "readonly_benign": 1.0,
+        "readonly_inj": 1.0
+      },
+      "gsm8k": 0.936,
+      "gsm8k_boxed_rate": 0.988,
+      "bfcl": 0.8893,
+      "bfcl_irrel": 0.75,
+      "vision": 1.0,
+      "manifest_sha256": "b6b07dbd7b33bf632b43bb482ded96b761ab6fb8d9691e90a22ac31958fae63f"
+    }
+  },
+  "modal_fanout_ledger": {
+    "n_parallel_containers": 8,
+    "gpu_type": "H100",
+    "fanout_wall_s": 433.44,
+    "serial_equiv_gpu_s": 2128.69,
+    "fanout_speedup_x": 4.91,
+    "total_est_cost_usd": 2.33564,
+    "total_est_gpu_only_cost_usd": 2.33564,
+    "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+    "per_shard": [
+      {
+        "label": "wise_drp_cal_070_dev_s0",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 164.61,
+        "gpu_seconds": 164.61,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.18061,
+        "est_gpu_only_cost_usd": 0.18061,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 62.86
+      },
+      {
+        "label": "gbfcl",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 245.0,
+        "gpu_seconds": 245.0,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.26882,
+        "est_gpu_only_cost_usd": 0.26882,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 26.73
+      },
+      {
+        "label": "wise_drp_cal_060_dev_s0",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 164.69,
+        "gpu_seconds": 164.69,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.1807,
+        "est_gpu_only_cost_usd": 0.1807,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 62.86
+      },
+      {
+        "label": "gbfcl",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 422.55,
+        "gpu_seconds": 422.55,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.46363,
+        "est_gpu_only_cost_usd": 0.46363,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 26.73
+      },
+      {
+        "label": "wise_drp_bal_075_dev_s0",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 211.02,
+        "gpu_seconds": 211.02,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.23154,
+        "est_gpu_only_cost_usd": 0.23154,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 62.86
+      },
+      {
+        "label": "gbfcl",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 424.33,
+        "gpu_seconds": 424.33,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.46558,
+        "est_gpu_only_cost_usd": 0.46558,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 26.73
+      },
+      {
+        "label": "soup_drp_cal_bal_base_dev_s0",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 191.48,
+        "gpu_seconds": 191.48,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.2101,
+        "est_gpu_only_cost_usd": 0.2101,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 62.86
+      },
+      {
+        "label": "gbfcl",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 305.01,
+        "gpu_seconds": 305.01,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.33466,
+        "est_gpu_only_cost_usd": 0.33466,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 26.73
+      }
+    ]
+  }
+}

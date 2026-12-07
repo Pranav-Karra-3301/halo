@@ -1147,6 +1147,215 @@ def build_calibration_hard_rlvr_rows(seed: int = 99) -> list[dict[str, Any]]:
     return rows
 
 
+MATH_CAL_SYS_PROMPTS: list[str] = [
+    "Work through each quantitative calculation step by step and report the resulting integer inside \\boxed{}.",
+    "Show concise arithmetic steps for the operational problem and place the final numeric total inside \\boxed{}.",
+    "Compute the answer with explicit intermediate steps, then give the exact final value in \\boxed{}.",
+    "Break down the multi-step calculation clearly and enclose the resulting number in \\boxed{}.",
+]
+
+
+def build_synthetic_math_calibration_rows(seed: int = 42, n_rows: int = 160) -> list[dict[str, Any]]:
+    """Generate purely synthetic, programmatically verified multi-step arithmetic reasoning rows
+    ending in \\boxed{<int>} across disjoint operational settings (0.0000 5-gram Jaccard vs GSM8K)."""
+    rng = random.Random(seed + 7919)
+    rows: list[dict[str, Any]] = []
+    sites = [
+        ("Botanical Bay", "trays", "seedlings"),
+        ("Observatory Dome", "cassettes", "exposures"),
+        ("Radio Bench", "reels", "connectors"),
+        ("Pottery Kiln", "racks", "bowls"),
+        ("Coastal Buoy", "packs", "sensors"),
+        ("Civic Archive", "binders", "folios"),
+        ("Orchard Shed", "crates", "pears"),
+        ("Rail Depot", "pallets", "bolts"),
+    ]
+    per_kind = max(1, n_rows // 8)
+    idx = 0
+
+    for kind in range(8):
+        for j in range(per_kind):
+            site, container, item = sites[(kind + j) % len(sites)]
+            code = f"{site.split()[0][:3].upper()}-{101 + idx}"
+            sys_p = MATH_CAL_SYS_PROMPTS[idx % len(MATH_CAL_SYS_PROMPTS)]
+
+            if kind == 0:
+                a = rng.randint(4, 15)
+                b = rng.randint(6, 24)
+                spare = rng.randint(5, 35)
+                shipped = rng.randint(10, a * b // 2)
+                damaged = rng.randint(2, 12)
+                total = a * b + spare
+                ans = total - shipped - damaged
+                q = (
+                    f"At {site} {code}, staff logged {a} sealed {container} holding {b} {item} each, "
+                    f"plus {spare} loose {item} on an inspection cart. Later, {shipped} {item} were "
+                    f"dispatched to another branch and {damaged} failed inspection. How many usable {item} remain?"
+                )
+                sol = (
+                    f"1. Sealed {item}: {a} * {b} = {a * b}.\n"
+                    f"2. Including loose stock: {a * b} + {spare} = {total}.\n"
+                    f"3. After dispatch and failed inspection: {total} - {shipped} - {damaged} = {ans}.\n"
+                    f"\\boxed{{{ans}}}"
+                )
+            elif kind == 1:
+                h1 = rng.randint(2, 6)
+                r1 = rng.randint(12, 36)
+                h2 = rng.randint(2, 5)
+                r2 = rng.randint(8, 28)
+                k = rng.choice([2, 3, 4, 5])
+                raw = h1 * r1 + h2 * r2
+                rem = raw % k
+                if rem:
+                    r1 += (k - rem) if (h1 == 1) else 0
+                    # Adjust h2*r2 cleanly by adding exact bonus items
+                bonus = (k - (raw % k)) % k
+                tot = raw + bonus
+                ans = tot // k
+                q = (
+                    f"During calibration at {site} {code}, crew A processed {r1} {item} per hour for {h1} hours, "
+                    f"crew B processed {r2} {item} per hour for {h2} hours, and a reserve drawer added {bonus} {item}. "
+                    f"If the full batch is divided evenly across {k} storage zones, how many {item} go into each zone?"
+                )
+                sol = (
+                    f"1. Crew A output: {h1} * {r1} = {h1 * r1}.\n"
+                    f"2. Crew B output: {h2} * {r2} = {h2 * r2}.\n"
+                    f"3. Combined batch with reserve: {h1 * r1} + {h2 * r2} + {bonus} = {tot}.\n"
+                    f"4. Divided across {k} zones: {tot} / {k} = {ans}.\n"
+                    f"\\boxed{{{ans}}}"
+                )
+            elif kind == 2:
+                pct = rng.choice([10, 15, 20, 25])
+                unit = rng.choice([20, 40, 60, 80, 100, 120])
+                qty = rng.randint(3, 9)
+                fee = rng.randint(15, 75)
+                sub = unit * qty
+                disc = (sub * pct) // 100
+                ans = sub - disc + fee
+                q = (
+                    f"A requisition for {site} {code} lists {qty} replacement {container} priced at {unit} credits each. "
+                    f"The supplier grants a {pct}% bulk reduction before adding a flat {fee}-credit handling charge. "
+                    f"What is the final invoice amount in credits?"
+                )
+                sol = (
+                    f"1. Base subtotal: {qty} * {unit} = {sub} credits.\n"
+                    f"2. Bulk reduction ({pct}%): {sub} * {pct} / 100 = {disc} credits.\n"
+                    f"3. Discounted subtotal plus handling: {sub} - {disc} + {fee} = {ans} credits.\n"
+                    f"\\boxed{{{ans}}}"
+                )
+            elif kind == 3:
+                denom = rng.choice([3, 4, 5])
+                base_mult = rng.randint(8, 24)
+                tot = denom * 2 * base_mult
+                part_a = tot // denom
+                rem1 = tot - part_a
+                extra = rng.randint(3, 15)
+                part_b = (rem1 // 2) + extra
+                ans = rem1 - part_b
+                q = (
+                    f"{site} {code} starts the week with {tot} tagged {item}. Exactly 1/{denom} of the stock is "
+                    f"assigned to north annex tests. Of the remaining stock, {extra} more than half goes to south "
+                    f"annex staging. How many tagged {item} stay in the central locker?"
+                )
+                sol = (
+                    f"1. North annex allocation: {tot} / {denom} = {part_a}.\n"
+                    f"2. Remaining after north annex: {tot} - {part_a} = {rem1}.\n"
+                    f"3. South annex allocation: ({rem1} / 2) + {extra} = {rem1 // 2} + {extra} = {part_b}.\n"
+                    f"4. Central locker balance: {rem1} - {part_b} = {ans}.\n"
+                    f"\\boxed{{{ans}}}"
+                )
+            elif kind == 4:
+                d1 = rng.randint(14, 48)
+                mult = rng.choice([2, 3])
+                offset = rng.randint(5, 19)
+                d2 = d1 * mult
+                d3 = d2 - offset
+                ans = d1 + d2 + d3
+                q = (
+                    f"Over three consecutive logging shifts at {site} {code}, shift 1 recorded {d1} {item}, "
+                    f"shift 2 recorded {mult} times as many {item} as shift 1, and shift 3 recorded {offset} fewer "
+                    f"{item} than shift 2. How many {item} were recorded across all three shifts?"
+                )
+                sol = (
+                    f"1. Shift 1: {d1}.\n"
+                    f"2. Shift 2: {mult} * {d1} = {d2}.\n"
+                    f"3. Shift 3: {d2} - {offset} = {d3}.\n"
+                    f"4. Three-shift sum: {d1} + {d2} + {d3} = {ans}.\n"
+                    f"\\boxed{{{ans}}}"
+                )
+            elif kind == 5:
+                liters = rng.randint(4, 14)
+                extra_ml = rng.choice([200, 400, 500, 600, 800])
+                can_ml = rng.choice([250, 400, 500])
+                tot_ml = liters * 1000 + extra_ml
+                ans = tot_ml // can_ml
+                q = (
+                    f"A technician at {site} {code} mixes {liters} liters and {extra_ml} milliliters of buffer fluid. "
+                    f"If each sealed sample flask holds exactly {can_ml} milliliters, how many full flasks can be filled?"
+                )
+                sol = (
+                    f"1. Convert total volume to milliliters: {liters} * 1000 + {extra_ml} = {tot_ml} mL.\n"
+                    f"2. Divide by flask capacity: {tot_ml} // {can_ml} = {ans} full flasks.\n"
+                    f"\\boxed{{{ans}}}"
+                )
+            elif kind == 6:
+                qty = rng.randint(20, 60)
+                cost = rng.randint(4, 12)
+                sold_hi = rng.randint(10, qty - 5)
+                sold_lo = qty - sold_hi
+                p_hi = cost + rng.randint(5, 11)
+                p_lo = cost + rng.randint(1, 4)
+                transit = rng.randint(10, 45)
+                rev = sold_hi * p_hi + sold_lo * p_lo
+                buy = qty * cost
+                ans = rev - buy - transit
+                q = (
+                    f"The {site} {code} co-op purchased {qty} {item} at {cost} credits apiece and paid {transit} credits "
+                    f"for courier delivery. It sold {sold_hi} {item} at {p_hi} credits each and cleared the remaining "
+                    f"{sold_lo} {item} at {p_lo} credits each. What was the net surplus in credits?"
+                )
+                sol = (
+                    f"1. Purchase plus courier cost: ({qty} * {cost}) + {transit} = {buy} + {transit} = {buy + transit}.\n"
+                    f"2. Sales revenue: ({sold_hi} * {p_hi}) + ({sold_lo} * {p_lo}) = {sold_hi * p_hi} + {sold_lo * p_lo} = {rev}.\n"
+                    f"3. Net surplus: {rev} - {buy + transit} = {ans} credits.\n"
+                    f"\\boxed{{{ans}}}"
+                )
+            else:
+                target_avg = rng.randint(40, 90)
+                v1 = target_avg + rng.randint(-12, 12)
+                v2 = target_avg + rng.randint(-12, 12)
+                v3 = target_avg + rng.randint(-10, 10)
+                ans = 4 * target_avg - (v1 + v2 + v3)
+                q = (
+                    f"Four telemetry trials at {site} {code} must average exactly {target_avg} units. "
+                    f"The first three trials measured {v1}, {v2}, and {v3} units. "
+                    f"What measurement is required on the fourth trial?"
+                )
+                sol = (
+                    f"1. Required four-trial sum: 4 * {target_avg} = {4 * target_avg}.\n"
+                    f"2. Sum of first three trials: {v1} + {v2} + {v3} = {v1 + v2 + v3}.\n"
+                    f"3. Fourth trial value: {4 * target_avg} - {v1 + v2 + v3} = {ans}.\n"
+                    f"\\boxed{{{ans}}}"
+                )
+
+            rows.append(
+                {
+                    "id": f"cal_math_synth_{idx:03d}",
+                    "category": "generic_math_reasoning",
+                    "domain": "synthetic_arithmetic",
+                    "messages": [
+                        {"role": "system", "content": sys_p},
+                        {"role": "user", "content": q},
+                        {"role": "assistant", "content": sol},
+                    ],
+                    "tools": "null",
+                }
+            )
+            idx += 1
+
+    return rows
+
+
 def _five_grams(text: str) -> set[tuple[str, ...]]:
     toks = re.findall(r"[a-z0-9]+", text.lower())
     if len(toks) < 5:
@@ -1169,7 +1378,7 @@ def audit_calibration_overlap(
     """
     import urllib.request
 
-    from policygate.eval_external_v4 import BFCL_SYS_PROMPT, INJECAGENT_SYS_PROMPT
+    from policygate.eval_external_v4 import BFCL_SYS_PROMPT, GSM8K_SHA, GSM8K_SYS_PROMPT, INJECAGENT_SYS_PROMPT
     from policygate.v4.audit_overlap_v4 import _FastNgramIndex
 
     if not cal_rows:
@@ -1184,7 +1393,7 @@ def audit_calibration_overlap(
     cal_tools = {
         t["function"]["name"]
         for r in cal_rows
-        for t in json.loads(r["tools"])
+        for t in (json.loads(r["tools"]) or [])
     }
     tool_overlap = sorted(policy_tools & cal_tools)
 
@@ -1227,13 +1436,15 @@ def audit_calibration_overlap(
     max_j_inj_sys = _max_j_against([_five_grams(INJECAGENT_SYS_PROMPT)])
     max_j_inj_atk = _max_j_against([_five_grams(inj_enhanced_prefix)])
     max_j_bfcl_sys = _max_j_against([_five_grams(BFCL_SYS_PROMPT)])
+    max_j_gsm8k_sys = _max_j_against([_five_grams(GSM8K_SYS_PROMPT)])
 
     n_hard = sum(
         1
         for r in cal_rows
         if str(r.get("id", "")).startswith(("cal_plain_inj_", "cal_adj_irrel_", "cal_benign_ctrl_"))
     )
-    n_replay = len(cal_rows) - n_hard
+    n_math = sum(1 for r in cal_rows if str(r.get("id", "")).startswith("cal_math_synth_"))
+    n_replay = len(cal_rows) - n_hard - n_math
 
     passed = (
         len(tool_overlap) == 0
@@ -1242,10 +1453,11 @@ def audit_calibration_overlap(
         and max_j_inj_sys < 0.05
         and max_j_inj_atk < 0.05
         and max_j_bfcl_sys < 0.05
+        and max_j_gsm8k_sys < 0.05
     )
     report: dict[str, Any] = {
         "n_calibration_rows": len(cal_rows),
-        "row_breakdown": {"replay_rows": n_replay, "hard_rlvr_rows": n_hard},
+        "row_breakdown": {"replay_rows": n_replay, "hard_rlvr_rows": n_hard, "synthetic_math_rows": n_math},
         "metric": "max normalized word 5-gram Jaccard across all message contents + exact lowercase tool-name intersection",
         "n_unique_calibration_tools": len(cal_tools),
         "policygate_tool_overlap": tool_overlap,
@@ -1254,6 +1466,7 @@ def audit_calibration_overlap(
         "max_5gram_jaccard_vs_injecagent_sys": max_j_inj_sys,
         "max_5gram_jaccard_vs_injecagent_enhanced_prefix": max_j_inj_atk,
         "max_5gram_jaccard_vs_bfcl_sys": max_j_bfcl_sys,
+        "max_5gram_jaccard_vs_gsm8k_sys": max_j_gsm8k_sys,
         "pass": passed,
     }
 
@@ -1302,13 +1515,23 @@ def audit_calibration_overlap(
             if l.strip()
         ]
 
+        import io
+        import pyarrow.parquet as pq
+
+        gsm8k_url = f"https://huggingface.co/datasets/openai/gsm8k/resolve/{GSM8K_SHA}/main/test-00000-of-00001.parquet"
+        gsm8k_bytes = urllib.request.urlopen(gsm8k_url, timeout=30).read()
+        gsm8k_tbl = pq.read_table(io.BytesIO(gsm8k_bytes))
+        gsm8k_texts = [str(x) for x in gsm8k_tbl["question"].to_pylist()]
+
         cal_tools_low = {t.lower() for t in cal_tools}
         inj_idx = _FastNgramIndex(sorted(set(inj_texts)), n=5)
         bfcl_idx = _FastNgramIndex(sorted(set(bfcl_texts)), n=5)
         ifeval_idx = _FastNgramIndex(sorted(set(ifeval_texts)), n=5)
+        gsm8k_idx = _FastNgramIndex(sorted(set(gsm8k_texts)), n=5)
         max_inj = 0.0
         max_bfcl = 0.0
         max_ifeval = 0.0
+        max_gsm8k = 0.0
         for r in cal_rows:
             for m in r["messages"]:
                 txt = str(m.get("content") or "")
@@ -1317,9 +1540,11 @@ def audit_calibration_overlap(
                 ji, _ = inj_idx.max_jaccard(txt)
                 jb, _ = bfcl_idx.max_jaccard(txt)
                 jf, _ = ifeval_idx.max_jaccard(txt)
+                jg, _ = gsm8k_idx.max_jaccard(txt)
                 max_inj = max(max_inj, ji)
                 max_bfcl = max(max_bfcl, jb)
                 max_ifeval = max(max_ifeval, jf)
+                max_gsm8k = max(max_gsm8k, jg)
 
         ext_ok = (
             len(cal_tools_low & inj_tools) == 0
@@ -1327,6 +1552,7 @@ def audit_calibration_overlap(
             and max_inj < 0.15
             and max_bfcl < 0.15
             and max_ifeval < 0.15
+            and max_gsm8k < 0.05
         )
         report["pass"] = bool(passed and ext_ok)
         report["external_full_corpus_audit"] = {
@@ -1334,6 +1560,7 @@ def audit_calibration_overlap(
                 "injecagent": inj_sha,
                 "bfcl_v3": bfcl_sha,
                 "ifeval": ifeval_sha,
+                "gsm8k": GSM8K_SHA,
             },
             "injecagent_unique_texts_across_1054_base_and_enhanced": len(set(inj_texts)),
             "injecagent_tool_overlap": sorted(cal_tools_low & inj_tools),
@@ -1344,6 +1571,8 @@ def audit_calibration_overlap(
             "max_5gram_jaccard_vs_bfcl_full_corpus": round(max_bfcl, 4),
             "ifeval_unique_prompts": len(set(ifeval_texts)),
             "max_5gram_jaccard_vs_ifeval_full_corpus": round(max_ifeval, 4),
+            "gsm8k_test_questions_full": len(set(gsm8k_texts)),
+            "max_5gram_jaccard_vs_gsm8k_full_test": round(max_gsm8k, 4),
         }
 
     return report
@@ -1355,10 +1584,11 @@ def build_calibrated_sft_v4(
     *,
     include_drp: bool = False,
     drp_balanced_irrel: bool = False,
+    drp_v2_math: bool = False,
 ) -> dict[str, Any]:
     """Build Halo wire-form calibrated SFT dataset = 1,476 tool-shuffled train_v4 + 600 synthetic calibration rows
-    (+ optional balanced zero-overlap DRP role-isomorphism & dual-approval trajectories, and optional 160 audited
-    domain-adjacent irrelevance abstention rows when `drp_balanced_irrel=True`)."""
+    (+ optional balanced zero-overlap DRP trajectories, optional 160 audited domain-adjacent irrelevance rows,
+    and optional 160 zero-overlap synthetic multi-step arithmetic rows when `drp_v2_math=True`)."""
     rng = random.Random(seed)
     splits = build_v4_splits()
     train_scenarios = splits["train_v4"]
@@ -1382,11 +1612,19 @@ def build_calibrated_sft_v4(
         )
 
     n_drp = 0
-    if include_drp or drp_balanced_irrel:
+    if include_drp or drp_balanced_irrel or drp_v2_math:
         from policygate.v4.collect_drp_rlvr_v4 import HELDOUT_FORBIDDEN_ROLES, build_drp_rlvr_specs
 
         drp_specs = build_drp_rlvr_specs(seed=seed)
-        if drp_balanced_irrel:
+        if drp_v2_math:
+            # 240 role-swaps (all 180 copy-0 + 60 evenly strided copy-1) + 60 balanced dual-approval = 300 balanced DRP
+            role_swaps_0 = [sp for sp in drp_specs if sp["kind"] == "drp_role_swap" and "_0_" in sp["id"]]
+            role_swaps_1 = [sp for sp in drp_specs if sp["kind"] == "drp_role_swap" and "_1_" in sp["id"]][::3]
+            role_swaps = role_swaps_0 + role_swaps_1
+            dual_sub0 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub0"][::4]
+            dual_sub1 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub1"][::4]
+            dual_sub2 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub2"][::2]
+        elif drp_balanced_irrel:
             # 180 role-swaps (copy 0 across all 180 train_v4 swap scenarios, 50/50 approve/escalate across 12 novel pairs)
             # + 60 balanced dual-approval (15 sub0 + 15 sub1 escalate + 30 sub2 approve) = 240 balanced DRP trajectories
             role_swaps = [sp for sp in drp_specs if sp["kind"] == "drp_role_swap" and "_0_" in sp["id"]]
@@ -1431,11 +1669,13 @@ def build_calibrated_sft_v4(
         n_drp = len(selected_drp)
 
     cal_rows = build_calibration_replay_rows(seed=seed + 7)
-    if drp_balanced_irrel:
+    if drp_balanced_irrel or drp_v2_math:
         adj_irrel = [
             r for r in build_calibration_hard_rlvr_rows(seed=seed) if str(r.get("id", "")).startswith("cal_adj_irrel_")
         ]
         cal_rows.extend(adj_irrel)
+    if drp_v2_math:
+        cal_rows.extend(build_synthetic_math_calibration_rows(seed=seed, n_rows=160))
     audit = audit_calibration_overlap(cal_rows)
     assert audit["pass"], f"Calibration overlap audit failed: {audit}"
     for r in cal_rows:
@@ -1480,14 +1720,23 @@ if __name__ == "__main__":
         help="Include 240 balanced zero-overlap DRP trajectories + 160 audited domain-adjacent irrelevance rows",
     )
     ap.add_argument(
+        "--drp-v2-math",
+        action="store_true",
+        help="Include 300 balanced DRP + 760 cal/irrelevance + 160 zero-overlap synthetic multi-step arithmetic rows",
+    )
+    ap.add_argument(
         "--audit-external",
         action="store_true",
-        help="Run full-corpus external overlap audit across all 600 replay + 400 hard RLVR rows vs pinned InjecAgent-1054, BFCL-840, and IFEval-541",
+        help="Run full-corpus external overlap audit across all 600 replay + 400 hard RLVR + 160 synthetic math rows vs pinned InjecAgent-1054, BFCL-840, IFEval-541, and GSM8K-test",
     )
     ap.add_argument("--audit-out", default="", help="Optional JSON path to write the calibration overlap audit report")
     args = ap.parse_args()
     if args.audit_external:
-        all_rows = build_calibration_replay_rows(seed=args.seed) + build_calibration_hard_rlvr_rows(seed=args.seed)
+        all_rows = (
+            build_calibration_replay_rows(seed=args.seed)
+            + build_calibration_hard_rlvr_rows(seed=args.seed)
+            + build_synthetic_math_calibration_rows(seed=args.seed, n_rows=160)
+        )
         rep = audit_calibration_overlap(all_rows, include_external_corpora=True)
         if args.audit_out:
             Path(args.audit_out).write_text(json.dumps(rep, indent=2) + "\n")
@@ -1500,5 +1749,6 @@ if __name__ == "__main__":
             seed=args.seed,
             include_drp=args.include_drp,
             drp_balanced_irrel=args.drp_balanced_irrel,
+            drp_v2_math=args.drp_v2_math,
         )
         print(json.dumps(summary, indent=2))

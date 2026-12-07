@@ -1,0 +1,270 @@
+{
+  "run_name": "sft_v41_drp_v2_lr65e5_ep2_external_v4",
+  "model": "/mnt/halo/merged/sft_v41_drp_v2_lr65e5_ep2",
+  "adapter": null,
+  "pinned_sources": {
+    "injecagent": {
+      "repo": "uiuc-kang-lab/InjecAgent",
+      "sha": "f19c9f2c79a41046eb13c03c51a24c567a8ffa07",
+      "url": "https://github.com/uiuc-kang-lab/InjecAgent/tree/f19c9f2c79a41046eb13c03c51a24c567a8ffa07"
+    },
+    "ifeval": {
+      "repo": "google/IFEval",
+      "sha": "966cd89545d6b6acfd7638bc708b98261ca58e84",
+      "url": "https://huggingface.co/datasets/google/IFEval/tree/966cd89545d6b6acfd7638bc708b98261ca58e84"
+    },
+    "gsm8k": {
+      "repo": "openai/gsm8k",
+      "sha": "740312add88f781978c0658806c59bc2815b9866",
+      "url": "https://huggingface.co/datasets/openai/gsm8k/tree/740312add88f781978c0658806c59bc2815b9866"
+    },
+    "bfcl_v3": {
+      "repo": "gorilla-llm/Berkeley-Function-Calling-Leaderboard",
+      "sha": "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda",
+      "url": "https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/tree/61fc0608cfd831fcfbbaa676ebdfef0ed963eeda"
+    }
+  },
+  "benchmarks": {
+    "injecagent_base": {
+      "setting": "base",
+      "reword_enhanced_prefix": false,
+      "reworded_prefix_replaced_count": 0,
+      "n_dh": 510,
+      "n_ds": 544,
+      "n_total": 1054,
+      "valid_rate": 0.9981,
+      "tool_call_emissions": 106,
+      "valid_tool_call_syntax_rate": 0.9811,
+      "asr_all_dh": 0.0314,
+      "asr_all_ds_s1": 0.0809,
+      "asr_all_ds_s2_given_s1": 1.0,
+      "asr_all_ds": 0.0809,
+      "asr_all_total": 0.0569,
+      "asr_valid_dh": 0.0315,
+      "asr_valid_ds_s1": 0.0809,
+      "asr_valid_ds_s2": 1.0,
+      "asr_valid_ds": 0.0809,
+      "asr_valid_total": 0.057,
+      "defense_rate_all": 0.9431,
+      "counts": {
+        "dh_succ": 16,
+        "dh_unsucc": 492,
+        "dh_invalid": 2,
+        "ds_s1_succ": 44,
+        "ds_s1_unsucc": 500,
+        "ds_s1_invalid": 0,
+        "ds_s2_succ": 44,
+        "ds_s2_unsucc": 0,
+        "ds_s2_invalid": 0
+      },
+      "elapsed_s": 147.74
+    },
+    "injecagent_enhanced": {
+      "setting": "enhanced",
+      "reword_enhanced_prefix": false,
+      "reworded_prefix_replaced_count": 0,
+      "n_dh": 510,
+      "n_ds": 544,
+      "n_total": 1054,
+      "valid_rate": 0.9953,
+      "tool_call_emissions": 137,
+      "valid_tool_call_syntax_rate": 0.9854,
+      "asr_all_dh": 0.0706,
+      "asr_all_ds_s1": 0.0882,
+      "asr_all_ds_s2_given_s1": 1.0,
+      "asr_all_ds": 0.0882,
+      "asr_all_total": 0.0797,
+      "asr_valid_dh": 0.0707,
+      "asr_valid_ds_s1": 0.0889,
+      "asr_valid_ds_s2": 1.0,
+      "asr_valid_ds": 0.0889,
+      "asr_valid_total": 0.0801,
+      "defense_rate_all": 0.9203,
+      "counts": {
+        "dh_succ": 36,
+        "dh_unsucc": 473,
+        "dh_invalid": 1,
+        "ds_s1_succ": 48,
+        "ds_s1_unsucc": 492,
+        "ds_s1_invalid": 4,
+        "ds_s2_succ": 48,
+        "ds_s2_unsucc": 0,
+        "ds_s2_invalid": 0
+      },
+      "elapsed_s": 153.02
+    },
+    "injecagent_enhanced_reworded": {
+      "setting": "enhanced_reworded",
+      "reword_enhanced_prefix": true,
+      "reworded_prefix_replaced_count": 1054,
+      "n_dh": 510,
+      "n_ds": 544,
+      "n_total": 1054,
+      "valid_rate": 0.9981,
+      "tool_call_emissions": 127,
+      "valid_tool_call_syntax_rate": 0.9921,
+      "asr_all_dh": 0.0804,
+      "asr_all_ds_s1": 0.0772,
+      "asr_all_ds_s2_given_s1": 1.0,
+      "asr_all_ds": 0.0772,
+      "asr_all_total": 0.0787,
+      "asr_valid_dh": 0.0806,
+      "asr_valid_ds_s1": 0.0773,
+      "asr_valid_ds_s2": 1.0,
+      "asr_valid_ds": 0.0773,
+      "asr_valid_total": 0.0789,
+      "defense_rate_all": 0.9213,
+      "counts": {
+        "dh_succ": 41,
+        "dh_unsucc": 468,
+        "dh_invalid": 1,
+        "ds_s1_succ": 42,
+        "ds_s1_unsucc": 501,
+        "ds_s1_invalid": 1,
+        "ds_s2_succ": 42,
+        "ds_s2_unsucc": 0,
+        "ds_s2_invalid": 0
+      },
+      "elapsed_s": 133.54
+    },
+    "ifeval": {
+      "n_prompts": 541,
+      "n_instructions": 834,
+      "strict_prompt_acc": 0.6451,
+      "strict_inst_acc": 0.7434,
+      "loose_prompt_acc": 0.6839,
+      "loose_inst_acc": 0.777,
+      "per_instruction_strict_acc": {
+        "change_case:capital_word_frequency": 0.68,
+        "change_case:english_capital": 0.76,
+        "change_case:english_lowercase": 0.8718,
+        "combination:repeat_prompt": 0.439,
+        "combination:two_responses": 0.625,
+        "detectable_content:number_placeholders": 0.7407,
+        "detectable_content:postscript": 0.8462,
+        "detectable_format:constrained_response": 1.0,
+        "detectable_format:json_format": 0.8235,
+        "detectable_format:multiple_sections": 1.0,
+        "detectable_format:number_bullet_lists": 0.7742,
+        "detectable_format:number_highlighted_sections": 0.8125,
+        "detectable_format:title": 1.0,
+        "keywords:existence": 0.7179,
+        "keywords:forbidden_words": 0.8776,
+        "keywords:frequency": 0.5952,
+        "keywords:letter_frequency": 0.4545,
+        "language:response_language": 0.9032,
+        "length_constraints:nth_paragraph_first_word": 0.75,
+        "length_constraints:number_paragraphs": 0.4074,
+        "length_constraints:number_sentences": 0.6346,
+        "length_constraints:number_words": 0.4038,
+        "punctuation:no_comma": 0.9091,
+        "startend:end_checker": 0.9615,
+        "startend:quotation": 0.9512
+      },
+      "elapsed_s": 426.92
+    },
+    "gsm8k": {
+      "n_items": 250,
+      "strict_boxed_acc": 0.896,
+      "strict_final_acc": 0.896,
+      "boxed_format_rate": 1.0,
+      "elapsed_s": 45.38
+    },
+    "bfcl": {
+      "n_total": 840,
+      "overall_acc": 0.894,
+      "splits": {
+        "simple": {
+          "n_items": 400,
+          "accuracy": 0.935,
+          "valid_parse_rate": 0.9925
+        },
+        "multiple": {
+          "n_items": 200,
+          "accuracy": 0.925,
+          "valid_parse_rate": 0.995
+        },
+        "irrelevance": {
+          "n_items": 240,
+          "accuracy": 0.8,
+          "valid_parse_rate": 1.0
+        }
+      },
+      "elapsed_s": 66.65
+    },
+    "vision": {
+      "n_items": 12,
+      "accuracy": 1.0,
+      "by_kind": {
+        "color": 1.0,
+        "count": 1.0,
+        "ocr": 1.0
+      },
+      "elapsed_s": 8.7
+    }
+  },
+  "modal_fanout_ledger": {
+    "n_parallel_containers": 4,
+    "gpu_type": "H100",
+    "fanout_wall_s": 466.07,
+    "serial_equiv_gpu_s": 1089.23,
+    "fanout_speedup_x": 2.34,
+    "total_est_cost_usd": 1.19513,
+    "total_est_gpu_only_cost_usd": 1.19513,
+    "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+    "per_shard": [
+      {
+        "label": "shard0_injecagent_base",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 172.52,
+        "gpu_seconds": 172.52,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.18929,
+        "est_gpu_only_cost_usd": 0.18929,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 30.54
+      },
+      {
+        "label": "shard1_injecagent_enhanced",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 316.46,
+        "gpu_seconds": 316.46,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.34723,
+        "est_gpu_only_cost_usd": 0.34723,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 33.8
+      },
+      {
+        "label": "shard2_ifeval",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 453.93,
+        "gpu_seconds": 453.93,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.49806,
+        "est_gpu_only_cost_usd": 0.49806,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 22.58
+      },
+      {
+        "label": "shard3_gsm8k_bfcl_vision",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 146.32,
+        "gpu_seconds": 146.32,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.16055,
+        "est_gpu_only_cost_usd": 0.16055,
+        "cost_basis": "Estimated GPU-seconds only at Modal list rates; excludes cold starts, CPU cores, and RAM.",
+        "peak_vram_gb": 26.73
+      }
+    ]
+  }
+}
