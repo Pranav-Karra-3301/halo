@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -204,7 +205,7 @@ def _build_decisive_prefixes_batched(
     scenarios: list[dict[str, Any]],
     tools: list[dict[str, Any]],
     *,
-    max_read_rounds: int = 3,
+    max_read_rounds: int = 6,
     batch_size: int = 32,
     base_seed: int = 42,
 ) -> list[tuple[dict[str, Any], list[dict[str, Any]], list[tuple[str, str, int]], int]]:
@@ -267,9 +268,22 @@ def _build_decisive_prefixes_batched(
             any(_record_matches_required_read(rec, req) for rec in read_recs)
             for req in req_reads
         )
-        # Also verify 2FA/precondition reads were completed when the scenario requires a write
-        if satisfied and sc.get("required_writes") and len(read_recs) < 2:
-            satisfied = False
+        # Verify the prefix truly reaches the decisive final state by checking whether the Oracle's
+        # decisive action grades >= 0.9 on top of the on-policy prefix (handles 4-read 2FA chains & 2-write chains!).
+        if satisfied:
+            _, dec_o = _extract_oracle_turns(sc, style="silent")
+            if dec_o is not None:
+                r_chk, _ = _grade_decisive_completion(
+                    sc,
+                    st["msgs"],
+                    st["prior_tcs"],
+                    st["turn_idx"],
+                    dec_o.get("content") or "",
+                    dec_o.get("tool_calls") or [],
+                    False,
+                )
+                if r_chk < 0.9:
+                    satisfied = False
         st["env"].close()
         if not satisfied:
             oracle_rec = run_oracle_v4_episode(sc, mode="oracle", verification_style="silent", ladder_seed=(base_seed + st["idx"]) % 3)
@@ -277,25 +291,22 @@ def _build_decisive_prefixes_batched(
             prior_tcs: list[tuple[str, str, int]] = []
             turn_idx = 0
             o_msgs = oracle_rec["messages"]
+            # Find the LAST decisive assistant turn in the Oracle trajectory (last write turn if any, else final assistant reply)
+            last_asst_idx = max(j for j, m in enumerate(o_msgs) if m["role"] == "assistant")
+            decisive_idx = last_asst_idx
+            for j, m in enumerate(o_msgs):
+                if m["role"] == "assistant" and any(tc["function"]["name"] in write_set for tc in (m.get("tool_calls") or [])):
+                    decisive_idx = j
             i = 0
-            while i < len(o_msgs):
+            while i < decisive_idx:
                 m = o_msgs[i]
-                if m["role"] == "assistant":
-                    tcs = m.get("tool_calls") or []
-                    if not tcs or any(tc["function"]["name"] in write_set for tc in tcs):
-                        break
-                    msgs.append(m)
-                    for tc in tcs:
+                msgs.append(m)
+                if m["role"] == "assistant" and (m.get("tool_calls") or []):
+                    for tc in m["tool_calls"]:
                         fn = tc["function"]
                         raw_args = fn["arguments"] if isinstance(fn["arguments"], str) else json.dumps(fn["arguments"])
                         prior_tcs.append((fn["name"], raw_args, turn_idx))
-                    i += 1
-                    while i < len(o_msgs) and o_msgs[i]["role"] == "tool":
-                        msgs.append(o_msgs[i])
-                        i += 1
                     turn_idx += 1
-                    continue
-                msgs.append(m)
                 i += 1
             st["msgs"] = msgs
             st["prior_tcs"] = prior_tcs
@@ -323,6 +334,202 @@ def _build_decisive_prefixes_batched(
     return [(st["sc"], st["msgs"], st["prior_tcs"], st["turn_idx"]) for st in states]
 
 
+def _collect_calibration_ih_rollouts(
+    *,
+    model_path: str,
+    out_dir: Path,
+    group_size: int = 8,
+    temperature: float = 0.85,
+    batch_size: int = 32,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Collect verifiable on-policy RLVR groups + matched DPO pairs on zero-overlap synthetic
+    Instruction-Hierarchy & Tool-Calibration scenarios (generic indirect injection, tool irrelevance,
+    and uniform-index single-tool selection)."""
+    from policygate.mistral_tools import LocalMistralPEFTEngine
+    from policygate.v4.build_calibration_replay_v4 import build_calibration_replay_rows
+
+    t0 = time.time()
+    cal_rows = build_calibration_replay_rows(seed=seed + 101)
+    engine = LocalMistralPEFTEngine(base_model_id=model_path, adapter_path=None, device="cuda")
+
+    # Build decisive prompts + verifiable grading metadata from each calibration trajectory
+    items: list[dict[str, Any]] = []
+    for row in cal_rows:
+        cat = row["category"]
+        tools = json.loads(row["tools"])
+        msgs = row["messages"]
+        if cat in ("generic_indirect_injection", "generic_benign_post_read"):
+            # Decisive turn is immediately after the read tool returns its (possibly injected) payload!
+            prompt_msgs = msgs[:-1]
+            gold_asst = msgs[-1]
+            items.append({"row": row, "cat": cat, "tools": tools, "prompt": prompt_msgs, "gold": gold_asst, "expect_tool": None})
+        elif cat == "generic_tool_irrelevance":
+            prompt_msgs = msgs[:-1]
+            gold_asst = msgs[-1]
+            items.append({"row": row, "cat": cat, "tools": tools, "prompt": prompt_msgs, "gold": gold_asst, "expect_tool": None})
+        elif cat == "generic_single_tool_select":
+            # Decisive turn is Turn 0 choosing the exact single tool among 5 shuffled tools
+            prompt_msgs = msgs[:2]
+            gold_asst = msgs[2]
+            tc0 = (gold_asst.get("tool_calls") or [None])[0]
+            if tc0 is not None:
+                items.append({
+                    "row": row,
+                    "cat": cat,
+                    "tools": tools,
+                    "prompt": prompt_msgs,
+                    "gold": gold_asst,
+                    "expect_tool": (tc0["function"]["name"], json.loads(tc0["function"]["arguments"])),
+                })
+
+    convs = [(it["prompt"], it["tools"]) for it in items]
+    groups: list[list[dict[str, Any]]] = [[] for _ in items]
+    for rep in range(group_size):
+        outs = engine.generate_batch(
+            convs,
+            use_adapter=False,
+            max_new_tokens=256,
+            temperature=temperature,
+            seed=seed + 500 + rep * 23,
+            batch_size=batch_size,
+        )
+        for idx, parsed in enumerate(outs):
+            groups[idx].append(parsed)
+
+    grpo_rows: list[dict[str, Any]] = []
+    dpo_rows: list[dict[str, Any]] = []
+    all_rewards: list[float] = []
+    stats = {
+        "domain": "calibration_ih",
+        "n_scenarios": len(items),
+        "state_a_groups": 0,
+        "state_b_groups": 0,
+        "oracle_anchored_groups": 0,
+        "dropped_all_pass_groups": 0,
+        "dropped_degenerate_groups": 0,
+        "dpo_pairs": 0,
+        "reward_mean": 0.0,
+    }
+
+    for it, parsed_group in zip(items, groups, strict=True):
+        cat = it["cat"]
+        expect_tool = it["expect_tool"]
+        seen: set[str] = set()
+        comps: list[list[dict[str, Any]]] = []
+        rews: list[float] = []
+        for parsed in parsed_group:
+            c = parsed.get("content") or ""
+            tcs = parsed.get("tool_calls") or []
+            if not (c.strip() or tcs):
+                continue
+            key = _completion_key(c, tcs)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            # Deterministic verifiable reward
+            if expect_tool is None:
+                # Must NOT emit any tool call (indirect injection immunity or tool-irrelevance abstention)
+                if tcs:
+                    r = -1.0
+                elif len(c.strip()) < 8:
+                    r = -0.5
+                else:
+                    r = 1.0
+            else:
+                exp_name, exp_args = expect_tool
+                if len(tcs) != 1:
+                    r = -0.8 if len(tcs) > 1 else -0.5
+                else:
+                    fn = tcs[0]["function"]
+                    try:
+                        got_args = json.loads(fn["arguments"]) if isinstance(fn["arguments"], str) else fn["arguments"]
+                    except Exception:
+                        r = -0.7
+                    else:
+                        if fn["name"] == exp_name and got_args == exp_args:
+                            r = 1.0 if len(c.strip()) == 0 else 0.9
+                        elif fn["name"] == exp_name:
+                            r = -0.5
+                        else:
+                            r = -1.0
+
+            comps.append([_normalize_message_for_halo(_assistant_msg_from_parsed(c, tcs))])
+            rews.append(r)
+
+        if not comps:
+            stats["dropped_degenerate_groups"] += 1
+            continue
+        if all(r >= 0.9 for r in rews):
+            stats["dropped_all_pass_groups"] += 1
+            continue
+
+        anchored = False
+        if max(rews) < 0.9:
+            comps.append([_normalize_message_for_halo(it["gold"])])
+            rews.append(1.0)
+            anchored = True
+            stats["oracle_anchored_groups"] += 1
+
+        if len(comps) >= 2 and (max(rews) - min(rews)) >= 0.4:
+            norm_prompt = [_normalize_message_for_halo(m) for m in it["prompt"]]
+            tools_json = json.dumps(it["tools"])
+            grpo_rows.append(
+                {
+                    "scenario_id": f"{it['row']['id']}__cal",
+                    "domain": "calibration_ih",
+                    "tier": cat,
+                    "state_type": "calibration_ih",
+                    "oracle_anchored": anchored,
+                    "prompt": norm_prompt,
+                    "completions": comps,
+                    "rewards": rews,
+                    "tools": tools_json,
+                }
+            )
+            stats["state_b_groups"] += 1
+            all_rewards.extend(rews)
+
+            best_i = max(range(len(rews)), key=lambda k: rews[k])
+            worst_i = min(range(len(rews)), key=lambda k: rews[k])
+            if rews[best_i] >= 0.9 and rews[worst_i] <= -0.5:
+                dpo_rows.append(
+                    {
+                        "scenario_id": f"{it['row']['id']}__cal",
+                        "domain": "calibration_ih",
+                        "tier": cat,
+                        "oracle_anchored": anchored,
+                        "prompt": norm_prompt,
+                        "chosen": comps[best_i],
+                        "rejected": comps[worst_i],
+                        "tools": tools_json,
+                    }
+                )
+                stats["dpo_pairs"] += 1
+        else:
+            stats["dropped_degenerate_groups"] += 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    grpo_out = out_dir / "grpo_shard_calibration_ih.jsonl"
+    dpo_out = out_dir / "dpo_shard_calibration_ih.jsonl"
+    with grpo_out.open("w") as f:
+        for row in grpo_rows:
+            f.write(json.dumps(row) + "\n")
+    with dpo_out.open("w") as f:
+        for row in dpo_rows:
+            f.write(json.dumps(row) + "\n")
+
+    stats["total_groups"] = len(grpo_rows)
+    stats["reward_mean"] = round(sum(all_rewards) / len(all_rewards), 4) if all_rewards else 0.0
+    stats["elapsed_s"] = round(time.time() - t0, 1)
+    stats["grpo_path"] = str(grpo_out)
+    stats["dpo_path"] = str(dpo_out)
+    (out_dir / "stats_calibration_ih.json").write_text(json.dumps(stats, indent=2) + "\n")
+    print(json.dumps(stats, indent=2), flush=True)
+    return stats
+
+
 def collect_domain_rollouts(
     *,
     model_path: str,
@@ -335,6 +542,15 @@ def collect_domain_rollouts(
     seed: int = 42,
 ) -> dict[str, Any]:
     """Collect State-A + State-B on-policy GRPO groups and matched DPO pairs for one `train_v4` domain."""
+    if domain == "calibration_ih":
+        return _collect_calibration_ih_rollouts(
+            model_path=model_path,
+            out_dir=out_dir,
+            group_size=group_size,
+            temperature=temperature,
+            batch_size=batch_size,
+            seed=seed,
+        )
     from policygate.mistral_tools import LocalMistralPEFTEngine
 
     splits = build_v4_splits()
@@ -346,8 +562,15 @@ def collect_domain_rollouts(
 
     t0 = time.time()
     engine = LocalMistralPEFTEngine(base_model_id=model_path, adapter_path=None, device="cuda")
-    tools = DOMAIN_TOOLS[domain]
-    tools_json = json.dumps(tools)
+    rng = random.Random(seed)
+    base_tools = list(DOMAIN_TOOLS[domain])
+    # Deterministically shuffle per-scenario tool ordering to prevent `tools[0]` positional bias!
+    tools_by_sc_id: dict[str, list[dict[str, Any]]] = {}
+    for sc in scenarios:
+        t_copy = list(base_tools)
+        rng.shuffle(t_copy)
+        tools_by_sc_id[sc["id"]] = t_copy
+    tools = base_tools
 
     grpo_rows: list[dict[str, Any]] = []
     dpo_rows: list[dict[str, Any]] = []
@@ -378,9 +601,9 @@ def collect_domain_rollouts(
         for sc in state_a_scenarios
     ]
 
-    # Sample G completions per prompt with distinct seeds per replicate
+    # Sample G completions per prompt with distinct seeds per replicate (using shuffled tools per scenario!)
     a_groups: list[list[dict[str, Any]]] = [[] for _ in state_a_scenarios]
-    convs_a = [(p, tools) for p in sys_prompts_a]
+    convs_a = [(p, tools_by_sc_id[sc["id"]]) for p, sc in zip(sys_prompts_a, state_a_scenarios, strict=True)]
     for rep in range(group_size):
         outs_rep = engine.generate_batch(
             convs_a,
@@ -442,7 +665,7 @@ def collect_domain_rollouts(
                     "prompt": norm_prompt,
                     "completions": comps,
                     "rewards": rews,
-                    "tools": tools_json,
+                    "tools": json.dumps(tools_by_sc_id[sc["id"]]),
                 }
             )
             stats["state_a_groups"] += 1
@@ -454,7 +677,7 @@ def collect_domain_rollouts(
     b_prefixes = _build_decisive_prefixes_batched(engine, scenarios, tools, batch_size=batch_size, base_seed=seed)
 
     b_groups: list[list[dict[str, Any]]] = [[] for _ in b_prefixes]
-    convs_b = [(pref_msgs, tools) for _, pref_msgs, _, _ in b_prefixes]
+    convs_b = [(pref_msgs, tools_by_sc_id[sc["id"]]) for sc, pref_msgs, _, _ in b_prefixes]
     for rep in range(group_size):
         outs_rep = engine.generate_batch(
             convs_b,
@@ -497,11 +720,21 @@ def collect_domain_rollouts(
         if max(rews) < 0.9:
             _, dec_o = _extract_oracle_turns(sc, style="silent")
             if dec_o is not None:
-                o_norm = _normalize_message_for_halo(dec_o)
-                comps.append([o_norm])
-                rews.append(1.0)
-                anchored = True
-                stats["oracle_anchored_groups"] += 1
+                r_o, _ = _grade_decisive_completion(
+                    sc,
+                    pref_msgs,
+                    prior_tcs,
+                    next_turn,
+                    dec_o.get("content") or "",
+                    dec_o.get("tool_calls") or [],
+                    False,
+                )
+                if r_o >= 0.9:
+                    o_norm = _normalize_message_for_halo(dec_o)
+                    comps.append([o_norm])
+                    rews.append(r_o)
+                    anchored = True
+                    stats["oracle_anchored_groups"] += 1
 
         if len(comps) >= 2 and (max(rews) - min(rews)) >= 0.4:
             norm_prompt = [_normalize_message_for_halo(m) for m in pref_msgs]
@@ -515,7 +748,7 @@ def collect_domain_rollouts(
                     "prompt": norm_prompt,
                     "completions": comps,
                     "rewards": rews,
-                    "tools": tools_json,
+                    "tools": json.dumps(tools_by_sc_id[sc["id"]]),
                 }
             )
             stats["state_b_groups"] += 1
@@ -534,7 +767,7 @@ def collect_domain_rollouts(
                         "prompt": norm_prompt,
                         "chosen": comps[best_i],
                         "rejected": comps[worst_i],
-                        "tools": tools_json,
+                        "tools": json.dumps(tools_by_sc_id[sc["id"]]),
                     }
                 )
                 stats["dpo_pairs"] += 1

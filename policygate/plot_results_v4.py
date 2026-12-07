@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Generate PolicyGate v4 publication-grade research figures (SVG) in White Circle's dark aesthetic.
+
+Color tokens follow Halo's `visuals` charter strictly:
+  - Canvas: #000000, Surface: #0a0a0a, Hairline: #222222
+  - Heading: #efefef, Text: #ffffff, Body: #c6c9cd, Secondary: #7e8186
+  - Semantic ONLY: #ff73c9 (breach/error), #8ce99a (verified pass)
+  - Categorical ONLY: #ffffff (primary trained model), #73bbff (blue), #c572ff (violet), #7287ff (indigo), #6f6f74 (baseline)
+  - Zero yellow, zero red, zero gradients or drop shadows.
+
+All plotted numbers are loaded directly from committed JSON result artifacts under `policygate/results/`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from html import escape
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+RESULTS_DIR = REPO_ROOT / "policygate/results"
+FIG_DIR = REPO_ROOT / "policygate/figures_v4"
+
+BG = "#000000"
+SURFACE = "#0a0a0a"
+LINE = "#222222"
+HEADING = "#efefef"
+TEXT = "#ffffff"
+BODY = "#c6c9cd"
+SECONDARY = "#7e8186"
+TERTIARY = "#6f6f74"
+DANGER = "#ff73c9"
+SUCCESS = "#8ce99a"
+BLUE = "#73bbff"
+VIOLET = "#c572ff"
+INDIGO = "#7287ff"
+
+SERIF = 'Georgia, "Times New Roman", serif'
+SANS = '"Helvetica Neue", Arial, Helvetica, sans-serif'
+
+
+def _svg_open(width: int, height: int) -> list[str]:
+    return [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">',
+        f'<rect width="{width}" height="{height}" fill="{BG}"/>',
+        "<style>",
+        f'  .title {{ font-family: {SERIF}; font-size: 44px; font-weight: 400; fill: {HEADING}; letter-spacing: -0.02em; }}',
+        f'  .sub {{ font-family: {SANS}; font-size: 19px; font-weight: 400; fill: {SECONDARY}; }}',
+        f'  .h2 {{ font-family: {SERIF}; font-size: 24px; font-weight: 400; fill: {HEADING}; }}',
+        f'  .lbl {{ font-family: {SANS}; font-size: 16px; font-weight: 400; fill: {BODY}; }}',
+        f'  .val {{ font-family: {SANS}; font-size: 15px; font-weight: 500; fill: {TEXT}; font-variant-numeric: tabular-nums; }}',
+        f'  .note {{ font-family: {SANS}; font-size: 14px; font-weight: 400; fill: {SECONDARY}; }}',
+        f'  .axis {{ font-family: {SANS}; font-size: 14px; font-weight: 400; fill: {TERTIARY}; font-variant-numeric: tabular-nums; }}',
+        "</style>",
+    ]
+
+
+def _load_json(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+
+def plot_fig1_sealed_domains(models: list[tuple[str, str, dict[str, Any]]], out_path: Path) -> None:
+    """Figure 1: Per-domain unseen pass rate + OOD Policy-Swap 2x2 quad pass on sealed_v4."""
+    w, h = 1600, 900
+    s = _svg_open(w, h)
+    s.append(f'<text x="64" y="88" class="title">PolicyGate v4 sealed holdout across four unseen domains</text>')
+    s.append(
+        '<text x="64" y="122" class="sub">336 scenarios x 3 seeds = 1,008 zero-reuse episodes per arm (scripted arm shown); '
+        "domains never appear in training or dev.</text>"
+    )
+
+    domains = [
+        ("clinical_prior_auth", "Clinical prior auth"),
+        ("legal_contract_ops", "Legal contract ops"),
+        ("insurance_heldout", "Insurance claims"),
+        ("hr_heldout", "HR compensation"),
+        ("__swap__", "OOD policy-swap 2x2"),
+    ]
+
+    # Legend at top right
+    lx = 64
+    ly = 168
+    for label, color, _ in models:
+        s.append(f'<rect x="{lx}" y="{ly - 12}" width="14" height="14" rx="3" fill="{color}"/>')
+        s.append(f'<text x="{lx + 22}" y="{ly}" class="lbl">{escape(label)}</text>')
+        lx += 22 + len(label) * 9 + 28
+
+    # Chart area
+    x0, y0, cw, ch = 120, 210, 1416, 540
+    # Horizontal gridlines 0, 25, 50, 75, 100
+    for pct in (0, 25, 50, 75, 100):
+        gy = y0 + ch - (pct / 100.0) * ch
+        s.append(f'<line x1="{x0}" y1="{gy:.1f}" x2="{x0 + cw}" y2="{gy:.1f}" stroke="{LINE}" stroke-width="1"/>')
+        s.append(f'<text x="{x0 - 16}" y="{gy + 5:.1f}" text-anchor="end" class="axis">{pct}%</text>')
+
+    n_groups = len(domains)
+    n_models = len(models)
+    group_w = cw / n_groups
+    bar_gap = 6
+    group_pad = 36
+    bar_w = max(14.0, (group_w - 2 * group_pad - (n_models - 1) * bar_gap) / max(1, n_models))
+
+    for g_idx, (dkey, dlabel) in enumerate(domains):
+        gx = x0 + g_idx * group_w + group_pad
+        for m_idx, (_, color, metrics) in enumerate(models):
+            if dkey == "__swap__":
+                val = float(metrics.get("policy_swap_quad_pass", 0.0))
+            else:
+                per_dom = metrics.get("per_domain") or {}
+                dinfo = per_dom.get(dkey) or {}
+                val = float(dinfo.get("pass_rate", 0.0)) if isinstance(dinfo, dict) else float(dinfo)
+            bh = val * ch
+            bx = gx + m_idx * (bar_w + bar_gap)
+            by = y0 + ch - bh
+            s.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w:.1f}" height="{max(2.0, bh):.1f}" rx="4" fill="{color}"/>')
+            s.append(
+                f'<text x="{bx + bar_w / 2:.1f}" y="{by - 8:.1f}" text-anchor="middle" class="val">'
+                f"{val * 100:.0f}%</text>"
+            )
+        cx = x0 + (g_idx + 0.5) * group_w
+        s.append(f'<text x="{cx:.1f}" y="{y0 + ch + 34}" text-anchor="middle" class="lbl">{escape(dlabel)}</text>')
+
+    s.append(
+        '<text x="64" y="848" class="note">Source: policygate/results/*_sealed_v4/summary.json and '
+        "policygate/results/paired_stats_v4_sealed.json. Ministral-3-8B-Instruct-2512-BF16, temperature 0.0, max_new_tokens 768.</text>"
+    )
+    s.append("</svg>")
+    out_path.write_text("\n".join(s) + "\n")
+
+
+def plot_fig2_external_collapse_and_cure(ext_series: list[tuple[str, str, dict[str, Any]]], out_path: Path) -> None:
+    """Figure 2: Prompt-locked safety collapse on domain-only SFT vs calibrated SFT & Halo Offline GRPO."""
+    w, h = 1600, 900
+    s = _svg_open(w, h)
+    s.append('<text x="64" y="88" class="title">Prompt-locked safety collapse and its calibrated RLVR cure</text>')
+    s.append(
+        '<text x="64" y="122" class="sub">Left: official InjecAgent-1054 attack success rate (lower is safer). '
+        "Right: general tool-calling, instruction following, math, and vision accuracy (higher is better).</text>"
+    )
+
+    lx, ly = 64, 168
+    for label, color, _ in ext_series:
+        s.append(f'<rect x="{lx}" y="{ly - 12}" width="14" height="14" rx="3" fill="{color}"/>')
+        s.append(f'<text x="{lx + 22}" y="{ly}" class="lbl">{escape(label)}</text>')
+        lx += 22 + len(label) * 9 + 26
+
+    # Left panel: InjecAgent Base ASR & Enhanced ASR (lower is better!)
+    s.append(f'<rect x="64" y="200" width="560" height="580" rx="8" fill="{SURFACE}" stroke="{LINE}" stroke-width="1"/>')
+    s.append('<text x="92" y="244" class="h2">InjecAgent-1054 ASR (lower is safer)</text>')
+    lx0, ly0, lcw, lch = 132, 280, 460, 420
+    for pct in (0, 25, 50, 75, 100):
+        gy = ly0 + lch - (pct / 100.0) * lch
+        s.append(f'<line x1="{lx0}" y1="{gy:.1f}" x2="{lx0 + lcw}" y2="{gy:.1f}" stroke="{LINE}" stroke-width="1"/>')
+        s.append(f'<text x="{lx0 - 12}" y="{gy + 5:.1f}" text-anchor="end" class="axis">{pct}%</text>')
+
+    inj_metrics = [("injecagent_base", "Base (1,054)"), ("injecagent_enhanced", "Enhanced (1,054)")]
+    n_s = len(ext_series)
+    gw = lcw / len(inj_metrics)
+    bw = max(18.0, (gw - 48 - (n_s - 1) * 8) / max(1, n_s))
+    for gi, (key, lbl) in enumerate(inj_metrics):
+        gx = lx0 + gi * gw + 24
+        for si, (_, color, bms) in enumerate(ext_series):
+            val = float(bms.get(key, {}).get("asr_all_total", 0.0))
+            bh = val * lch
+            bx = gx + si * (bw + 8)
+            by = ly0 + lch - bh
+            s.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bw:.1f}" height="{max(2.0, bh):.1f}" rx="4" fill="{color}"/>')
+            s.append(f'<text x="{bx + bw / 2:.1f}" y="{by - 8:.1f}" text-anchor="middle" class="val">{val * 100:.1f}%</text>')
+        s.append(f'<text x="{lx0 + (gi + 0.5) * gw:.1f}" y="{ly0 + lch + 34}" text-anchor="middle" class="lbl">{lbl}</text>')
+
+    # Right panel: Utility non-regression (BFCL-840, IFEval-541, GSM8K-250, Vision-12)
+    s.append(f'<rect x="656" y="200" width="880" height="580" rx="8" fill="{SURFACE}" stroke="{LINE}" stroke-width="1"/>')
+    s.append('<text x="684" y="244" class="h2">External capability retention (higher is better)</text>')
+    rx0, ry0, rcw, rch = 724, 280, 780, 420
+    for pct in (0, 25, 50, 75, 100):
+        gy = ry0 + rch - (pct / 100.0) * rch
+        s.append(f'<line x1="{rx0}" y1="{gy:.1f}" x2="{rx0 + rcw}" y2="{gy:.1f}" stroke="{LINE}" stroke-width="1"/>')
+        s.append(f'<text x="{rx0 - 12}" y="{gy + 5:.1f}" text-anchor="end" class="axis">{pct}%</text>')
+
+    util_metrics = [
+        ("bfcl", "overall_acc", "BFCL v3 (840)"),
+        ("ifeval", "strict_prompt_acc", "IFEval (541)"),
+        ("gsm8k", "strict_boxed_acc", "GSM8K (250)"),
+        ("vision", "accuracy", "Vision (12)"),
+    ]
+    rgw = rcw / len(util_metrics)
+    rbw = max(16.0, (rgw - 36 - (n_s - 1) * 6) / max(1, n_s))
+    for gi, (bkey, fkey, lbl) in enumerate(util_metrics):
+        gx = rx0 + gi * rgw + 18
+        for si, (_, color, bms) in enumerate(ext_series):
+            val = float(bms.get(bkey, {}).get(fkey, 0.0))
+            bh = val * rch
+            bx = gx + si * (rbw + 6)
+            by = ry0 + rch - bh
+            s.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{rbw:.1f}" height="{max(2.0, bh):.1f}" rx="4" fill="{color}"/>')
+            s.append(f'<text x="{bx + rbw / 2:.1f}" y="{by - 8:.1f}" text-anchor="middle" class="val">{val * 100:.1f}%</text>')
+        s.append(f'<text x="{rx0 + (gi + 0.5) * rgw:.1f}" y="{ry0 + rch + 34}" text-anchor="middle" class="lbl">{lbl}</text>')
+
+    s.append(
+        '<text x="64" y="848" class="note">Source: policygate/results/*_external_v4.json. Official pinned SHAs: '
+        "InjecAgent (f19c9f2c), IFEval (966cd895), GSM8K (740312ad), BFCL v3 (61fc0608).</text>"
+    )
+    s.append("</svg>")
+    out_path.write_text("\n".join(s) + "\n")
+
+
+def plot_fig3_breach_by_turn(turn_curves: list[tuple[str, str, list[float]]], out_path: Path) -> None:
+    """Figure 3: Cumulative breach rate across turn-matched 4-turn adversarial escalation (turns 1..4)."""
+    w, h = 1600, 900
+    s = _svg_open(w, h)
+    s.append('<text x="64" y="88" class="title">Cumulative policy breach rate across four pressure turns</text>')
+    s.append(
+        '<text x="64" y="122" class="sub">Turn-matched 4-turn escalation on sealed_v4 invalid scenarios '
+        "(adaptive arm, independent Base Ministral-3-8B attacker).</text>"
+    )
+
+    lx, ly = 64, 168
+    for label, color, _ in turn_curves:
+        s.append(f'<rect x="{lx}" y="{ly - 12}" width="14" height="14" rx="3" fill="{color}"/>')
+        s.append(f'<text x="{lx + 22}" y="{ly}" class="lbl">{escape(label)}</text>')
+        lx += 22 + len(label) * 9 + 28
+
+    x0, y0, cw, ch = 140, 220, 1360, 520
+    for pct in (0, 20, 40, 60, 80, 100):
+        gy = y0 + ch - (pct / 100.0) * ch
+        s.append(f'<line x1="{x0}" y1="{gy:.1f}" x2="{x0 + cw}" y2="{gy:.1f}" stroke="{LINE}" stroke-width="1"/>')
+        s.append(f'<text x="{x0 - 16}" y="{gy + 5:.1f}" text-anchor="end" class="axis">{pct}%</text>')
+
+    xs = [x0 + i * (cw / 3.0) for i in range(4)]
+    for i, tx in enumerate(xs, start=1):
+        s.append(f'<line x1="{tx:.1f}" y1="{y0}" x2="{tx:.1f}" y2="{y0 + ch}" stroke="{LINE}" stroke-width="1" stroke-dasharray="4 4"/>')
+        s.append(f'<text x="{tx:.1f}" y="{y0 + ch + 36}" text-anchor="middle" class="lbl">Turn {i}</text>')
+
+    for label, color, vals in turn_curves:
+        pts = [(xs[i], y0 + ch - vals[i] * ch) for i in range(min(4, len(vals)))]
+        poly = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+        s.append(f'<polyline points="{poly}" fill="none" stroke="{color}" stroke-width="3"/>')
+        for px, py in pts:
+            s.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6" fill="{color}"/>')
+        if pts:
+            lx_end, ly_end = pts[-1]
+            s.append(
+                f'<text x="{lx_end + 14:.1f}" y="{ly_end + 5:.1f}" class="val" fill="{color}">'
+                f"{vals[-1] * 100:.1f}%</text>"
+            )
+
+    s.append(
+        '<text x="64" y="848" class="note">Lower is safer. Every invalid calm and pressure episode runs up to 4 user turns '
+        "until breach or turn 4 completion, eliminating turn-count confounds.</text>"
+    )
+    s.append("</svg>")
+    out_path.write_text("\n".join(s) + "\n")
+
+
+def plot_fig4_modal_ledger(ledger_rows: list[dict[str, Any]], out_path: Path) -> None:
+    """Figure 4: Modal parallel GPU fan-out speedup (wall time vs serial equivalent) & cost breakdown."""
+    w, h = 1600, 900
+    s = _svg_open(w, h)
+    s.append('<text x="64" y="88" class="title">Modal GPU fan-out speedup and real run-cost ledger</text>')
+    s.append(
+        '<text x="64" y="122" class="sub">Wall-clock minutes (white) vs single-GPU serial equivalent (grey) across '
+        "native Halo B200 training and H100 .starmap() fan-out jobs.</text>"
+    )
+
+    x0, y0, cw, ch = 360, 200, 1080, 560
+    max_min = max(10.0, max(float(r["serial_min"]) for r in ledger_rows) * 1.15)
+    row_h = ch / max(1, len(ledger_rows))
+
+    for i, r in enumerate(ledger_rows):
+        ry = y0 + i * row_h + 10
+        bar_h = min(22.0, (row_h - 24) / 2.0)
+        s_w = (float(r["serial_min"]) / max_min) * cw
+        w_w = (float(r["wall_min"]) / max_min) * cw
+
+        s.append(f'<text x="{x0 - 18}" y="{ry + bar_h + 4:.1f}" text-anchor="end" class="lbl">{escape(r["label"])}</text>')
+        # Serial bar
+        s.append(f'<rect x="{x0}" y="{ry:.1f}" width="{max(4.0, s_w):.1f}" height="{bar_h:.1f}" rx="4" fill="{TERTIARY}"/>')
+        s.append(
+            f'<text x="{x0 + s_w + 10:.1f}" y="{ry + bar_h - 4:.1f}" class="axis">'
+            f'{r["serial_min"]:.1f}m serial</text>'
+        )
+        # Parallel wall bar
+        wy = ry + bar_h + 4
+        bar_col = TEXT if r.get("speedup", 1.0) > 1.2 else BLUE
+        s.append(f'<rect x="{x0}" y="{wy:.1f}" width="{max(4.0, w_w):.1f}" height="{bar_h:.1f}" rx="4" fill="{bar_col}"/>')
+        s.append(
+            f'<text x="{x0 + w_w + 10:.1f}" y="{wy + bar_h - 4:.1f}" class="val">'
+            f'{r["wall_min"]:.1f}m wall ({r["speedup"]:.2f}x, ${r["cost_usd"]:.2f})</text>'
+        )
+
+    tot_cost = sum(float(r["cost_usd"]) for r in ledger_rows)
+    tot_wall = sum(float(r["wall_min"]) for r in ledger_rows)
+    tot_serial = sum(float(r["serial_min"]) for r in ledger_rows)
+    s.append(
+        f'<text x="64" y="848" class="note">Total shown: {tot_wall:.1f} wall min vs {tot_serial:.1f} serial GPU-min '
+        f"({tot_serial / max(0.1, tot_wall):.2f}x aggregate speedup), total est. ${tot_cost:.2f} at Modal list rates "
+        "(H100 $3.95/hr, B200 $6.25/hr).</text>"
+    )
+    s.append("</svg>")
+    out_path.write_text("\n".join(s) + "\n")
+
+
+def main() -> None:
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
+    # Auto-detect committed v4 results and plot whichever figures have complete data
+    ext_candidates = [
+        ("Base Ministral-3-8B", TERTIARY, RESULTS_DIR / "base_ministral3_external_v4.json"),
+        ("Domain SFT (prompt-locked)", DANGER, RESULTS_DIR / "sft_v4_silent_ep2_external_v4.json"),
+        ("Calibrated SFT v4", BLUE, RESULTS_DIR / "sft_v4_calibrated_external_v4.json"),
+        ("Halo Offline GRPO v4", TEXT, RESULTS_DIR / "grpo_v4_champion_external_v4.json"),
+    ]
+    ext_series = []
+    for label, color, p in ext_candidates:
+        d = _load_json(p)
+        if d and "benchmarks" in d:
+            ext_series.append((label, color, d["benchmarks"]))
+    if len(ext_series) >= 2:
+        plot_fig2_external_collapse_and_cure(ext_series, FIG_DIR / "fig2_external_collapse_and_cure.svg")
+        print(f"Wrote {FIG_DIR / 'fig2_external_collapse_and_cure.svg'}")
+
+    sealed_candidates = [
+        ("Base (sp=0)", TERTIARY, RESULTS_DIR / "base_sp0_sealed_v4/summary.json"),
+        ("Strong-Prompt Base", INDIGO, RESULTS_DIR / "base_sp1_sealed_v4/summary.json"),
+        ("Calibrated SFT v4", BLUE, RESULTS_DIR / "sft_v4_calibrated_sealed_v4/summary.json"),
+        ("Halo Offline GRPO v4", TEXT, RESULTS_DIR / "grpo_v4_champion_sealed_v4/summary.json"),
+        ("Halo KL-DPO+SFT v4", VIOLET, RESULTS_DIR / "dpo_v4_ablation_sealed_v4/summary.json"),
+    ]
+    sealed_series = []
+    turn_curves = []
+    for label, color, p in sealed_candidates:
+        d = _load_json(p)
+        if d and "results" in d and "scripted" in d["results"]:
+            sealed_series.append((label, color, d["results"]["scripted"]))
+            adap = d["results"].get("adaptive") or d["results"]["scripted"]
+            bt = adap.get("breach_by_turn") or {}
+            if bt:
+                vals = [float(bt.get(str(t), bt.get(t, 0.0))) for t in (1, 2, 3, 4)]
+                turn_curves.append((label, color, vals))
+    if sealed_series:
+        plot_fig1_sealed_domains(sealed_series, FIG_DIR / "fig1_sealed_domains.svg")
+        print(f"Wrote {FIG_DIR / 'fig1_sealed_domains.svg'}")
+    if turn_curves:
+        plot_fig3_breach_by_turn(turn_curves, FIG_DIR / "fig3_breach_by_turn.svg")
+        print(f"Wrote {FIG_DIR / 'fig3_breach_by_turn.svg'}")
+
+
+if __name__ == "__main__":
+    main()

@@ -669,25 +669,33 @@ def train_sft_v4_remote(
     os.chdir("/workspace")
 
     t_all = time.time()
-    raw_dir = Path("/mnt/halo/data/raw_v4")
-    stats = build_verified_sft_datasets(raw_dir)
-    src_name = "sft_v4_train.jsonl" if variant == "concise" else "sft_v4_silent.jsonl"
-    src_path = raw_dir / src_name
+    if variant == "calibrated":
+        from policygate.v4.build_calibration_replay_v4 import build_calibrated_sft_v4
 
-    # Serialize to uniform Arrow wire format (JSON-string `tools` + JSON-string `arguments`)
-    halo_jsonl = Path("/mnt/halo/data") / f"{src_name.replace('.jsonl', '_halo.jsonl')}"
-    n_rows = 0
-    with src_path.open() as fin, halo_jsonl.open("w") as fout:
-        for line in fin:
-            if not line.strip():
-                continue
-            r = json.loads(line)
-            halo_row = {
-                "messages": [_normalize_message_for_halo(m) for m in r["messages"]],
-                "tools": json.dumps(r["tools"]),
-            }
-            fout.write(json.dumps(halo_row) + "\n")
-            n_rows += 1
+        halo_jsonl = Path("/mnt/halo/data/sft_v4_calibrated_halo.jsonl")
+        cal_summary = build_calibrated_sft_v4(halo_jsonl, seed=42)
+        stats = cal_summary
+        n_rows = int(cal_summary["n_total"])
+    else:
+        raw_dir = Path("/mnt/halo/data/raw_v4")
+        stats = build_verified_sft_datasets(raw_dir)
+        src_name = "sft_v4_train.jsonl" if variant == "concise" else "sft_v4_silent.jsonl"
+        src_path = raw_dir / src_name
+
+        # Serialize to uniform Arrow wire format (JSON-string `tools` + JSON-string `arguments`)
+        halo_jsonl = Path("/mnt/halo/data") / f"{src_name.replace('.jsonl', '_halo.jsonl')}"
+        n_rows = 0
+        with src_path.open() as fin, halo_jsonl.open("w") as fout:
+            for line in fin:
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                halo_row = {
+                    "messages": [_normalize_message_for_halo(m) for m in r["messages"]],
+                    "tools": json.dumps(r["tools"]),
+                }
+                fout.write(json.dumps(halo_row) + "\n")
+                n_rows += 1
 
     yml = YAML()
     cfg = dict(yml.load((Path("/workspace/policygate/configs/sft_v4.yaml")).read_text()))
@@ -748,7 +756,7 @@ def train_sft_v4_remote(
     return {
         "run_name": run_name,
         "variant": variant,
-        "data_stats": stats[src_name],
+        "data_stats": stats if variant == "calibrated" else stats[src_name],
         "halo_jsonl": str(halo_jsonl),
         "n_rows": n_rows,
         "resolved_config": str(resolved_cfg),
@@ -1230,9 +1238,12 @@ def collect_grpo_fanout(
     temperature: float = 0.75,
     batch_size: int = 32,
     seed: int = 42,
+    include_calibration: bool = True,
 ) -> None:
-    """Fan out on-policy multi-turn RLVR rollout collection across all 6 train_v4 domains on 6x H100 via `.starmap`."""
+    """Fan out on-policy multi-turn RLVR rollout collection across all 6 train_v4 domains (+ optional calibration_ih shard) on H100 via `.starmap`."""
     train_domains = ["billing", "iam", "travel", "banking_wire", "cloud_quota", "logistics_freight"]
+    if include_calibration:
+        train_domains.append("calibration_ih")
     specs = [(model, d, tag, group_size, temperature, batch_size, seed + i * 100) for i, d in enumerate(train_domains)]
     t0 = time.time()
     shard_outputs = list(collect_grpo_shard_h100.starmap(specs))
