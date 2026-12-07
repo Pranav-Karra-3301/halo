@@ -82,7 +82,8 @@ def _softcap_ce_inplace_kernel(
             z = tl.where(v_mask, raw, float("-inf"))
         blk_max = tl.max(z, axis=0)
         new_m = tl.maximum(m, blk_max)
-        l_sum = l_sum * tl.exp(m - new_m) + tl.sum(tl.where(v_mask, tl.exp(z - new_m), 0.0), axis=0)
+        scale_prev = tl.where(new_m > float("-inf"), tl.exp(m - new_m), 0.0)
+        l_sum = l_sum * scale_prev + tl.sum(tl.where(v_mask & (z > float("-inf")), tl.exp(z - new_m), 0.0), axis=0)
         m = new_m
 
         blk_arg = tl.argmax(z, axis=0)
@@ -114,8 +115,9 @@ def _softcap_ce_inplace_kernel(
         else:
             z = raw
             deriv = 1.0
-        z_shifted = z - m
-        p = tl.where(v_mask, tl.exp(z_shifted) * inv_l, 0.0)
+        z_valid = v_mask & (z > float("-inf"))
+        z_shifted = tl.where(z_valid, z - m, float("-inf"))
+        p = tl.where(z_valid, tl.exp(z_shifted) * inv_l, 0.0)
         if COMPUTE_ENTROPY:
             ent_dot += tl.sum(tl.where(p > 0.0, p * z_shifted, 0.0), axis=0)
         if COMPUTE_GRAD:
@@ -283,17 +285,21 @@ def frozen_head_chunked_ce(
     if reduction not in ("mean", "sum"):
         raise ValueError(f"frozen_head_chunked_ce supports reduction 'mean' or 'sum', got {reduction!r}")
     h_in, w_in, b_in = hidden, weight, bias
-    if hidden.dtype == torch.float32 and torch.is_autocast_enabled(hidden.device.type):
+    if torch.is_autocast_enabled(hidden.device.type):
         ac_dtype = torch.get_autocast_dtype(hidden.device.type)
-        if ac_dtype == torch.bfloat16:
+        if ac_dtype == torch.float16:
+            raise ValueError(
+                "frozen_head_chunked_ce does not support float16 autocast (which casts even bf16 linear operands "
+                "to float16); disable autocast or use bfloat16."
+            )
+        if hidden.dtype == torch.float32 and ac_dtype == torch.bfloat16:
             # Match stock nn.Linear under bf16 autocast by projecting in bf16 (autograd casts dhidden back to fp32).
             h_in = hidden.to(torch.bfloat16)
             w_in = weight.to(torch.bfloat16)
             b_in = None if bias is None else bias.to(torch.bfloat16)
-        elif ac_dtype != torch.float32:
+        elif ac_dtype not in (torch.bfloat16, torch.float32):
             raise ValueError(
-                f"frozen_head_chunked_ce does not support {ac_dtype} autocast on fp32 operands; "
-                "disable autocast or use bfloat16."
+                f"frozen_head_chunked_ce does not support {ac_dtype} autocast; disable autocast or use bfloat16."
             )
     loss, preds, entropy = _FrozenHeadChunkedCE.apply(
         h_in.contiguous(),

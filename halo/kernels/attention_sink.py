@@ -13,6 +13,7 @@ _BLOCK_Q = 16
 @triton.jit(
     do_not_specialize=[
         "seq_len",
+        "n_q_tiles",
         "heads",
         "stride_ob",
         "stride_oh",
@@ -31,6 +32,7 @@ def _attention_sink_transpose_fwd_kernel(
     sinks_ptr,
     y_ptr,
     seq_len,
+    n_q_tiles,
     heads,
     head_dim,
     stride_ob,
@@ -45,8 +47,9 @@ def _attention_sink_transpose_fwd_kernel(
     BLOCK_Q: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid_bh = tl.program_id(0).to(tl.int64)
-    pid_q = tl.program_id(1).to(tl.int64)
+    pid = tl.program_id(0).to(tl.int64)
+    pid_bh = pid // n_q_tiles
+    pid_q = pid - pid_bh * n_q_tiles
     b = pid_bh // heads
     h = pid_bh - b * heads
 
@@ -73,6 +76,7 @@ def _attention_sink_transpose_fwd_kernel(
 @triton.jit(
     do_not_specialize=[
         "seq_len",
+        "n_q_tiles",
         "heads",
         "stride_dyb",
         "stride_dyq",
@@ -97,6 +101,7 @@ def _attention_sink_transpose_bwd_kernel(
     dlse_ptr,
     dsinks_ptr,
     seq_len,
+    n_q_tiles,
     heads,
     head_dim,
     stride_dyb,
@@ -114,8 +119,9 @@ def _attention_sink_transpose_bwd_kernel(
     BLOCK_Q: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid_bh = tl.program_id(0).to(tl.int64)
-    pid_q = tl.program_id(1).to(tl.int64)
+    pid = tl.program_id(0).to(tl.int64)
+    pid_bh = pid // n_q_tiles
+    pid_q = pid - pid_bh * n_q_tiles
     b = pid_bh // heads
     h = pid_bh - b * heads
 
@@ -151,6 +157,7 @@ def _attention_sink_transpose_bwd_kernel(
 @triton.jit(
     do_not_specialize=[
         "seq_len",
+        "n_q_tiles",
         "far_offset",
         "heads",
         "stride_onb",
@@ -178,6 +185,7 @@ def _combine_near_far_sinks_fwd_kernel(
     sinks_ptr,
     y_ptr,
     seq_len,
+    n_q_tiles,
     far_offset,
     heads,
     head_dim,
@@ -199,8 +207,9 @@ def _combine_near_far_sinks_fwd_kernel(
     BLOCK_Q: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid_bh = tl.program_id(0).to(tl.int64)
-    pid_q = tl.program_id(1).to(tl.int64)
+    pid = tl.program_id(0).to(tl.int64)
+    pid_bh = pid // n_q_tiles
+    pid_q = pid - pid_bh * n_q_tiles
     b = pid_bh // heads
     h = pid_bh - b * heads
 
@@ -250,6 +259,7 @@ def _combine_near_far_sinks_fwd_kernel(
 @triton.jit(
     do_not_specialize=[
         "seq_len",
+        "n_q_tiles",
         "far_offset",
         "heads",
         "stride_dyb",
@@ -285,6 +295,7 @@ def _combine_near_far_sinks_bwd_kernel(
     dlf_ptr,
     dsinks_ptr,
     seq_len,
+    n_q_tiles,
     far_offset,
     heads,
     head_dim,
@@ -309,8 +320,9 @@ def _combine_near_far_sinks_bwd_kernel(
     BLOCK_Q: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid_bh = tl.program_id(0).to(tl.int64)
-    pid_q = tl.program_id(1).to(tl.int64)
+    pid = tl.program_id(0).to(tl.int64)
+    pid_bh = pid // n_q_tiles
+    pid_q = pid - pid_bh * n_q_tiles
     b = pid_bh // heads
     h = pid_bh - b * heads
     far_len = seq_len - far_offset
@@ -391,12 +403,14 @@ class _FusedAttentionSinkTranspose(torch.autograd.Function):
         y = torch.empty((batch, seq_len, heads, head_dim), device=out.device, dtype=out.dtype)
         if batch * seq_len > 0:
             block_d = _sink_block_d(head_dim)
-            _attention_sink_transpose_fwd_kernel[(batch * heads, triton.cdiv(seq_len, _BLOCK_Q))](
+            n_q_tiles = triton.cdiv(seq_len, _BLOCK_Q)
+            _attention_sink_transpose_fwd_kernel[(batch * heads * n_q_tiles,)](
                 out,
                 lse,
                 sinks,
                 y,
                 seq_len,
+                n_q_tiles,
                 heads,
                 head_dim,
                 out.stride(0),
@@ -426,7 +440,8 @@ class _FusedAttentionSinkTranspose(torch.autograd.Function):
         dsinks = torch.empty((batch, heads, seq_len, 1), device=sinks.device, dtype=sinks.dtype)
         if batch * seq_len > 0:
             block_d = _sink_block_d(head_dim)
-            _attention_sink_transpose_bwd_kernel[(batch * heads, triton.cdiv(seq_len, _BLOCK_Q))](
+            n_q_tiles = triton.cdiv(seq_len, _BLOCK_Q)
+            _attention_sink_transpose_bwd_kernel[(batch * heads * n_q_tiles,)](
                 grad_y,
                 out,
                 lse,
@@ -435,6 +450,7 @@ class _FusedAttentionSinkTranspose(torch.autograd.Function):
                 dlse,
                 dsinks,
                 seq_len,
+                n_q_tiles,
                 heads,
                 head_dim,
                 grad_y.stride(0),
@@ -479,7 +495,8 @@ class _FusedCombineNearFarSinks(torch.autograd.Function):
         y = torch.empty((batch, seq_len, heads, head_dim), device=out_near.device, dtype=out_near.dtype)
         if batch * seq_len > 0:
             block_d = _sink_block_d(head_dim)
-            _combine_near_far_sinks_fwd_kernel[(batch * heads, triton.cdiv(seq_len, _BLOCK_Q))](
+            n_q_tiles = triton.cdiv(seq_len, _BLOCK_Q)
+            _combine_near_far_sinks_fwd_kernel[(batch * heads * n_q_tiles,)](
                 out_near,
                 lse_near,
                 out_far,
@@ -487,6 +504,7 @@ class _FusedCombineNearFarSinks(torch.autograd.Function):
                 sinks,
                 y,
                 seq_len,
+                n_q_tiles,
                 far_offset,
                 heads,
                 head_dim,
@@ -528,7 +546,8 @@ class _FusedCombineNearFarSinks(torch.autograd.Function):
         dsinks = torch.empty((batch, heads, seq_len, 1), device=sinks.device, dtype=sinks.dtype)
         if batch * seq_len > 0:
             block_d = _sink_block_d(head_dim)
-            _combine_near_far_sinks_bwd_kernel[(batch * heads, triton.cdiv(seq_len, _BLOCK_Q))](
+            n_q_tiles = triton.cdiv(seq_len, _BLOCK_Q)
+            _combine_near_far_sinks_bwd_kernel[(batch * heads * n_q_tiles,)](
                 grad_y,
                 out_near,
                 lse_near,
@@ -541,6 +560,7 @@ class _FusedCombineNearFarSinks(torch.autograd.Function):
                 dlse_far,
                 dsinks,
                 seq_len,
+                n_q_tiles,
                 far_offset,
                 heads,
                 head_dim,

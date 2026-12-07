@@ -25,7 +25,9 @@ from halo.kernels.frozen_head_loss import warm_frozen_head_loss_kernels
 from halo.kernels.inkling2_gates import warm_inkling2_gate_kernels
 from halo.kernels.l2_clip import warm_l2_clip_kernels
 from halo.kernels.short_convolution import warm_short_convolution_kernels
-from halo.models.attention.fa4_entry_points import fa4_deterministic_requested, load_fa4_func
+from halo.models.attention.fa4_entry_points import flash_attention_deterministic, load_fa4_func
+from halo.models.attention.layout import positions_restart
+from halo.models.attention.tensor_memo import cached_on_tensor
 from halo.models.introspection.config_access import text_config
 
 logger = logging.getLogger(__name__)
@@ -80,7 +82,7 @@ def _fa4_far_supported(device: torch.device, dtype: torch.dtype, head_dim: int) 
         return False
     if torch.are_deterministic_algorithms_enabled():
         return False
-    return not fa4_deterministic_requested()
+    return not flash_attention_deterministic()
 
 
 def _flex_attention_batched(*args, **kwargs):
@@ -120,23 +122,9 @@ class _WarmupCall(NamedTuple):
     scaling: float
 
 
-def tensor_version(tensor: torch.Tensor) -> int | None:
-    """Return ``tensor._version`` for normal tensors, or ``None`` for inference tensors (which track no version)."""
-    return None if tensor.is_inference() else tensor._version
-
-
 def positions_have_restart(position_ids: torch.Tensor) -> bool:
-    """Cached per-tensor restart check, invalidated on in-place mutation and bypassed for inference tensors.
-    Inlined rather than importing ``segment_markers.positions_restart`` (which imports ``family_specs`` -> here)."""
-    version = tensor_version(position_ids)
-    if version is None:
-        return bool((position_ids[..., 1:] == 0).any())
-    cached = getattr(position_ids, _RESTARTS_ATTR, None)
-    if cached is not None and cached[0] == version:
-        return cached[1]
-    restarts = bool((position_ids[..., 1:] == 0).any())
-    setattr(position_ids, _RESTARTS_ATTR, (version, restarts))
-    return restarts
+    """Cached per-tensor restart check, invalidated on in-place mutation and bypassed in inference mode."""
+    return cached_on_tensor(position_ids, _RESTARTS_ATTR, None, lambda: positions_restart(position_ids))
 
 
 def _first_keys(position_ids: torch.Tensor, window: int | None, batch: int, length: int) -> torch.Tensor:
@@ -167,72 +155,47 @@ def _row_block_masks(
 ) -> list[BlockMask]:
     """One mask per batch row, each over ``max(length, _MIN_ROW_LENGTH)`` tokens: a padding token past ``length``
     reaches itself alone. ``position_ids`` is ``[batch, seq]`` or one ``[1, seq]`` row every batch row shares."""
-    pos_version = tensor_version(position_ids)
-    pad_version = None if padding_mask is None else tensor_version(padding_mask)
-    key = (window, batch, length)
-    cache: dict | None = None
-    if pos_version is not None and (padding_mask is None or pad_version is not None):
-        cached = getattr(position_ids, _BLOCK_MASKS_ATTR, None)
-        if cached is None or cached[0] != pos_version:
-            cache = {}
-            setattr(position_ids, _BLOCK_MASKS_ATTR, (pos_version, cache))
-        else:
-            cache = cached[1]
-        entry = cache.get(key)
-        if entry is not None and entry[0] is padding_mask and entry[1] == pad_version:
-            return entry[2]
 
-    first = _first_keys(position_ids, window, batch, length)
-    if padding_mask is None:
-        valid = torch.ones(batch, length, dtype=torch.int32, device=first.device)
-    else:
-        valid = padding_mask.bool().to(torch.int32)
-    if length < _MIN_ROW_LENGTH:
-        tail = torch.arange(length, _MIN_ROW_LENGTH, device=first.device, dtype=first.dtype)
-        first = torch.cat([first, tail.expand(batch, -1)], dim=-1)
-        valid = torch.nn.functional.pad(valid, (0, _MIN_ROW_LENGTH - length), value=1)
-    # Each row's bounds as tensors of their own: the compiled graph guards on the batch size of a view's base.
-    block_masks = [
-        _row_block_mask(row_first.clone(), row_valid.clone())
-        for row_first, row_valid in zip(first, valid, strict=True)
-    ]
-    if cache is not None:
-        cache[key] = (padding_mask, pad_version, block_masks)
-    return block_masks
+    def _build() -> list[BlockMask]:
+        first = _first_keys(position_ids, window, batch, length)
+        if padding_mask is None:
+            valid = torch.ones(batch, length, dtype=torch.int32, device=first.device)
+        else:
+            valid = padding_mask.bool().to(torch.int32)
+        if length < _MIN_ROW_LENGTH:
+            tail = torch.arange(length, _MIN_ROW_LENGTH, device=first.device, dtype=first.dtype)
+            first = torch.cat([first, tail.expand(batch, -1)], dim=-1)
+            valid = torch.nn.functional.pad(valid, (0, _MIN_ROW_LENGTH - length), value=1)
+        # Each row's bounds as tensors of their own: the compiled graph guards on the batch size of a view's base.
+        return [
+            _row_block_mask(row_first.clone(), row_valid.clone())
+            for row_first, row_valid in zip(first, valid, strict=True)
+        ]
+
+    return cached_on_tensor(
+        position_ids, _BLOCK_MASKS_ATTR, (window, batch, length), _build, extra_tensors=(padding_mask,)
+    )
 
 
 def _shared_block_mask(position_ids: torch.Tensor, window: int | None, length: int) -> BlockMask:
     """One ``B=None`` block mask broadcast across every row of an unpadded batch sharing a ``[1, seq]``
     ``position_ids``."""
-    pos_version = tensor_version(position_ids)
-    key = (window, length)
-    cache: dict | None = None
-    if pos_version is not None:
-        cached = getattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, None)
-        if cached is None or cached[0] != pos_version:
-            cache = {}
-            setattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, (pos_version, cache))
-        else:
-            cache = cached[1]
-        mask = cache.get(key)
-        if mask is not None:
-            return mask
 
-    first = _first_keys(position_ids, window, 1, length)[0]
-    if length < _MIN_ROW_LENGTH:
-        tail = torch.arange(length, _MIN_ROW_LENGTH, device=first.device, dtype=first.dtype)
-        first = torch.cat([first, tail], dim=-1)
-    eff_len = first.shape[0]
-    first = first.clone()
+    def _build() -> BlockMask:
+        first = _first_keys(position_ids, window, 1, length)[0]
+        if length < _MIN_ROW_LENGTH:
+            tail = torch.arange(length, _MIN_ROW_LENGTH, device=first.device, dtype=first.dtype)
+            first = torch.cat([first, tail], dim=-1)
+        eff_len = first.shape[0]
+        first = first.clone()
 
-    def mask_mod(b, h, q_idx, kv_idx):
-        return (kv_idx <= q_idx) & (kv_idx >= first[q_idx])
+        def mask_mod(b, h, q_idx, kv_idx):
+            return (kv_idx <= q_idx) & (kv_idx >= first[q_idx])
 
-    with torch.no_grad(), torch.autocast(first.device.type, enabled=False):
-        mask = _compiled_block_mask(mask_mod, B=None, H=None, Q_LEN=eff_len, KV_LEN=eff_len, device=first.device)
-    if cache is not None:
-        cache[key] = mask
-    return mask
+        with torch.no_grad(), torch.autocast(first.device.type, enabled=False):
+            return _compiled_block_mask(mask_mod, B=None, H=None, Q_LEN=eff_len, KV_LEN=eff_len, device=first.device)
+
+    return cached_on_tensor(position_ids, _SHARED_BLOCK_MASKS_ATTR, (window, length), _build)
 
 
 def _relative_score_mod(position_bias: torch.Tensor):
@@ -595,7 +558,7 @@ def warm_inkling2_relative_flex_kernels(
             for win in sorted(call_windows.get(call, {None}), key=lambda v: -1 if v is None else v):
                 warm_shapes = ((1, 2 * span), (2, 2 * span), (2, 2 * span + 3))
                 if win is None and call.extent + 1 >= _MIN_ROW_LENGTH:
-                    warm_shapes = ((1, call.extent + 1), *warm_shapes)
+                    warm_shapes = ((1, call.extent + 1), (2, call.extent + 1), *warm_shapes)
                 for warm_batch, warm_seq in warm_shapes:
                     warm_pos = torch.arange(warm_seq, device=device).unsqueeze(0)
                     for records_grad in (True, False):

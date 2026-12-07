@@ -309,8 +309,8 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         elif inputs.get("return_dict") is False or (
             inputs.get("return_dict") is None
             and (
-                getattr(entry.base.config, "use_return_dict", True) is False
-                or getattr(getattr(entry.backbone, "config", None), "use_return_dict", True) is False
+                not getattr(entry.base.config, "use_return_dict", True)
+                or not getattr(getattr(entry.backbone, "config", None), "use_return_dict", True)
             )
         ):
             reason = "return_dict_false"
@@ -392,8 +392,14 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 use_chunked_ce=True,
                 return_entropy=True,
             )
+            with torch.no_grad():
+                valid_mask = shift_labels != LABEL_IGNORE_INDEX
+                valid_count = valid_mask.sum()
+                token_accuracy = ((predicted_tokens == shift_labels) & valid_mask).sum().float() / valid_count.clamp(
+                    min=1
+                )
             if mean_entropy is not None:
-                if id(entry.base) not in self._sft_fused_head_active_logged:
+                if id(entry.base) not in self._sft_fused_head_active_logged and valid_count.item() > 0:
                     self._sft_fused_head_active_logged.add(id(entry.base))
                     if is_global_main_process():
                         logger.info(
@@ -402,9 +408,17 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                             type(entry.base).__name__,
                         )
             else:
-                self._log_fused_head_miss_once(
-                    entry, f"runtime_liger_fallback_{shift_hidden.dtype}_{entry.head.weight.dtype}"
-                )
+                reason = f"runtime_liger_fallback_{shift_hidden.dtype}_{entry.head.weight.dtype}"
+                key = (id(entry.base), reason)
+                if key not in self._sft_fused_head_miss_logged:
+                    self._sft_fused_head_miss_logged.add(key)
+                    if is_global_main_process():
+                        logger.info(
+                            "Frozen-head chunked cross-entropy fell back to Liger FLCE (without entropy) on %s (%s) "
+                            "inside the redirected backbone forward.",
+                            type(entry.base).__name__,
+                            reason,
+                        )
             if use_num_items:
                 denom = (
                     num_items_in_batch.to(loss.device).clamp(min=1)
@@ -412,12 +426,6 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                     else max(num_items_in_batch, 1)
                 )
                 loss = loss / denom * self._hf_loss_scale()
-            with torch.no_grad():
-                valid_mask = shift_labels != LABEL_IGNORE_INDEX
-                valid_count = valid_mask.sum()
-                token_accuracy = ((predicted_tokens == shift_labels) & valid_mask).sum().float() / valid_count.clamp(
-                    min=1
-                )
             output = LigerMoeCausalLMOutputWithPast(
                 loss=loss,
                 aux_loss=None,

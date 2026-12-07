@@ -491,3 +491,8 @@ def compressed_layer_types(config) -> list[str]:
 def declares_linear_layer_groups(config) -> bool:
     """The last layer of each group is softmax attention, so a group of one holds no linear-attention layer."""
     return (get_config_field(config, "layer_group_size") or 0) > 1
+
+
+def positions_restart(position_ids: torch.Tensor) -> bool:
+    """transformers' own test for a packed row (``_is_packed_sequence``), where its flash path goes varlen."""
+    return bool((position_ids[..., 1:] == 0).any())

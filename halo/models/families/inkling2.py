@@ -4,6 +4,7 @@ stop at the start of each packed document, and fused Triton kernels for attentio
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 
@@ -23,11 +24,8 @@ from halo.kernels.inkling2_gates import (
 )
 from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
 from halo.kernels.short_convolution import fused_dynamic_short_conv_k4, fused_static_short_conv_k4
-from halo.models.attention.inkling2_relative_flex import (
-    INKLING2_RELATIVE_FLEX,
-    positions_have_restart,
-    tensor_version,
-)
+from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX, positions_have_restart
+from halo.models.attention.tensor_memo import cached_on_tensor
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
 from halo.models.upstream.upstream_guard import takes_legacy_cache_names, verify_upstream_parameters
@@ -40,11 +38,44 @@ UPSTREAM_BLOCK_ATTENTION_RESIDUAL_FORWARD = inkling2_modeling.Inkling2BlockAtten
 UPSTREAM_LOOP_GET_RELATIVE_DISTANCE = inkling2_loop_modeling.get_relative_distance
 UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual.forward
 _upstream_decoder_layer_forwards: dict[type, object] = {}
+_upstream_patched_forwards: dict[type, object] = {}
+_applied_patched_forwards: dict[type, object] = {}
 
 
 def upstream_decoder_layer_forward(layer_cls: type):
     """Return the saved upstream ``forward`` for a patched Inkling 2 decoder layer class, if recorded."""
     return _upstream_decoder_layer_forwards.get(layer_cls)
+
+
+def _reference_message_gate_forward(self, hidden_states: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
+    """Pure-PyTorch reference matching base Halo's dtype-safe ``Inkling2LoopMessageGate`` forward (no Triton)."""
+    hidden_states, message = hidden_states.float(), message.float()
+    gate_hidden_states = torch.cat([self.norm(hidden_states), self.norm(message)], dim=-1)
+    gate_hidden_states = self.down_proj(gate_hidden_states.to(self.down_proj.weight.dtype)).float()
+    forget_gate = torch.tanh(_gate_projection(self.forget_gate_proj, gate_hidden_states).float())
+    message_gate = torch.tanh(_gate_projection(self.message_gate_proj, gate_hidden_states).float())
+    return (1 - forget_gate) * hidden_states + message_gate * message
+
+
+def _record_and_patch(target_cls: type, new_forward, *, reference_forward=None) -> None:
+    """Record the pre-patch (or dtype-safe pure-PyTorch reference) ``forward`` before patching ``target_cls``."""
+    raw_current = getattr(target_cls.forward, "__wrapped__", target_cls.forward)
+    _upstream_patched_forwards.setdefault(target_cls, raw_current if reference_forward is None else reference_forward)
+    _applied_patched_forwards[target_cls] = new_forward
+    patch_layer_forward(target_cls, new_forward)
+
+
+@contextlib.contextmanager
+def unpatched_inkling2_forwards():
+    """Temporarily restore every optimization-patched Inkling 2 class ``forward`` to its pure-PyTorch upstream or
+    base-Halo reference so parity tests compare against an independent unpatched decoder stack."""
+    try:
+        for cls, ref_fwd in _upstream_patched_forwards.items():
+            patch_layer_forward(cls, ref_fwd)
+        yield
+    finally:
+        for cls, patched_fwd in _applied_patched_forwards.items():
+            patch_layer_forward(cls, patched_fwd)
 
 
 # Set on the forward's ``position_ids``: per kernel size, the convolution taps that cross a document start, and
@@ -134,25 +165,14 @@ def _gated_output_projection_forward(self, attn_output: torch.Tensor, hidden_sta
 
 
 def _cached_log_scale_tau(position_ids: torch.Tensor, alpha: float, n_floor: float) -> torch.Tensor:
-    """Cache the fp32 positional log-scale vector on ``position_ids``, invalidated on in-place mutation and bypassed
-    for inference tensors."""
-    version = tensor_version(position_ids)
-    if version is None:
+    """Cache the fp32 positional log-scale vector on ``position_ids``, invalidated on mutation and bypassed in
+    inference mode."""
+
+    def _build() -> torch.Tensor:
         with torch.no_grad():
             return (1.0 + alpha * torch.log(((position_ids + 1).float() / n_floor).clamp(min=1.0))).contiguous()
-    cached = getattr(position_ids, _LOG_SCALE_TAU_ATTR, None)
-    if cached is None or cached[0] != version:
-        cache: dict = {}
-        setattr(position_ids, _LOG_SCALE_TAU_ATTR, (version, cache))
-    else:
-        cache = cached[1]
-    key = (alpha, n_floor)
-    tau = cache.get(key)
-    if tau is None:
-        with torch.no_grad():
-            tau = (1.0 + alpha * torch.log(((position_ids + 1).float() / n_floor).clamp(min=1.0))).contiguous()
-        cache[key] = tau
-    return tau
+
+    return cached_on_tensor(position_ids, _LOG_SCALE_TAU_ATTR, (alpha, n_floor), _build)
 
 
 def _l2_clip_forward(upstream):
@@ -486,30 +506,20 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
 
 def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[int, torch.Tensor], ...]:
     """Per lag, the tokens of a one-row ``position_ids`` whose tap at that lag reaches into the previous document:
-    ``position < lag <= token index``. Empty on a row holding one document; invalidated on in-place mutation and
-    bypassed for inference tensors."""
-    version = tensor_version(position_ids)
-    cache: dict | None = None
-    if version is not None:
-        cached = getattr(position_ids, _CROSSING_TAPS_ATTR, None)
-        if cached is None or cached[0] != version:
-            cache = {}
-            setattr(position_ids, _CROSSING_TAPS_ATTR, (version, cache))
-        else:
-            cache = cached[1]
-        if kernel_size in cache:
-            return cache[kernel_size]
-    positions = position_ids[0]
-    index = torch.arange(positions.shape[0], device=positions.device)
-    taps = []
-    for lag in range(1, kernel_size):
-        tokens = torch.nonzero((positions < lag) & (index >= lag)).squeeze(-1)
-        if tokens.numel():
-            taps.append((lag, tokens))
-    result = tuple(taps)
-    if cache is not None:
-        cache[kernel_size] = result
-    return result
+    ``position < lag <= token index``. Empty on a row holding one document; invalidated on mutation and bypassed in
+    inference mode."""
+
+    def _build() -> tuple[tuple[int, torch.Tensor], ...]:
+        positions = position_ids[0]
+        index = torch.arange(positions.shape[0], device=positions.device)
+        taps = []
+        for lag in range(1, kernel_size):
+            tokens = torch.nonzero((positions < lag) & (index >= lag)).squeeze(-1)
+            if tokens.numel():
+                taps.append((lag, tokens))
+        return tuple(taps)
+
+    return cached_on_tensor(position_ids, _CROSSING_TAPS_ATTR, kernel_size, _build)
 
 
 def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tuple[int, torch.Tensor], ...]:
@@ -591,8 +601,9 @@ def _short_convolution_forward(upstream):
             if lag == 0:
                 out = out + context * w_lag
             else:
-                valid = (positions[lag:] >= lag).to(out.dtype).unsqueeze(0).unsqueeze(-1)
-                out[:, lag:, :] = out[:, lag:, :] + (context[:, :-lag, :] * valid) * w_lag
+                valid = (positions[lag:] >= lag).unsqueeze(0).unsqueeze(-1)
+                src = torch.where(valid, context[:, :-lag, :], 0.0)
+                out[:, lag:, :] = out[:, lag:, :] + src * w_lag
         if self.conv1d.bias is not None:
             out = out + self.conv1d.bias.float()
         out = (out + residual) / math.sqrt(kernel_size + 1)
@@ -649,14 +660,14 @@ def _dynamic_short_convolution_forward(upstream):
         weights = self.static_weight.float().T.view(self.num_heads, -1, kernel_size) + dynamic_weights
         # The tap at lag l reads the token l back, which is in this token's document only while l <= its position.
         positions = self.document_positions[0]
-        reach = positions[:, None] >= torch.arange(kernel_size, device=positions.device)
-        weights = weights * reach[None, :, None, None, :]
+        reach = (positions[:, None] >= torch.arange(kernel_size, device=positions.device))[None, :, None, None, :]
 
         residual = hidden_states.float()
         context = inkling2_modeling.apply_mask_to_padding_states(residual, conv_mask).transpose(1, 2)
         context = F.pad(context, (kernel_size - 1, 0))
         windows = context.unfold(-1, kernel_size, 1).flip(-1).transpose(1, 2)
         windows = windows.reshape(batch_size, seq_len, self.num_heads, -1, kernel_size)
+        windows = torch.where(reach, windows, 0.0)
         out = (windows * weights).sum(-1).reshape(batch_size, seq_len, hidden_size)
         return ((out + residual) / math.sqrt(2 * kernel_size + 1)).to(input_dtype)
 
@@ -748,19 +759,17 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     )
     patch_layer_forward(router, _router_forward)
     modeling.get_relative_distance = _relative_distance_forward(upstream["relative_distance"])
-    patch_layer_forward(cls("UnweightedRMSNorm"), _unweighted_rms_norm_forward)
-    patch_layer_forward(cls("GatedOutputProjection"), _gated_output_projection_forward)
-    patch_layer_forward(cls("L2Clip"), _l2_clip_forward(cls("L2Clip").forward))
-    patch_layer_forward(cls("ScaledL2Clip"), _scaled_l2_clip_forward(cls("ScaledL2Clip").forward))
-    patch_layer_forward(cls("LogScaledL2Clip"), _log_scaled_l2_clip_forward(cls("LogScaledL2Clip").forward))
-    patch_layer_forward(cls("QueryProjection"), _query_projection_forward)
-    patch_layer_forward(cls("KeyValueProjection"), _key_value_projection_forward(cls("KeyValueProjection").forward))
-    patch_layer_forward(cls("BlockAttentionResidual"), _block_attention_residual_forward)
-    patch_layer_forward(
-        cls("RelativePositionBias"), _relative_position_bias_forward(upstream["relative_position_bias"])
-    )
-    patch_layer_forward(cls("ShortConvolution"), _short_convolution_forward(upstream["short_convolution"]))
-    patch_layer_forward(
+    _record_and_patch(cls("UnweightedRMSNorm"), _unweighted_rms_norm_forward)
+    _record_and_patch(cls("GatedOutputProjection"), _gated_output_projection_forward)
+    _record_and_patch(cls("L2Clip"), _l2_clip_forward(cls("L2Clip").forward))
+    _record_and_patch(cls("ScaledL2Clip"), _scaled_l2_clip_forward(cls("ScaledL2Clip").forward))
+    _record_and_patch(cls("LogScaledL2Clip"), _log_scaled_l2_clip_forward(cls("LogScaledL2Clip").forward))
+    _record_and_patch(cls("QueryProjection"), _query_projection_forward)
+    _record_and_patch(cls("KeyValueProjection"), _key_value_projection_forward(cls("KeyValueProjection").forward))
+    _record_and_patch(cls("BlockAttentionResidual"), _block_attention_residual_forward)
+    _record_and_patch(cls("RelativePositionBias"), _relative_position_bias_forward(upstream["relative_position_bias"]))
+    _record_and_patch(cls("ShortConvolution"), _short_convolution_forward(upstream["short_convolution"]))
+    _record_and_patch(
         cls("DynamicShortConvolution"), _dynamic_short_convolution_forward(upstream["dynamic_short_convolution"])
     )
     for name in decoder_layers:
@@ -773,7 +782,7 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
             f"_decoder_layer_forward({prefix}{name})",
         )
         _upstream_decoder_layer_forwards[layer] = layer.forward
-        patch_layer_forward(layer, _decoder_layer_forward(layer.forward, is_full=is_full, is_loop=is_loop))
+        _record_and_patch(layer, _decoder_layer_forward(layer.forward, is_full=is_full, is_loop=is_loop))
 
 
 def apply_inkling2_patches() -> None:
@@ -794,8 +803,8 @@ def apply_inkling2_patches() -> None:
         ("SlidingDecoderLayer", "FullDecoderLayer", "SlidingLoopDecoderLayer", "FullLoopDecoderLayer"),
     )
     if message_residual.forward is not _message_attention_residual_forward:
-        patch_layer_forward(message_residual, _message_attention_residual_forward)
-        patch_layer_forward(message_gate, _message_gate_forward)
+        _record_and_patch(message_residual, _message_attention_residual_forward)
+        _record_and_patch(message_gate, _message_gate_forward, reference_forward=_reference_message_gate_forward)
     # A later pass hands each looped layer its messages as an fp32 positional input, which one process keeps fp32. The
     # FSDP2 wrap's forward-input cast would round them to the run dtype at every looped layer, so it is left off.
     for name in ("SlidingLoopDecoderLayer", "FullLoopDecoderLayer"):

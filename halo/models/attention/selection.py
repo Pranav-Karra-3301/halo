@@ -15,6 +15,7 @@ from transformers.utils import is_flash_attn_2_available
 
 from halo.hardware import is_blackwell_gpu, is_hopper_gpu, supports_flash_attention
 from halo.kernels.jit_cache import ensure_fa4_kernel_cache_env
+from halo.models.attention import fa4_entry_points
 from halo.models.attention.gpt_oss_sinks import (
     RESOLVED_SINKS_RESET_ATTR,
     SINK_CARRYING_ATTN_HINT,
@@ -59,7 +60,7 @@ FLASH_MAX_HEAD_DIM = 256
 # The query/key head width flash-attn-4 trains on its dedicated SM100/SM110 2-CTA backward kernel.
 FA4_DEDICATED_HEAD_DIM = 256
 # transformers' switch for its flash kernels' ``deterministic`` argument; ``full_determinism`` sets it.
-FLASH_ATTENTION_DETERMINISTIC_ENV = "FLASH_ATTENTION_DETERMINISTIC"
+FLASH_ATTENTION_DETERMINISTIC_ENV = fa4_entry_points.FLASH_ATTENTION_DETERMINISTIC_ENV
 _KERNELS_DROPPING_ATTENTION_DROPOUT = ("flash_attention_3", "flash_attention_4")
 _ATTENTION_CLASS_TABLE_SUFFIX = "_ATTENTION_CLASSES"
 
@@ -203,7 +204,7 @@ def flash_attention_2_in_place_of_fa4(reason: str) -> str:
 
 def flash_attention_deterministic() -> bool:
     """By transformers' own read of the variable: only ``"1"`` turns it on."""
-    return os.environ.get(FLASH_ATTENTION_DETERMINISTIC_ENV, "0") == "1"
+    return fa4_entry_points.flash_attention_deterministic()
 
 
 def enable_flash_attention_deterministic() -> None:

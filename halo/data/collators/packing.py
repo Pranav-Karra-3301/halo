@@ -26,9 +26,9 @@ from halo.data.turn_markers import (
     warn_if_pad_equals_eos,
 )
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
+from halo.models.attention.layout import positions_restart
 from halo.models.segment_markers import (
     SegmentMarkers,
-    positions_restart,
     segment_marker_kwargs,
     single_row_varlen_kwargs,
 )

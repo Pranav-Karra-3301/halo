@@ -15,6 +15,7 @@ from halo.models.attention.layout import (
     declares_linear_layer_groups,
     has_gated_delta_net_layers,
     has_linear_attention_layers,
+    positions_restart,
 )
 from halo.models.introspection.config_access import config_sources, model_type_matches
 from halo.models.moe.family_specs import find_moe_family_spec_for_config
@@ -221,11 +222,6 @@ def document_starts(seq_idx: torch.Tensor | None, batch: int, length: int, devic
 def flattened_document_positions(attention_mask: torch.Tensor) -> torch.Tensor:
     """Each row's real tokens become one document, counted from 0 wherever the row's padding sat."""
     return (attention_mask.cumsum(dim=1) - 1)[attention_mask.bool()].unsqueeze(0)
-
-
-def positions_restart(position_ids: torch.Tensor) -> bool:
-    """transformers' own test for a packed row (``_is_packed_sequence``), where its flash path goes varlen."""
-    return bool((position_ids[..., 1:] == 0).any())
 
 
 def segment_marker_kwargs(position_ids: torch.Tensor, markers: SegmentMarkers) -> dict[str, torch.Tensor | int]:

@@ -556,12 +556,33 @@ def test_inference_mode_prefill_and_decode(family):
             # Prefill with KV cache + 1-token decode step under inference_mode.
             prefill = model(input_ids=ids_unpacked[:1, :-1], use_cache=True)
             cache = getattr(prefill, "past_key_values", None)
-            if cache is not None:
-                dec = model(input_ids=ids_unpacked[:1, -1:], past_key_values=cache, use_cache=True)
-                assert torch.isfinite(dec.logits).all()
+            assert cache is not None, "premise: prefill with use_cache=True must return a KV cache"
+            dec = model(input_ids=ids_unpacked[:1, -1:], past_key_values=cache, use_cache=True)
+            assert torch.isfinite(dec.logits).all()
     real = pad_mask.bool()
     assert _gap(flex_padded[real], eager_padded[real]) < TOLERANCE
     assert _gap(flex_packed, eager_packed) < TOLERANCE
+
+    # Ordinary position_ids used first inside inference_mode() must NOT cache inference-derived tensors that
+    # would later fail save_for_backward when the same position_ids tensor is reused in training mode.
+    ordinary_pos = _packed_positions()
+    with torch.inference_mode():
+        assert kernel.positions_have_restart(ordinary_pos) is True
+        assert kernel._row_block_masks(ordinary_pos, None, 16, 1, ordinary_pos.shape[1])
+        assert kernel._shared_block_mask(ordinary_pos, None, ordinary_pos.shape[1])
+        assert crossing_taps(ordinary_pos, 4)
+        tau_inf = _cached_log_scale_tau(ordinary_pos, 0.1, 16.0)
+        assert tau_inf.is_inference()
+    assert not hasattr(ordinary_pos, kernel._BLOCK_MASKS_ATTR)
+    assert not hasattr(ordinary_pos, kernel._SHARED_BLOCK_MASKS_ATTR)
+    tau_train = _cached_log_scale_tau(ordinary_pos, 0.1, 16.0)
+    assert not tau_train.is_inference()
+    model.train()
+    model.config._attn_implementation = INKLING2_RELATIVE_FLEX
+    with kernel_on_cpu():
+        out = model(input_ids=ids_packed, position_ids=ordinary_pos, use_cache=False).logits
+    out.sum().backward()
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
 
 
 def test_same_key_inplace_position_ids_and_padding_mask_invalidation():
@@ -614,7 +635,7 @@ def test_fa4_far_supported_gates(monkeypatch):
     cuda_dev = torch.device("cuda", 0)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (10, 0))
     monkeypatch.setattr(torch, "are_deterministic_algorithms_enabled", lambda: False)
-    monkeypatch.setattr(kernel, "fa4_deterministic_requested", lambda: False)
+    monkeypatch.setattr(kernel, "flash_attention_deterministic", lambda: False)
     assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is True
     assert kernel._fa4_far_supported(cuda_dev, torch.float16, 64) is True
     assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 256) is False
@@ -630,7 +651,7 @@ def test_fa4_far_supported_gates(monkeypatch):
     assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is False
     monkeypatch.setattr(torch, "are_deterministic_algorithms_enabled", lambda: False)
 
-    monkeypatch.setattr(kernel, "fa4_deterministic_requested", lambda: True)
+    monkeypatch.setattr(kernel, "flash_attention_deterministic", lambda: True)
     assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is False
 
 

@@ -302,6 +302,10 @@ def check_batched_bf16_and_near_far_parity() -> None:
 
         return _wrapped
 
+    is_sm100 = torch.cuda.get_device_capability(DEV)[0] >= 10
+    if is_sm100:
+        assert real_load_fa4() is not None, "expected flash_attn.cute FA4 to be available on Blackwell image"
+
     with mock.patch.object(flex_kernel, "load_fa4_func", _counting_load_fa4):
         for window in (extent, None):
             before = fa4_calls
@@ -312,7 +316,7 @@ def check_batched_bf16_and_near_far_parity() -> None:
             (out_b * go).sum().backward()
             if window is not None:
                 assert fa4_calls == before, "sliding window must veto FA4 far pass"
-            elif torch.cuda.get_device_capability(DEV)[0] >= 10 and real_load_fa4() is not None:
+            elif is_sm100:
                 assert fa4_calls > before, "expected Near+Far FA4 on SM100+ full L > extent"
 
             outs_r, dqs, dks, dvs, drs, dss = [], [], [], [], [], []
@@ -355,7 +359,7 @@ def check_batched_bf16_and_near_far_parity() -> None:
             (out_f * go[:1, :edge_len]).sum().backward()
             if edge_len <= extent:
                 assert fa4_calls == before, f"L={edge_len} <= extent must veto FA4"
-            elif torch.cuda.get_device_capability(DEV)[0] >= 10 and real_load_fa4() is not None:
+            elif is_sm100:
                 assert fa4_calls > before, f"L={edge_len} > extent must take Near+Far FA4 on SM100+"
             for name, got, ref in (
                 ("out", out_f, out_e),
@@ -384,13 +388,44 @@ def check_batched_bf16_and_near_far_parity() -> None:
         assert fa4_calls == before, "head_dim=256 must veto FA4"
         assert all(torch.isfinite(t.grad).all() for t in (q256, k256, v256, r256, s256))
 
-        with mock.patch.object(flex_kernel, "fa4_deterministic_requested", return_value=True):
+        with mock.patch.object(flex_kernel, "flash_attention_deterministic", return_value=True):
             before = fa4_calls
             with torch.no_grad():
                 inkling2_relative_flex_attention(
                     layer, q0[:1], k0[:1], v0[:1], None, scaling=head_dim**-0.5, position_bias=r0[:1], sinks=s0[:1]
                 )
             assert fa4_calls == before, "FLASH_ATTENTION_DETERMINISTIC=1 must veto FA4"
+
+        with mock.patch.object(torch, "are_deterministic_algorithms_enabled", return_value=True):
+            before = fa4_calls
+            with torch.no_grad():
+                inkling2_relative_flex_attention(
+                    layer, q0[:1], k0[:1], v0[:1], None, scaling=head_dim**-0.5, position_bias=r0[:1], sinks=s0[:1]
+                )
+            assert fa4_calls == before, "torch.use_deterministic_algorithms(True) must veto FA4"
+
+        # Padding mask and document restarts must veto FA4 on otherwise eligible L=1408 full attention.
+        pad_1408 = torch.ones(1, length, device=DEV, dtype=torch.long)
+        pad_1408[0, :4] = 0
+        packed_1408 = torch.cat([torch.arange(700, device=DEV), torch.arange(length - 700, device=DEV)]).unsqueeze(0)
+        for label_veto, mask_arg, pos_arg in (
+            ("padding", pad_1408, None),
+            ("packed_restarts", None, packed_1408),
+        ):
+            before = fa4_calls
+            with torch.no_grad():
+                inkling2_relative_flex_attention(
+                    layer,
+                    q0[:1],
+                    k0[:1],
+                    v0[:1],
+                    mask_arg,
+                    scaling=head_dim**-0.5,
+                    position_bias=r0[:1],
+                    sinks=s0[:1],
+                    position_ids=pos_arg,
+                )
+            assert fa4_calls == before, f"{label_veto} must veto FA4"
 
     # Reused position_ids buffer mutated in place (same Flex cache key: packed split 500 -> packed split 700)
     # must invalidate cached block masks and isolate document 2.
@@ -444,6 +479,17 @@ def check_batched_bf16_and_near_far_parity() -> None:
     real_bf = pad_bf.bool()
     torch.testing.assert_close(flex_bf[real_bf], eager_bf[real_bf], rtol=3e-2, atol=3e-2)
     torch.testing.assert_close(flex_dec, eager_dec, rtol=3e-2, atol=3e-2)
+
+    # Ordinary position_ids used first inside CUDA inference_mode() must NOT poison a subsequent training backward
+    # (specifically testing LogScaledL2Clip saving cached tau for backward).
+    ordinary_cuda_pos = torch.arange(LENGTH, device=DEV).unsqueeze(0)
+    with torch.inference_mode():
+        mini(input_ids=ids_bf[:1], position_ids=ordinary_cuda_pos, use_cache=False)
+    mini.train()
+    mini.zero_grad(set_to_none=True)
+    out_after_inf = mini(input_ids=ids_bf[:1], position_ids=ordinary_cuda_pos, use_cache=False).logits
+    out_after_inf.float().square().mean().backward()
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in mini.parameters())
 
 
 @gpu_test_main(exact_world_size=1, prefix="inkling2_relative_flex", partial_state=False)

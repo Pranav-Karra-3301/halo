@@ -355,6 +355,26 @@ def test_frozen_head_flce_dispatches_and_scales_num_items_in_batch():
     assert torch.isfinite(loss_zero)
     assert id(model) in rank._sft_fused_head_active_logged
 
+    # All-ignored labels must not trigger the active banner before an actual supervised chunk runs.
+    model_ign = _FakeLM()
+    rank_ign = _rank(cp=False)
+    rank_ign.model = model_ign
+    rank_ign.args = rank.args
+    rank_ign.accelerator = rank.accelerator
+    rank_ign.get_tp_size = rank.get_tp_size
+    rank_ign.model_accepts_loss_kwargs = False
+    entry_ign = _SftFusedHead(
+        base=model_ign,
+        backbone=model_ign.model,
+        head=model_ign.lm_head,
+        fused_loss=fake_fused_loss,
+        backbone_params=frozenset({"input_ids", "attention_mask", "use_cache"}),
+        takes_var_kwargs=False,
+    )
+    all_ignored = torch.full_like(labels, LABEL_IGNORE_INDEX)
+    rank_ign._compute_fused_head_loss(model_ign, entry_ign, inputs, all_ignored, num_items_in_batch=None)
+    assert id(model_ign) not in rank_ign._sft_fused_head_active_logged
+
     # Runtime Liger fallback (mean_entropy=None) must log a miss rather than claiming chunked CE ran.
     model2 = _FakeLM()
     rank2 = _rank(cp=False)
@@ -414,13 +434,14 @@ def test_frozen_head_flce_skips_ineligible_cases():
         assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
         assert (id(model), "invalid_or_non_cuda_labels") in rank._sft_fused_head_miss_logged
 
-        # Eligibility skips return_dict=False (both explicit input and config.use_return_dict=False).
+        # Eligibility skips return_dict=False (explicit input, config.use_return_dict=False, or None).
         assert rank._resolve_eligible_fused_head(model, {**inputs, "return_dict": False}, labels, None) is None
         assert (id(model), "return_dict_false") in rank._sft_fused_head_miss_logged
-        rank._sft_fused_head_miss_logged.clear()
-        model.config.use_return_dict = False
-        assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
-        assert (id(model), "return_dict_false") in rank._sft_fused_head_miss_logged
+        for bad_val in (False, None):
+            rank._sft_fused_head_miss_logged.clear()
+            model.config.use_return_dict = bad_val
+            assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+            assert (id(model), "return_dict_false") in rank._sft_fused_head_miss_logged
         model.config.use_return_dict = True
 
         # Eligibility skips LOSS_READS_LOGITS, aux_loss_enabled, and multimodal pixel_values.
