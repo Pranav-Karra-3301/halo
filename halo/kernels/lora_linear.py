@@ -9,11 +9,12 @@ import triton
 import triton.language as tl
 
 from halo.env import env_flag
+from halo.kernels.muse_glimmer import as_row_strided_2d
 
 _FUSED_LORA_LINEAR_ENABLED = env_flag("HALO_FUSED_LORA_LINEAR", True)
 
-# Below this token count (pure function of batch * seq), saving (x_drop, mask) directly avoids pack/unpack kernels
-# while keeping all 52 Muse Glimmer layers uncheckpointed with >40 GiB HBM headroom; above it, 1-bit packing saves 24x.
+# Below this token count (pure function of batch * seq), saving (x_drop, mask) directly avoids pack/unpack kernels;
+# above it, 1-bit packing cuts saved dropout state by 24x.
 _DIRECT_DROPOUT_MAX_TOKENS = 2048
 _PACK_BLOCK_BYTES = 1024
 # 1024 elements with num_warps=8 (4 bf16/thread) maximizes B200 SM occupancy (~2x faster than 4096).
@@ -299,7 +300,7 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
         lora_branch_indices: tuple[int, ...],
         scalings: tuple[float, ...],
         dropout_ps: tuple[float, ...],
-        training: bool,
+        dropout_trainings: tuple[bool, ...],
         *lora_weights: torch.Tensor,
     ) -> torch.Tensor:
         orig_shape = x.shape
@@ -311,7 +312,7 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
 
         out = torch.mm(x2d, packed_base_weight.t())
         n_lora = len(lora_branch_indices)
-        direct_mask = training and x2d.shape[0] <= _DIRECT_DROPOUT_MAX_TOKENS
+        direct_mask = x2d.shape[0] <= _DIRECT_DROPOUT_MAX_TOKENS
 
         hs: list[torch.Tensor] = []
         drop_a: list[torch.Tensor | None] = []
@@ -326,7 +327,7 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
             lora_b = lora_weights[2 * idx + 1]
             scaling = scalings[idx]
             dropout_p = dropout_ps[idx]
-            use_drop = training and dropout_p > 0.0
+            use_drop = dropout_trainings[idx] and dropout_p > 0.0
             use_dropouts.append(use_drop)
 
             if use_drop:
@@ -469,7 +470,7 @@ def fused_shared_input_lora_packed(
     lora_branch_indices: tuple[int, ...],
     scalings: tuple[float, ...],
     dropout_ps: tuple[float, ...],
-    training: bool,
+    dropout_trainings: tuple[bool, ...],
     *lora_weights: torch.Tensor,
 ) -> torch.Tensor:
     return _FusedSharedInputLoraPackedFn.apply(
@@ -479,7 +480,7 @@ def fused_shared_input_lora_packed(
         lora_branch_indices,
         scalings,
         dropout_ps,
-        training,
+        dropout_trainings,
         *lora_weights,
     )
 
@@ -675,6 +676,7 @@ class _FusedPackedSiluGluLoraFn(torch.autograd.Function):
             dgu2d = torch.empty((n_rows, 2 * width), device=gu2d.device, dtype=gu2d.dtype)
             block_m, rows = 512, 8
             grid = (triton.cdiv(n_rows, rows), triton.cdiv(width, block_m))
+            dummy_u8 = gu2d.new_empty((0,), dtype=torch.uint8)
             _packed_silu_glu_bwd_with_act_kernel[grid](
                 gu2d[:, :width],
                 gu2d[:, width:],
@@ -682,7 +684,7 @@ class _FusedPackedSiluGluLoraFn(torch.autograd.Function):
                 dgu2d[:, :width],
                 dgu2d[:, width:],
                 act_buf if write_act else dact,
-                saved_drop_a if (write_act and use_dropout) else dact,
+                saved_drop_a if (write_act and use_dropout) else dummy_u8,
                 n_rows,
                 width,
                 gu2d.stride(0),
@@ -807,14 +809,6 @@ def _mul_sigmoid_lora_bwd_with_act_kernel(
             tl.store(act_out_ptr + elem_idx, act_val, mask=mask)
 
 
-def _as_row_strided_2d(tensor: torch.Tensor) -> torch.Tensor:
-    if tensor.ndim == 3:
-        bsz, seq_len, width = tensor.shape
-        if tensor.stride(-1) == 1 and (bsz <= 1 or tensor.stride(0) == seq_len * tensor.stride(1)):
-            return tensor.as_strided((bsz * seq_len, width), (tensor.stride(1), 1))
-    return tensor.contiguous().view(-1, tensor.shape[-1])
-
-
 class _FusedMulSigmoidLoraFn(torch.autograd.Function):
     """Fuses ``o_proj(x * sigmoid(gate))`` without saving the gated intermediate tensor for backward."""
 
@@ -833,8 +827,8 @@ class _FusedMulSigmoidLoraFn(torch.autograd.Function):
         orig_shape = x.shape
         width = orig_shape[-1]
         out_features = base_weight.shape[0]
-        x2d = _as_row_strided_2d(x)
-        g2d = _as_row_strided_2d(gate)
+        x2d = as_row_strided_2d(x)
+        g2d = as_row_strided_2d(gate)
         n_rows = x2d.shape[0]
 
         gated = torch.empty((n_rows, width), device=x2d.device, dtype=x2d.dtype)
@@ -937,6 +931,7 @@ class _FusedMulSigmoidLoraFn(torch.autograd.Function):
             dg2d = torch.empty((n_rows, width), device=g2d.device, dtype=g2d.dtype)
             block_m, rows = 512, 8
             grid = (triton.cdiv(n_rows, rows), triton.cdiv(width, block_m))
+            dummy_u8 = x2d.new_empty((0,), dtype=torch.uint8)
             _mul_sigmoid_lora_bwd_with_act_kernel[grid](
                 x2d,
                 g2d,
@@ -944,7 +939,7 @@ class _FusedMulSigmoidLoraFn(torch.autograd.Function):
                 dx2d,
                 dg2d,
                 act_buf if write_act else dgated,
-                saved_drop_a if (write_act and use_dropout) else dgated,
+                saved_drop_a if (write_act and use_dropout) else dummy_u8,
                 n_rows,
                 width,
                 x2d.stride(0),

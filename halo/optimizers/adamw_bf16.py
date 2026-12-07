@@ -19,13 +19,13 @@ from torch import Tensor
 from halo.optimizers.param_groups import decay_groups
 from halo.optimizers.step_skip import DeviceStepSkipMixin, write_unless_skipped
 from halo.optimizers.stochastic_rounding import (
-    _SR_SEED_MASK,
     SR_BLOCK_SIZE,
-    _splitmix64,
     require_param_names,
     sr_param_index,
     sr_round_to_bf16,
+    sr_seed_from_mix,
     sr_seed_pair,
+    sr_step_mix,
     stochastic_round_to_bf16,
 )
 from halo.runtime.dtensor import to_local
@@ -711,6 +711,10 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
         plan = self._static_plan
         if plan is None:
             return False
+        # Step-skip rollback replaces self.state[p] dicts; never step through a cached plan while skip is active.
+        if skip is not None:
+            self._static_plan = None
+            return False
         if (
             len(self.param_groups) != len(plan.group_ids)
             or any(id(g) != gid or len(g["params"]) != cnt for g, gid, cnt in zip(self.param_groups, plan.group_ids, plan.param_counts, strict=True))
@@ -729,6 +733,7 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 g = p.grad
                 if (
                     g is None
+                    or self.state.get(p) is not st
                     or type(g) is not torch.Tensor
                     or g.dtype != chunk.dtype
                     or g.device != chunk.device
@@ -782,9 +787,9 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 st["step"] = step
                 step_mix = step_mix_cache.get(step)
                 if step_mix is None:
-                    step_mix = _splitmix64(_SR_KEY ^ step)
+                    step_mix = sr_step_mix(_SR_KEY, step)
                     step_mix_cache[step] = step_mix
-                seeds[i] = _splitmix64(step_mix ^ chunk.param_indices[i]) & _SR_SEED_MASK
+                seeds[i] = sr_seed_from_mix(step_mix, chunk.param_indices[i])
                 g_idx = chunk.group_indices[i]
                 hp_key = (g_idx, step)
                 hp = group_hparams_cache.get(hp_key)
@@ -954,7 +959,7 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 launch_slot += 1
         if fused_params:
             torch.autograd.graph.increment_version(fused_params)
-            if self._static_plan is None:
+            if self._static_plan is None and skip is None and len(fused_params) == sum(len(g["params"]) for g in self.param_groups):
                 self._static_plan = self._build_static_plan()
         return loss
 

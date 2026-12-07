@@ -427,8 +427,11 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
         self._probe: StepMemoryProbe | None = None
         self._saw_multimodal = False
 
-    def mark_multimodal(self) -> None:
+    def mark_multimodal(self, model=None) -> None:
         self._saw_multimodal = True
+        if model is not None and self.checkpointed_layers is not None and self.checkpointed_layers < self.num_layers:
+            apply_prefix_checkpointing_policy(model, self.num_layers)
+            self.checkpointed_layers = self.num_layers
 
     def on_step_begin(self, args, state, control, model=None, **kwargs):
         self._steps_begun += 1

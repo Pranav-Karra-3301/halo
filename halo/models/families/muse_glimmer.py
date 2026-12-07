@@ -147,7 +147,7 @@ def _pack_frozen_group(modules: tuple[nn.Module, ...]) -> _PackedProjectionGroup
 
 def _resolve_packed_group_call(
     group: _PackedProjectionGroup, modules: tuple[nn.Module, ...], x: torch.Tensor
-) -> tuple[tuple[int, ...], tuple[float, ...], tuple[float, ...], list[torch.Tensor]] | None:
+) -> tuple[tuple[int, ...], tuple[float, ...], tuple[float, ...], tuple[bool, ...], list[torch.Tensor]] | None:
     if (
         x.dtype != group.weight.dtype
         or x.device != group.weight.device
@@ -158,6 +158,7 @@ def _resolve_packed_group_call(
     lora_indices: list[int] = []
     scalings: list[float] = []
     dropout_ps: list[float] = []
+    dropout_trainings: list[bool] = []
     lora_weights: list[torch.Tensor] = []
 
     for idx, (mod, exp_param, exp_ptr, exp_ver) in enumerate(
@@ -169,17 +170,19 @@ def _resolve_packed_group_call(
             fast = extract_fast_lora_params(mod, x)
             if fast is None:
                 return None
-            base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p = fast
+            base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training = fast
             if base_b is not None or base_w is not exp_param or base_w.data_ptr() != exp_ptr or base_w._version != exp_ver:
                 return None
             lora_indices.append(idx)
             scalings.append(scaling)
             dropout_ps.append(dropout_p)
+            dropout_trainings.append(dropout_training)
             lora_weights.append(lora_a_w)
             lora_weights.append(lora_b_w)
         elif type(mod) is nn.Linear:
             if (
-                mod.bias is not None
+                mod.weight.requires_grad
+                or mod.bias is not None
                 or mod.weight is not exp_param
                 or mod.weight.data_ptr() != exp_ptr
                 or mod.weight._version != exp_ver
@@ -188,7 +191,7 @@ def _resolve_packed_group_call(
         else:
             return None
 
-    return tuple(lora_indices), tuple(scalings), tuple(dropout_ps), lora_weights
+    return tuple(lora_indices), tuple(scalings), tuple(dropout_ps), tuple(dropout_trainings), lora_weights
 
 
 def install_packed_muse_glimmer_projections(model: nn.Module) -> int:
@@ -205,6 +208,9 @@ def install_packed_muse_glimmer_projections(model: nn.Module) -> int:
         if isinstance(module, modeling_muse_glimmer.MuseGlimmerTextAttention):
             if getattr(module, _PACKED_QKVG_ATTR, None) is not None:
                 packed_groups += 1
+                continue
+            # Do not reorder an adapted gate_proj's dropout ahead of non-zero attention_dropout.
+            if isinstance(module.gate_proj, PeftLoraLinear) and module.attention_dropout > 0.0:
                 continue
             group = _pack_frozen_group((module.q_proj, module.k_proj, module.v_proj, module.gate_proj))
             if group is not None:
@@ -374,7 +380,7 @@ def _patch_text_attention() -> None:
             else None
         )
         if resolved is not None:
-            lora_indices, scalings, dropout_ps, lora_weights = resolved
+            lora_indices, scalings, dropout_ps, dropout_trainings, lora_weights = resolved
             qkvg = fused_shared_input_lora_packed(
                 hidden_states,
                 packed_group.weight,
@@ -382,7 +388,7 @@ def _patch_text_attention() -> None:
                 lora_indices,
                 scalings,
                 dropout_ps,
-                self.training,
+                dropout_trainings,
                 *lora_weights,
             )
             dq = packed_group.slices[0][1] - packed_group.slices[0][0]
@@ -400,15 +406,9 @@ def _patch_text_attention() -> None:
         )
         value_states = v_raw.view(*input_shape, -1, head_dim).transpose(1, 2)
 
-        impl = self.config._attn_implementation
-        cached = getattr(self, "_halo_attn_interface", None)
-        if cached is not None and cached[0] == impl:
-            attention_interface = cached[1]
-        else:
-            attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-                impl, modeling_muse_glimmer.eager_attention_forward
-            )
-            self._halo_attn_interface = (impl, attention_interface)
+        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, modeling_muse_glimmer.eager_attention_forward
+        )
 
         attn_output, attn_weights = attention_interface(
             self,
@@ -435,9 +435,9 @@ def _patch_text_attention() -> None:
             else None
         )
         if o_fast is not None and o_fast[1] is None:
-            base_w, _, lora_a_w, lora_b_w, scaling, dropout_p = o_fast
+            base_w, _, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training = o_fast
             attn_output = fused_mul_sigmoid_lora_linear(
-                attn_output, gate, base_w, lora_a_w, lora_b_w, scaling, dropout_p, self.o_proj.training
+                attn_output, gate, base_w, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training
             )
         else:
             attn_output = fused_mul_sigmoid(attn_output, gate)
@@ -467,7 +467,7 @@ def _patch_text_mlp() -> None:
                 if packed_group is not None:
                     resolved = _resolve_packed_group_call(packed_group, (self.gate_proj, self.up_proj), x)
                     if resolved is not None:
-                        lora_indices, scalings, dropout_ps, lora_weights = resolved
+                        lora_indices, scalings, dropout_ps, dropout_trainings, lora_weights = resolved
                         gu = fused_shared_input_lora_packed(
                             x,
                             packed_group.weight,
@@ -475,7 +475,7 @@ def _patch_text_mlp() -> None:
                             lora_indices,
                             scalings,
                             dropout_ps,
-                            self.training,
+                            dropout_trainings,
                             *lora_weights,
                         )
                         down_fast = (
@@ -484,9 +484,9 @@ def _patch_text_mlp() -> None:
                             else None
                         )
                         if down_fast is not None and down_fast[1] is None:
-                            base_w, _, lora_a_w, lora_b_w, scaling, dropout_p = down_fast
+                            base_w, _, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training = down_fast
                             return fused_packed_silu_glu_lora_linear(
-                                gu, base_w, lora_a_w, lora_b_w, scaling, dropout_p, self.down_proj.training
+                                gu, base_w, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training
                             )
                         return self.down_proj(_SILU_GLU.packed(gu))
                 return self.down_proj(_SILU_GLU(self.gate_proj(x), self.up_proj(x)))

@@ -822,12 +822,13 @@ def _qk_norm_rope_bwd_kernel(
             tl.store(dx_ptr + dx_base + HALF_DIM + half_offs, dx1.to(dx_ptr.dtype.element_ty))
 
 
-def _as_row_strided_2d(tensor: torch.Tensor) -> torch.Tensor:
+def as_row_strided_2d(tensor: torch.Tensor) -> torch.Tensor:
     """View ``[B, S, W]`` as ``[B*S, W]`` with unit inner stride and uniform row stride without copying packed slices."""
-    bsz, seq_len, width = tensor.shape
-    if tensor.stride(-1) == 1 and (bsz <= 1 or tensor.stride(0) == seq_len * tensor.stride(1)):
-        return tensor.as_strided((bsz * seq_len, width), (tensor.stride(1), 1))
-    return tensor.contiguous().view(bsz * seq_len, width)
+    if tensor.ndim == 3:
+        bsz, seq_len, width = tensor.shape
+        if tensor.stride(-1) == 1 and (bsz <= 1 or tensor.stride(0) == seq_len * tensor.stride(1)):
+            return tensor.as_strided((bsz * seq_len, width), (tensor.stride(1), 1))
+    return tensor.contiguous().view(-1, tensor.shape[-1])
 
 
 def _ensure_bshd_grad(grad_bhsd: torch.Tensor) -> torch.Tensor:
@@ -858,8 +859,8 @@ class _FusedQKNormRoPEFn(torch.autograd.Function):
         n_kv_heads = k_width // head_dim
         n_tokens = bsz * seq_len
 
-        q2d = _as_row_strided_2d(q_raw)
-        k2d = _as_row_strided_2d(k_raw)
+        q2d = as_row_strided_2d(q_raw)
+        k2d = as_row_strided_2d(k_raw)
         q_out = torch.empty((bsz, seq_len, n_q_heads, head_dim), device=q_raw.device, dtype=q_raw.dtype)
         k_out = torch.empty((bsz, seq_len, n_kv_heads, head_dim), device=k_raw.device, dtype=k_raw.dtype)
         rstd_q = torch.empty((n_tokens, n_q_heads), device=q_raw.device, dtype=torch.float32)
@@ -1087,8 +1088,8 @@ class _FusedMulSigmoidFn(torch.autograd.Function):
             ctx.meta = (orig_shape, True)
             return out.view(orig_shape)
 
-        x2d = _as_row_strided_2d(x) if x.ndim == 3 else x.contiguous().view(-1, orig_shape[-1])
-        g2d = _as_row_strided_2d(gate) if gate.ndim == 3 else gate.contiguous().view(-1, orig_shape[-1])
+        x2d = as_row_strided_2d(x)
+        g2d = as_row_strided_2d(gate)
         n_rows, width = x2d.shape
         out2d = torch.empty((n_rows, width), device=x.device, dtype=x.dtype)
         if n_rows > 0:

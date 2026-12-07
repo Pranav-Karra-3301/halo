@@ -43,9 +43,9 @@ def _has_hooks(module: nn.Module) -> bool:
 
 def extract_fast_lora_params(
     module: PeftLoraLinear, x: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor, float, float] | None:
-    """Return ``(base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p)`` if ``module`` is eligible for fused CUDA
-    LoRA execution on ``x``, else ``None``."""
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor, float, float, bool] | None:
+    """Return ``(base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training)`` if ``module`` is eligible
+    for fused CUDA LoRA execution on ``x``, else ``None``."""
     if not x.is_cuda or x.dtype not in _FAST_DTYPES:
         return None
     if module.disable_adapters or module.merged:
@@ -89,15 +89,17 @@ def extract_fast_lora_params(
     dropout_mod = module.lora_dropout[adapter]
     if isinstance(dropout_mod, nn.Identity):
         dropout_p = 0.0
+        dropout_training = False
     elif isinstance(dropout_mod, nn.Dropout) and 0.0 <= dropout_mod.p < 1.0:
         dropout_p = float(dropout_mod.p)
+        dropout_training = bool(dropout_mod.training)
     else:
         return None
 
     if _has_hooks(base) or _has_hooks(lora_a_mod) or _has_hooks(lora_b_mod) or _has_hooks(dropout_mod):
         return None
 
-    return base_w, base_b, lora_a_w, lora_b_w, float(module.scaling[adapter]), dropout_p
+    return base_w, base_b, lora_a_w, lora_b_w, float(module.scaling[adapter]), dropout_p, dropout_training
 
 
 def _warm_lora_dropout_kernels(device: torch.device, dtype: torch.dtype) -> None:
@@ -147,8 +149,8 @@ def install_fused_lora_linear(model: nn.Module) -> int:
             fast = None if (args or kwargs) else extract_fast_lora_params(_self, x)
             if fast is None:
                 return stock_forward(_self, x, *args, **kwargs)
-            base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p = fast
-            return fused_lora_linear(x, base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p, _self.training)
+            base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training = fast
+            return fused_lora_linear(x, base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training)
 
         module.forward = _fast_forward
         setattr(module, _PATCHED_ATTR, True)

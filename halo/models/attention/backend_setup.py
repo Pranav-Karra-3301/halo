@@ -41,8 +41,9 @@ _FA4_QUERY_TILE_ROWS = 128
 FA4_BWD_PACK_GQA_ENV = "FLASH_ATTENTION_BWD_PACK_GQA"
 
 _FA4_VARLEN_SOFTCAP_ATTR = "_halo_fa4_varlen_softcap_refusal"
-# On the padding mask, as ``(version, set)``.
+# On the padding mask, as ``(version, set)`` / ``(version, all_attended)``.
 _UNPAD_MEMO_ATTR = "_halo_unpad_data"
+ALL_ATTENDED_MEMO_ATTR = "_halo_all_attended"
 CUDNN_SDPA_HOPPER_ISSUE = "pytorch/pytorch#196678"
 # The cuDNN whose SM90 SDPA backward is fixed, as ``torch.backends.cudnn.version()`` spells 9.26.0.
 CUDNN_SDPA_HOPPER_FIXED_VERSION = 92600
@@ -180,9 +181,6 @@ def ensure_cudnn_sdpa_off_on_affected_hopper() -> bool:
             f"{_cudnn_version_label(CUDNN_SDPA_HOPPER_FIXED_VERSION)} lifts this."
         )
     return True
-
-
-ALL_ATTENDED_MEMO_ATTR = "_halo_all_attended"
 
 
 def patch_transformers_packed_sequence_probe() -> None:

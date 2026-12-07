@@ -24,6 +24,7 @@ from halo.models.gradient_checkpointing_plan import (
 )
 from halo.models.lora_fast_linear import install_fused_lora_linear
 from halo.optimizers.adamw_bf16 import AdamWBF16
+from halo.trainers.sft import _extract_cpu_batch_meta
 from tests.common.tiny_models import TINY_DENSE_FAMILIES, tiny_family_model
 
 
@@ -86,6 +87,18 @@ def test_adaptive_callback_skips_relaxation_when_multimodal_seen():
     assert cb._probe is None
 
 
+def test_adaptive_callback_restores_checkpointing_on_midrun_multimodal():
+    model = tiny_family_model(TINY_DENSE_FAMILIES["muse_glimmer"]).float()
+    model.gradient_checkpointing_enable()
+    num_text_layers = model.config.text_config.num_hidden_layers
+    apply_prefix_checkpointing_policy(model, 1)
+    cb = AdaptiveSingleGpuCheckpointingCallback(num_layers=num_text_layers, max_tokens=1024, total_device_bytes=10**12)
+    cb.checkpointed_layers = 1
+    cb.mark_multimodal(model)
+    assert cb.checkpointed_layers == num_text_layers
+    assert all(layer.gradient_checkpointing for layer in model.model.language_model.layers)
+
+
 def test_resolve_head_chunk_rows_respects_vocab_budget():
     assert resolve_head_chunk_rows(1024, 202048) == 1024
     assert resolve_head_chunk_rows(4096, 202048) == DEFAULT_HEAD_CHUNK_ROWS
@@ -142,6 +155,40 @@ def test_adamw_bf16_cpu_step_with_cached_param_indices():
     opt.step()
     assert not torch.equal(layer.weight.detach(), before)
     assert opt._static_plan is None
+
+    # Step-skip rollback must preserve weights, keep _static_plan cleared, and allow a clean next step.
+    saved = layer.weight.detach().clone()
+    opt.zero_grad()
+    layer(x).sum().backward()
+    opt.skip_next_step_if(torch.tensor(True))
+    opt.step()
+    opt.settle_step(skipped=True)
+    assert torch.equal(layer.weight.detach(), saved)
+    assert opt._static_plan is None
+
+    opt.step()
+    assert not torch.equal(layer.weight.detach(), saved)
+
+
+def test_extract_cpu_batch_meta_all_attended_and_valid_indices():
+    batch_b1 = {
+        "attention_mask": torch.ones((1, 6), dtype=torch.long),
+        "labels": torch.tensor([[-100, -100, 5, 6, -100, 7]], dtype=torch.long),
+    }
+    all_att, valid_idx, shifted_len = _extract_cpu_batch_meta(batch_b1)
+    assert all_att is True
+    assert shifted_len == 5
+    assert valid_idx is not None and valid_idx.tolist() == [1, 2, 4]
+
+    batch_b2 = {
+        "attention_mask": torch.tensor([[1, 1, 1, 1], [1, 1, 0, 0]], dtype=torch.long),
+        "labels": torch.tensor([[1, 2, -100, 3], [4, 5, -100, -100]], dtype=torch.long),
+    }
+    all_att2, valid_idx2, shifted_len2 = _extract_cpu_batch_meta(batch_b2)
+    assert all_att2 is False
+    assert shifted_len2 == 8
+    # Row 0 shifted: [2, -100, 3, -100] -> valid [0, 2]; Row 1 shifted: [5, -100, -100, -100] -> valid [4].
+    assert valid_idx2 is not None and valid_idx2.tolist() == [0, 2, 4]
 
 
 def test_flash_attention_mask_all_attended_memo():

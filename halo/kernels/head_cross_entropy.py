@@ -1,5 +1,5 @@
 """Zero-host-sync chunked Triton linear cross-entropy with optional hidden scale, logit scale, tanh softcap,
-vocabulary cut, bias, top-1 accuracy, and active-row compaction for completion-only SFT."""
+vocabulary cut, bias, top-1 accuracy, Shannon entropy, and active-row compaction for completion-only SFT."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ from triton.language.extra.libdevice import tanh
 from halo.env import env_flag
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
 
-# Default row chunk size: at V=202k in bf16, 4096 rows is ~1.58 GiB peak, yielding a single GEMM up to seq=4096
-# while keeping peak logit memory bounded at 32k+ tokens.
+# Default row chunk size keeping peak chunked logits bounded (~1.6 GiB at 202k vocab in bf16).
 DEFAULT_HEAD_CHUNK_ROWS = 4096
 _TARGET_CHUNK_ELEMENTS = 1024 * 1024 * 1024
 
@@ -38,6 +37,7 @@ def _softcap_ce_fwd_bwd_kernel(
     targets_ptr,
     losses_ptr,
     correct_ptr,
+    entropy_ptr,
     n_rows,
     vocab_size,
     stride_row,
@@ -48,10 +48,11 @@ def _softcap_ce_fwd_bwd_kernel(
     HAS_SOFTCAP: tl.constexpr,
     COMPUTE_GRAD: tl.constexpr,
     COMPUTE_ACCURACY: tl.constexpr,
+    COMPUTE_ENTROPY: tl.constexpr,
     BLOCK_V: tl.constexpr,
 ):
     """One program per token row: pass 1 computes online log-sum-exp, target logit and optional argmax; pass 2 writes
-    ``d(ce_sum) / d(raw_logit)`` in place into ``logits_ptr`` (or zeros for ignored rows)."""
+    ``d(ce_sum) / d(raw_logit)`` in place into ``logits_ptr`` and accumulates exact Shannon entropy in registers."""
     row = tl.program_id(0).to(tl.int64)
     if row >= n_rows:
         return
@@ -63,6 +64,8 @@ def _softcap_ce_fwd_bwd_kernel(
         tl.store(losses_ptr + row, 0.0)
         if COMPUTE_ACCURACY:
             tl.store(correct_ptr + row, 0.0)
+        if COMPUTE_ENTROPY:
+            tl.store(entropy_ptr + row, 0.0)
         if COMPUTE_GRAD:
             zeros = tl.zeros((BLOCK_V,), dtype=logits_ptr.dtype.element_ty)
             for v0 in range(0, vocab_size, BLOCK_V):
@@ -106,7 +109,8 @@ def _softcap_ce_fwd_bwd_kernel(
     if COMPUTE_ACCURACY:
         tl.store(correct_ptr + row, tl.where(best_idx == target, 1.0, 0.0))
 
-    if COMPUTE_GRAD:
+    if COMPUTE_GRAD or COMPUTE_ENTROPY:
+        ent_acc = 0.0
         for v0 in range(0, vocab_size, BLOCK_V):
             cols = (v0 + tl.arange(0, BLOCK_V)).to(tl.int64)
             mask = cols < vocab_size
@@ -119,12 +123,18 @@ def _softcap_ce_fwd_bwd_kernel(
             else:
                 z = scaled
                 dz_dscaled = 1.0
-            prob = tl.exp(z - lse)
-            grad_z = prob - tl.where(cols == target, 1.0, 0.0)
-            grad_raw = grad_z * dz_dscaled
-            if HAS_LOGIT_SCALE:
-                grad_raw = grad_raw * logit_scale
-            tl.store(row_base + cols, grad_raw.to(logits_ptr.dtype.element_ty), mask=mask)
+            log_prob = z - lse
+            prob = tl.exp(log_prob)
+            if COMPUTE_ENTROPY:
+                ent_acc += tl.sum(tl.where(mask, -prob * log_prob, 0.0), axis=0)
+            if COMPUTE_GRAD:
+                grad_z = prob - tl.where(cols == target, 1.0, 0.0)
+                grad_raw = grad_z * dz_dscaled
+                if HAS_LOGIT_SCALE:
+                    grad_raw = grad_raw * logit_scale
+                tl.store(row_base + cols, grad_raw.to(logits_ptr.dtype.element_ty), mask=mask)
+        if COMPUTE_ENTROPY:
+            tl.store(entropy_ptr + row, ent_acc)
 
 
 def _choose_block_v(vocab_size: int) -> tuple[int, int]:
@@ -133,6 +143,46 @@ def _choose_block_v(vocab_size: int) -> tuple[int, int]:
     if vocab_size >= 8192:
         return 2048, 8
     return triton.next_power_of_2(max(vocab_size, 128)), 4
+
+
+def warm_head_cross_entropy_kernel(
+    device: torch.device,
+    dtype: torch.dtype,
+    vocab_size: int,
+    *,
+    has_logit_scale: bool,
+    has_softcap: bool,
+    compute_accuracy: bool = True,
+    compute_entropy: bool = True,
+) -> None:
+    """Compile the chunked softcap+CE+entropy Triton kernel once at trainer setup so step 1 compiles nothing."""
+    block_v, num_warps = _choose_block_v(vocab_size)
+    n_rows = 4
+    logits = torch.zeros((n_rows, vocab_size), device=device, dtype=dtype)
+    targets = torch.zeros((n_rows,), device=device, dtype=torch.long)
+    row_losses = torch.empty((n_rows,), device=device, dtype=torch.float32)
+    row_correct = torch.empty((n_rows,), device=device, dtype=torch.float32)
+    row_entropy = torch.empty((n_rows,), device=device, dtype=torch.float32)
+    _softcap_ce_fwd_bwd_kernel[(n_rows,)](
+        logits,
+        targets,
+        row_losses,
+        row_correct,
+        row_entropy,
+        n_rows,
+        vocab_size,
+        logits.stride(0),
+        1.0,
+        30.0 if has_softcap else 1.0,
+        IGNORE_INDEX=LABEL_IGNORE_INDEX,
+        HAS_LOGIT_SCALE=has_logit_scale,
+        HAS_SOFTCAP=has_softcap,
+        COMPUTE_GRAD=True,
+        COMPUTE_ACCURACY=compute_accuracy,
+        COMPUTE_ENTROPY=compute_entropy,
+        BLOCK_V=block_v,
+        num_warps=num_warps,
+    )
 
 
 class _FusedChunkedHeadCE(torch.autograd.Function):
@@ -148,23 +198,25 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
         logit_scale: float | None,
         softcap: float | None,
         compute_accuracy: bool,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        compute_entropy: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         n_rows, hidden_dim = hidden.shape
         vocab_size = weight.shape[0]
         device = hidden.device
-        dtype = hidden.dtype
+        dtype = weight.dtype
 
         n_active = n_rows if valid_indices is None else int(valid_indices.numel())
         if n_rows == 0 or n_active == 0:
             loss_zero = torch.zeros((), device=device, dtype=torch.float32)
             acc_zero = torch.zeros((), device=device, dtype=torch.float32)
+            ent_zero = torch.zeros((), device=device, dtype=torch.float32)
             ctx.save_for_backward(
                 torch.zeros_like(hidden) if ctx.needs_input_grad[0] else None,
                 torch.zeros_like(weight) if ctx.needs_input_grad[1] else None,
                 torch.zeros_like(bias) if (bias is not None and ctx.needs_input_grad[2]) else None,
             )
-            ctx.mark_non_differentiable(acc_zero)
-            return loss_zero, acc_zero
+            ctx.mark_non_differentiable(acc_zero, ent_zero)
+            return loss_zero, acc_zero, ent_zero
 
         need_dhidden = ctx.needs_input_grad[0]
         need_dweight = ctx.needs_input_grad[1]
@@ -173,9 +225,9 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
 
         if need_dhidden:
             dhidden = (
-                torch.zeros((n_rows, hidden_dim), device=device, dtype=dtype)
+                torch.zeros((n_rows, hidden_dim), device=device, dtype=hidden.dtype)
                 if valid_indices is not None
-                else torch.empty((n_rows, hidden_dim), device=device, dtype=dtype)
+                else torch.empty((n_rows, hidden_dim), device=device, dtype=hidden.dtype)
             )
         else:
             dhidden = None
@@ -191,11 +243,11 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
 
         loss_total = torch.zeros((), device=device, dtype=torch.float32)
         correct_total = torch.zeros((), device=device, dtype=torch.float32)
+        entropy_total = torch.zeros((), device=device, dtype=torch.float32)
         row_losses = torch.empty((chunk_rows,), device=device, dtype=torch.float32)
         row_correct = torch.empty((chunk_rows,), device=device, dtype=torch.float32) if compute_accuracy else row_losses
-        logits_buf = (
-            torch.empty((chunk_rows, vocab_size), device=device, dtype=dtype) if bias is None else None
-        )
+        row_entropy = torch.empty((chunk_rows,), device=device, dtype=torch.float32) if compute_entropy else row_losses
+        logits_buf = torch.empty((chunk_rows, vocab_size), device=device, dtype=dtype) if bias is None else None
         dhidden_chunk = (
             torch.empty((chunk_rows, hidden_dim), device=device, dtype=dtype)
             if (need_dhidden and valid_indices is not None)
@@ -216,6 +268,8 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
                 t_c = targets[start:end]
             if hidden_scale is not None:
                 h_c = h_c * hidden_scale
+            if h_c.dtype != dtype:
+                h_c = h_c.to(dtype)
 
             if logits_buf is not None:
                 logits_c = logits_buf[:rows_c]
@@ -228,6 +282,7 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
                 t_c,
                 row_losses,
                 row_correct,
+                row_entropy,
                 rows_c,
                 vocab_size,
                 logits_c.stride(0),
@@ -238,12 +293,15 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
                 HAS_SOFTCAP=has_softcap,
                 COMPUTE_GRAD=need_any_grad,
                 COMPUTE_ACCURACY=compute_accuracy,
+                COMPUTE_ENTROPY=compute_entropy,
                 BLOCK_V=block_v,
                 num_warps=num_warps,
             )
             loss_total = loss_total + row_losses[:rows_c].sum()
             if compute_accuracy:
                 correct_total = correct_total + row_correct[:rows_c].sum()
+            if compute_entropy:
+                entropy_total = entropy_total + row_entropy[:rows_c].sum()
 
             if need_dhidden:
                 if idx_c is not None:
@@ -251,11 +309,16 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
                     torch.mm(logits_c, weight, out=d_c)
                     if hidden_scale is not None:
                         d_c.mul_(hidden_scale)
-                    dhidden.index_copy_(0, idx_c, d_c)
-                else:
+                    dhidden.index_copy_(0, idx_c, d_c.to(hidden.dtype) if d_c.dtype != hidden.dtype else d_c)
+                elif hidden.dtype == dtype:
                     torch.mm(logits_c, weight, out=dhidden[start:end])
                     if hidden_scale is not None:
                         dhidden[start:end].mul_(hidden_scale)
+                else:
+                    d_c = torch.mm(logits_c, weight)
+                    if hidden_scale is not None:
+                        d_c.mul_(hidden_scale)
+                    dhidden[start:end].copy_(d_c.to(hidden.dtype))
             if need_dweight:
                 dweight.add_(torch.mm(logits_c.t(), h_c).float())
             if need_dbias:
@@ -267,11 +330,11 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
         dweight_out = dweight.to(weight.dtype) if dweight is not None else None
         dbias_out = dbias.to(bias.dtype) if dbias is not None else None
         ctx.save_for_backward(dhidden, dweight_out, dbias_out)
-        ctx.mark_non_differentiable(correct_total)
-        return loss_total, correct_total
+        ctx.mark_non_differentiable(correct_total, entropy_total)
+        return loss_total, correct_total, entropy_total
 
     @staticmethod
-    def backward(ctx, grad_loss_sum: torch.Tensor, _grad_correct: torch.Tensor | None):
+    def backward(ctx, grad_loss_sum: torch.Tensor, _grad_correct: torch.Tensor | None, _grad_entropy: torch.Tensor | None):
         dhidden, dweight, dbias = ctx.saved_tensors
         scale = grad_loss_sum.to(torch.float32)
         if dhidden is not None:
@@ -280,7 +343,7 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
             dweight = (dweight.float() * scale).to(dweight.dtype)
         if dbias is not None:
             dbias = (dbias.float() * scale).to(dbias.dtype)
-        return dhidden, dweight, dbias, None, None, None, None, None, None
+        return dhidden, dweight, dbias, None, None, None, None, None, None, None
 
 
 def fused_chunked_head_ce_sum(
@@ -296,8 +359,9 @@ def fused_chunked_head_ce_sum(
     vocab_size: int | None = None,
     frozen_head: bool = False,
     compute_accuracy: bool = True,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return ``(ce_sum_fp32, correct_count_fp32)`` over ``hidden [N, H]`` and ``targets [N]`` with zero host syncs."""
+    compute_entropy: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return ``(ce_sum_fp32, correct_count_fp32, entropy_sum_fp32)`` over ``hidden [N, H]`` and ``targets [N]``."""
     if vocab_size is not None:
         weight = weight[:vocab_size]
         if bias is not None:
@@ -321,4 +385,5 @@ def fused_chunked_head_ce_sum(
         logit_scale,
         softcap,
         compute_accuracy,
+        compute_entropy,
     )
