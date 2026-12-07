@@ -33,7 +33,7 @@ def _require_modal_min_version(min_ver: tuple[int, int] = (1, 3)) -> None:
         if not m:
             break
         parts.append(int(m.group(1)))
-    if len(parts) >= 2 and tuple(parts[:2]) < min_ver:
+    if len(parts) < 2 or tuple(parts[:2]) < min_ver:
         raise RuntimeError(
             f"competition/modal_bench.py requires modal>={min_ver[0]}.{min_ver[1]} "
             f"(for single_use_containers=True), found modal=={raw!r}; upgrade with: pip install -U 'modal>=1.3'"
@@ -57,6 +57,7 @@ _SECRET_BASENAME_RE = re.compile(
     re.IGNORECASE,
 )
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # Modal published per-second list rates as of 2026-12-07 (https://modal.com/pricing):
 # B200 $0.002081/s ($7.4916/GPU-h), CPU $0.0000131/core-s, RAM $0.00000222/GiB-s.
@@ -358,13 +359,58 @@ def _sync_ref_root_back(base_commit: str, local_root: Path, row_id: str, include
 
 
 def _redact_logs_under(root: Path) -> None:
-    """Redact credentials in text ``*.log`` files under ``root`` before archiving or syncing."""
+    """Stream-redact credentials in ``*.log`` files of any size under ``root`` before archiving or syncing."""
     for path in sorted(root.rglob("*.log")):
-        if path.is_file() and path.stat().st_size <= 15 * 1024 * 1024:
-            raw = path.read_text(encoding="utf-8", errors="replace")
-            redacted = _redact_text(raw)
-            if redacted != raw:
-                path.write_text(redacted, encoding="utf-8")
+        if not path.is_file():
+            continue
+        tmp_path = path.with_name(f".{path.name}.redact.tmp")
+        changed = False
+        try:
+            with (
+                path.open("r", encoding="utf-8", errors="replace") as src,
+                tmp_path.open("w", encoding="utf-8") as dst,
+            ):
+                for line in src:
+                    redacted = _redact_text(line)
+                    if redacted != line:
+                        changed = True
+                    dst.write(redacted)
+            if changed:
+                tmp_path.replace(path)
+            else:
+                tmp_path.unlink(missing_ok=True)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+
+def _verify_canonical_data_dir(data_dir: Path, *, point: str = "") -> list[str]:
+    """Verify that base-scoped canonical data under ``data_dir`` contains valid ``canonical.jsonl`` + matching
+    ``canonical.jsonl.sha256`` sidecars (and specifically covers ``point`` when given). Returns verified length dirs."""
+    if not data_dir.is_dir():
+        return []
+    req_seq = ""
+    if point and "x" in point:
+        seq_part = point.split("x", 1)[0]
+        if seq_part.isdigit():
+            req_seq = f"s{seq_part}"
+    candidates = [data_dir / req_seq] if req_seq else sorted(p for p in data_dir.iterdir() if p.is_dir())
+    verified: list[str] = []
+    for sub in candidates:
+        canonical = sub / "canonical.jsonl"
+        sha_file = sub / "canonical.jsonl.sha256"
+        if not (canonical.is_file() and sha_file.is_file()):
+            continue
+        recorded = sha_file.read_text(encoding="utf-8", errors="replace").split()
+        if not recorded or not _SHA256_HEX_RE.match(recorded[0]):
+            continue
+        actual = hashlib.sha256()
+        with canonical.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                actual.update(chunk)
+        if actual.hexdigest() == recorded[0]:
+            verified.append(sub.name)
+    return verified
 
 
 def _file_sha256(path: Path) -> str:
@@ -623,10 +669,12 @@ def _execute_remote(
         model_info = _warm_row_model_snapshot(cached_repo, base_commit, row_id)
         volume.reload()
         data_dir = _vol_data_root(base_commit) / "data" / row_id
-        data_present = data_dir.exists() and any(data_dir.iterdir())
+        verified_lengths = _verify_canonical_data_dir(data_dir, point=point)
+        data_present = bool(verified_lengths)
         if require_data and not data_present:
             raise FileNotFoundError(
-                f"Base-scoped canonical data missing at {data_dir}; run --action data --base-commit {base_commit} first."
+                f"Valid base-scoped canonical data (canonical.jsonl + matching .sha256) missing at {data_dir}"
+                f"{f' for point {point!r}' if point else ''}; run --action data --base-commit {base_commit} first."
             )
         return {
             "status": "ok",
@@ -634,6 +682,7 @@ def _execute_remote(
             "row_id": row_id,
             "model_warm": model_info,
             "base_scoped_data_present": data_present,
+            "verified_data_lengths": verified_lengths,
             "data_root": str(_vol_data_root(base_commit)),
             "modal_task_id": modal_task_id,
             "runner_sha256": runner_sha256,
@@ -727,32 +776,19 @@ def _execute_remote(
     if local_out.exists():
         shutil.rmtree(local_out)
     subdir = _output_subdir(action, allow_cross_container_resume)
-    vol_out = Path(f"/mnt/halo/ref-results/{run_name}/{subdir}")
+    shared_vol_out = Path(f"/mnt/halo/ref-results/{run_name}/{subdir}")
+    # Non-resumed invocations publish into a unique per-invocation directory so concurrent Modal Volume v2
+    # containers never clobber each other under last-write-wins semantics.
+    vol_out = shared_vol_out if resume else (shared_vol_out / f"inv_{invocation_id}")
     volume.reload()
-    if vol_out.exists() and any(vol_out.iterdir()) and not (resume or overwrite):
+    if not resume and not overwrite and shared_vol_out.exists() and any(shared_vol_out.iterdir()):
         raise FileExistsError(
-            f"Remote Volume directory {vol_out} already exists; pass --overwrite or a new --run-name."
+            f"Remote Volume directory {shared_vol_out} already exists; pass --overwrite or a new --run-name."
         )
-    if resume and vol_out.exists():
-        shutil.copytree(vol_out, local_out, symlinks=True)
+    if resume and shared_vol_out.exists():
+        shutil.copytree(shared_vol_out, local_out, symlinks=True)
     else:
         local_out.mkdir(parents=True, exist_ok=True)
-
-    # Atomic claim marker for fresh non-resumed runs to surface concurrent same-run-name writers.
-    claim_file = vol_out / ".invocation_claim"
-    if not resume:
-        vol_out.mkdir(parents=True, exist_ok=True)
-        if not overwrite:
-            try:
-                with open(claim_file, "x", encoding="utf-8") as cf:
-                    cf.write(f"{invocation_id} {modal_task_id}\n")
-            except FileExistsError as exc:
-                raise FileExistsError(
-                    f"Concurrent writer already claimed {vol_out}; use a distinct --run-name or pass --overwrite."
-                ) from exc
-        else:
-            claim_file.write_text(f"{invocation_id} {modal_task_id}\n", encoding="utf-8")
-        volume.commit()
 
     def _write_runner_meta(meta: dict) -> None:
         text = json.dumps(meta, indent=2) + "\n"
@@ -807,6 +843,7 @@ def _execute_remote(
             "gpu": gpu_info,
             "modal_task_id": modal_task_id,
             "invocation_id": invocation_id,
+            "volume_output_dir": str(vol_out),
             "image": HALO_IMAGE_TAG,
             "runner_sha256": runner_sha256,
             "wall_s": time.monotonic() - t0,
@@ -858,7 +895,7 @@ def _execute_remote(
             proc_run = _run(run_cmd, cwd=work, env=env, check=False, capture=False, stream=True)
             run_rc = proc_run.returncode
         except Exception as exc:
-            run_error = f"{type(exc).__name__}: {exc}"
+            run_error = _redact_text(f"{type(exc).__name__}: {exc}")
 
         _redact_logs_under(local_out)
         post_sha = _file_sha256(result_file)
@@ -876,27 +913,34 @@ def _execute_remote(
                     rj = loaded
             except json.JSONDecodeError:
                 rj = None
-            rep_proc = _run(
-                ["python", "scripts/benchmarks/reference/compare.py", "report", str(local_out)],
-                cwd=work,
-                env=env,
-                check=False,
-                capture=True,
-                stream=True,
-            )
-            report_rc = rep_proc.returncode
-            report_text = rep_proc.stdout or ""
-            if diagnostic:
-                # Explicitly mark diagnostic reports and withhold an unmarked YAML result block from export.
-                cutoff = report_text.find("\nresult:\n")
-                summary_only = report_text[:cutoff] if cutoff != -1 else report_text
-                report_text = (
-                    "[DIAGNOSTIC CROSS-CONTAINER RESUME — NOT VALID FOR SCORING]\n"
-                    "(Manifest result block withheld; run a single-container compare for scored results.)\n\n"
-                    + summary_only.strip()
-                    + "\n"
+            try:
+                # Diagnostic reports capture output before emitting so an unmarked YAML result block is never streamed.
+                rep_proc = _run(
+                    ["python", "scripts/benchmarks/reference/compare.py", "report", str(local_out)],
+                    cwd=work,
+                    env=env,
+                    check=False,
+                    capture=True,
+                    stream=not diagnostic,
                 )
-            (local_out / "report.txt").write_text(report_text)
+                report_rc = rep_proc.returncode
+                report_text = _redact_text(rep_proc.stdout or "")
+                if diagnostic:
+                    cutoff = report_text.find("\nresult:\n")
+                    summary_only = report_text[:cutoff] if cutoff != -1 else report_text
+                    report_text = (
+                        "[DIAGNOSTIC CROSS-CONTAINER RESUME — NOT VALID FOR SCORING]\n"
+                        "(Manifest result block withheld; run a single-container compare for scored results.)\n\n"
+                        + summary_only.strip()
+                        + "\n"
+                    )
+                    _emit(report_text)
+                (local_out / "report.txt").write_text(report_text)
+            except Exception as exc:
+                report_rc = 1
+                report_text = ""
+                err_msg = _redact_text(f"{type(exc).__name__}: {exc}")
+                run_error = f"{run_error}; report error: {err_msg}" if run_error else f"report error: {err_msg}"
 
         status, verdict_pass = _classify_compare_status(
             action=action,
@@ -907,6 +951,7 @@ def _execute_remote(
             allow_cross_container_resume=allow_cross_container_resume,
             expected_head_sha=expected_head_sha,
         )
+        publish_artifacts = status in ("ok", "preview_ok", "diagnostic_ok")
 
         meta = {
             "action": action,
@@ -915,12 +960,13 @@ def _execute_remote(
             "row_id": row_id,
             "base_commit": base_commit,
             "data_root": str(_vol_data_root(base_commit)),
+            "volume_output_dir": str(vol_out),
             "run_returncode": run_rc,
             "run_error": run_error,
             "report_returncode": report_rc,
             "verdict_pass": verdict_pass,
             "fresh_result": fresh,
-            "result_sha256": post_sha if fresh else "",
+            "result_sha256": post_sha if publish_artifacts else "",
             "head_sha": head_sha,
             "expected_head_sha": expected_head_sha,
             "delivery_mode": delivery_mode,
@@ -933,8 +979,8 @@ def _execute_remote(
             "cross_container_resume": allow_cross_container_resume,
             "wall_s": time.monotonic() - t0,
         }
-        # Publish to the Volume ONLY after classification so failed/stale runs never commit old result.json/report.txt.
-        if fresh:
+        # Publish result.json/report.txt to the Volume and returned tar ONLY after successful classification.
+        if publish_artifacts:
             if vol_out.exists():
                 shutil.rmtree(vol_out)
             vol_out.parent.mkdir(parents=True, exist_ok=True)
@@ -954,6 +1000,7 @@ def _execute_remote(
             err_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(local_out / "runner.json", err_dir / "runner.json")
             tar_payload = _pack_dir_tar(err_dir)
+            report_text = ""
 
         return {**meta, "report": report_text, "tar": tar_payload}
 
@@ -1130,7 +1177,7 @@ def main(
                 delivery_mode,
                 expected_head_sha,
                 uploaded_untracked,
-            ) = _bundle_local_worktree(wt, base_commit, allow_dirty=(action != "compare"))
+            ) = _bundle_local_worktree(wt, base_commit, allow_dirty=(action not in ("compare", "variance")))
             if delivery_mode == "bundle":
                 _emit(f"Bundled {len(git_bundle)} bytes exact git bundle from {wt} (sha={expected_head_sha[:12]})")
             else:
@@ -1187,6 +1234,14 @@ def main(
                 f"--action variance with --repo requires a pinned 40-hex commit SHA for --ref (got {ref!r}) so "
                 "parallel workers cannot fetch different commits."
             )
+        if delivery_mode == "dirty":
+            raise ValueError(
+                "--action variance requires a clean committed worktree or pinned --repo/--ref SHA (dirty snapshots "
+                "generate distinct synthetic commit timestamps across parallel workers)."
+            )
+        target_sha = base_commit if side == "base" else expected_head_sha
+        if not _FULL_SHA_RE.match(target_sha):
+            raise ValueError(f"--action variance requires a pinned 40-hex target commit SHA (got {target_sha!r}).")
         _emit("Warming shared Volume base-repo, model snapshot, and verifying base-scoped data once via CPU16...")
         warm_res = run_cpu16.remote(
             action="warm-cache", run_name=f"{resolved_run_name}_warm", require_data=True, **common
@@ -1199,7 +1254,7 @@ def main(
                     (i, run_b200_isolated.spawn(action="measure", run_name=f"{resolved_run_name}_w{i}", **common), "")
                 )
             except Exception as exc:
-                handles.append((i, None, f"spawn error: {exc}"))
+                handles.append((i, None, _redact_text(f"spawn error: {exc}")))
         rates = []
         digests = set()
         worker_shas = set()
@@ -1225,27 +1280,37 @@ def main(
                     rr.get("batch_digests_sha256") or lj.get("batch_digests_sha256") or m.get("batch_digests_sha256")
                 )
                 w_sha = str(res.get("head_sha") or "")
-                if rate is not None:
-                    rates.append(float(rate))
+                try:
+                    rate_f = float(rate) if rate is not None else math.nan
+                except (TypeError, ValueError):
+                    rate_f = math.nan
+                if math.isfinite(rate_f) and rate_f > 0.0:
+                    rates.append(rate_f)
                 else:
                     any_failed = True
-                if digest:
-                    digests.add(str(digest))
+                digest_s = str(digest or "")
+                if _SHA256_HEX_RE.match(digest_s):
+                    digests.add(digest_s)
                 else:
                     any_failed = True
-                if w_sha:
+                if _FULL_SHA_RE.match(w_sha) and w_sha == target_sha:
                     worker_shas.add(w_sha)
                 else:
+                    if w_sha:
+                        worker_shas.add(w_sha)
                     any_failed = True
                 gpu_uuids.append(res.get("gpu", ""))
-                if res.get("modal_task_id"):
-                    task_ids.add(str(res["modal_task_id"]))
+                tid = str(res.get("modal_task_id") or "")
+                if tid:
+                    task_ids.add(tid)
+                else:
+                    any_failed = True
                 rows.append(
                     {
                         "worker": idx,
                         "status": st,
                         "gpu": res.get("gpu", ""),
-                        "modal_task_id": res.get("modal_task_id", ""),
+                        "modal_task_id": tid,
                         "head_sha": w_sha,
                         "delivery_mode": res.get("delivery_mode", delivery_mode),
                         "wall_s": round(float(res.get("wall_s", 0.0)), 2),
@@ -1264,19 +1329,28 @@ def main(
                 )
             except Exception as exc:
                 any_failed = True
-                rows.append({"worker": idx, "status": "error", "error": str(exc), "wall_s": 0.0})
-        if len(worker_shas) != 1 or len(digests) != 1 or len(rates) != workers:
+                rows.append({"worker": idx, "status": "error", "error": _redact_text(str(exc)), "wall_s": 0.0})
+        if worker_shas != {target_sha} or len(digests) != 1 or len(rates) != workers or len(task_ids) != workers:
             any_failed = True
         wall_total = time.monotonic() - t_start
-        mean_r = statistics.mean(rates) if rates else math.nan
-        std_r = statistics.stdev(rates) if len(rates) > 1 else 0.0
-        cv_pct = (std_r / mean_r * 100.0) if (rates and mean_r > 0) else 0.0
+        if any_failed or not rates:
+            mean_val = std_val = cv_val = min_val = max_val = None
+        else:
+            mean_r = statistics.mean(rates)
+            std_r = statistics.stdev(rates) if len(rates) > 1 else 0.0
+            cv_pct = (std_r / mean_r * 100.0) if mean_r > 0 else 0.0
+            mean_val = round(mean_r, 2)
+            std_val = round(std_r, 2)
+            cv_val = round(cv_pct, 3)
+            min_val = round(min(rates), 2)
+            max_val = round(max(rates), 2)
         summary = {
             "status": "failed" if any_failed else "ok",
             "row_id": row_id,
             "point": point,
             "side": side,
             "workers": workers,
+            "expected_head_sha": target_sha,
             "single_use_containers": True,
             "delivery_mode": delivery_mode,
             "unique_head_shas": sorted(worker_shas),
@@ -1285,11 +1359,11 @@ def main(
             "warm_cache_s": warm_res.get("wall_s", 0.0),
             "parallel_wall_s": round(wall_total, 2),
             "sequential_sum_s": round(sum(float(r.get("wall_s", 0.0)) for r in rows), 2),
-            "mean_tok_s_gpu": round(mean_r, 2) if not math.isnan(mean_r) else None,
-            "std_tok_s_gpu": round(std_r, 2),
-            "cv_pct": round(cv_pct, 3),
-            "min_tok_s_gpu": round(min(rates), 2) if rates else None,
-            "max_tok_s_gpu": round(max(rates), 2) if rates else None,
+            "mean_tok_s_gpu": mean_val,
+            "std_tok_s_gpu": std_val,
+            "cv_pct": cv_val,
+            "min_tok_s_gpu": min_val,
+            "max_tok_s_gpu": max_val,
             "unique_batch_digests": sorted(digests),
             "unique_gpus": len(set(gpu_uuids)),
             "unique_containers": len(task_ids),

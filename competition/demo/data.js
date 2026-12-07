@@ -17,7 +17,7 @@ window.OPT_INKLING_DATA = {
     "wave2Commit": "2caff3b52198a52878c2c2263340d87056f687b1",
     "wave3PreviewCommit": "b7383ab2aeeb48295597a87e359de9bf85437b8d",
     "wave3PreviewCommitNote": "Synthetic dirty-mode commit created by modal_bench.py prior to e5c8bcf5 (not in git history).",
-    "wave3HeadCommit": "34138a5d669027191948b8cd7f010c106369bbf1",
+    "wave3HeadCommit": "701a92a51f47202a9e25a3d373b6d81738ccc961",
     "wave3OfficialCommit": null,
     "wave3OfficialRepeats": null,
     "wave3OfficialProvenance": null,
@@ -743,7 +743,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 2: Token-major K=4 convs (unpacked + packed)",
       "sensitive": "No",
       "summary": "Runs causal K=4 depthwise convolutions directly on token-major [B, L, C] tensors with no transposes, fp32 input copies, or 4x unfold buffers, accumulating in fp32 rather than double-rounded bf16 conv1d. Packed fallbacks select valid taps via torch.where (isolating forward outputs from prior-document Inf) and refuse explicit seq_idx or hooked/sharded weights.",
-      "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test, Inf-poison forward fallback regressions, native bf16 static-conv cancellation witness ([0,0,1,1] / [0,0,1/512,-1]), and a 64k forward/backward smoke check; finite grads on static, dynamic, and input weights."
+      "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test, Inf-poison forward fallback regressions, native bf16 static-conv forward/backward cancellation witness ([0,0,1,1] / [0,0,1/512,-1] vs exact fp64 and stock F.conv1d + residual), and a 64k forward/backward smoke check; finite grads on static, dynamic, and input weights."
     },
     {
       "id": "l2_clip",
@@ -762,8 +762,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Microbenchmarked 16k full attn 4.70x | 4k x 7 full 1.95x | sliding 1.33x",
       "prScope": "PR 4: Relative attention + Blackwell FA4 split",
       "sensitive": "No",
-      "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4 wired to selection.flash_attention_deterministic via configure_fa4_determinism_check, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart; warms single-rank CUDA SFT runs at DistributedSFTTrainer.__init__.",
-      "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.4 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run)."
+      "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4 wired to selection.flash_attention_deterministic via register_fa4_determinism_check, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart; multi-rank runs warm at load behind a barrier while single-GPU runs follow Halo's base _warm_then_join contract.",
+      "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.5 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run)."
     },
     {
       "id": "gates",
@@ -783,7 +783,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
       "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
       "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.4 34138a5d re-run pending space-1)."
+      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.5 701a92a5 re-run pending space-1)."
     },
     {
       "id": "frozen_ce",
@@ -792,8 +792,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Combined stack cuts 4k x 7 VRAM 171.5 -> 90.3/90.7 GiB & unlocks 32k; compaction saves 42.3 ms (+1.5%)",
       "prScope": "PR 7: Trainer frozen-head chunked CE",
       "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
-      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors user liger_kernel_config.fused_linear_cross_entropy=false before applier filtering). Compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast via shared supports_frozen_head_ce_operands, rejects non-long targets, propagates non-target NaNs while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
-      "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.4 adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, non-target NaN propagation, float-target rejection, and Liger opt-out tests (pending GPU re-run)."
+      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, records explicit user liger_kernel_config.fused_linear_cross_entropy=false in dispatch.py before trainer normalization). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
+      "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.5 adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, pre-Liger non-long target rejection, and dispatch.py opt-out tests (pending GPU re-run)."
     }
   ],
   "profiles": {
@@ -1002,9 +1002,9 @@ window.OPT_INKLING_DATA = {
       "routeExact": "100.00% (downstream of routing)",
       "routeOverlap": "100.00%",
       "cosLabel": "vs W3 full",
-      "gradCos": 1.0,
+      "gradCos": 1.0002,
       "updCos": 0.9944,
-      "verdict": "Disabling frozen_head_loss.py on this batch changes step-1 loss by 0.000%, grad_norm by -0.12%, and yields 0.9944 AdamW update cosine (1.0000 grad cosine), narrowing attribution away from the head CE kernel."
+      "verdict": "Disabling frozen_head_loss.py on this batch changes step-1 loss by 0.000%, grad_norm by -0.12%, and yields 0.9944 AdamW update cosine (archived PROOF stdout logs grad_cos=1.00020 due to fp32 inner-product rounding, i.e. ~1.000), narrowing attribution away from the head CE kernel."
     }
   ],
   "modal": {
