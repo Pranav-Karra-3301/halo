@@ -1,0 +1,37 @@
+{
+  "parallel_wall_s": 428.0,
+  "sequential_sum_s": 909.11,
+  "speedup_vs_sequential": 2.12,
+  "shards": [
+    {
+      "shard": "cpu_inkling_sft",
+      "hardware": "cpu16",
+      "status": "ok",
+      "wall_s": 190.05
+    },
+    {
+      "shard": "cpu_conventions",
+      "hardware": "cpu16",
+      "status": "ok",
+      "wall_s": 232.13
+    },
+    {
+      "shard": "gpu_residual_kernels",
+      "hardware": "b200x1",
+      "status": "ok",
+      "wall_s": 52.64
+    },
+    {
+      "shard": "gpu_flex_and_glu",
+      "hardware": "b200x1",
+      "status": "ok",
+      "wall_s": 181.4
+    },
+    {
+      "shard": "gpu_ep_etp_2gpu",
+      "hardware": "b200x2",
+      "status": "ok",
+      "wall_s": 252.89
+    }
+  ]
+}

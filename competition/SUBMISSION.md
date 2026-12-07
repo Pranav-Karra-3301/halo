@@ -1,19 +1,27 @@
 # Submission
 
 ## Track
-- Track: `opt-inkling` | Model: `thinkingmachines/Inkling-2-Mini` | Category: `sft-step-time` | Row: `inkling2-mini-sft-lora-1gpu` | Partner: `modal` | Lead: `@Pranav-Karra-3301` | Branch: `opt-inkling`
+- Track: `opt-inkling` | Model: `thinkingmachines/Inkling-2-Mini` | Category: `sft-step-time` | Row: `inkling2-mini-sft-lora-1gpu` | Partner: `modal` | Lead: `@Pranav-Karra-3301` | Public fork branch: `Pranav-Karra-3301/halo` @ `opt-inkling` (pending final sweep and participant push)
 
 ## What changed and why
-This submission speeds up Inkling-2-Mini LoRA SFT on one B200 GPU and cuts peak allocated GPU memory while passing all seven reference equivalence checks.
-- **Batched FlexAttention and sink epilogue** (`halo/models/attention/inkling2_relative_flex.py`, `halo/kernels/attention_sink.py`): runs unpadded CUDA batches through one batched `B=None` FlexAttention launch with `64x128` tiles, separate single/batched Dynamo caches, `split(1)` padded fallback, and a fused Triton attention-sink scaling and transpose kernel.
-- **Fused attention residuals** (`halo/kernels/attention_residual.py`): replaces eager fp32 stacks and batched matmuls with a register-spill-free 1D Triton kernel directly over bf16 `block_states` and fp32 `partial_block_states`.
-- **Frozen-head chunked CE** (`halo/kernels/frozen_head_loss.py`, `halo/model_loading/liger/cross_entropy.py`, `halo/trainers/sft.py`): opt-in `DistributedSFTTrainer` path writes `dHidden` in-place without `[B, S, 200k]` fp32 logits, logging `mean_token_accuracy` without `entropy` like Halo's other Liger FLCE families.
-- **Fused MoE and decoder kernels** (`halo/kernels/{fused_glu,grouped_mm,short_convolution,l2_clip,inkling2_gates}.py`, `halo/distributed/expert_parallel/families/inkling2.py`, `halo/models/families/inkling2.py`): fuses softcapped SwiGLU, token-major K=4 convolutions, L2-clip/RMSNorm BHLD transposes, gates, RMSNorm casts, and mixed-precision adds while skipping frozen backward saves.
+This submission accelerates Inkling-2-Mini LoRA SFT on one B200 GPU and cuts peak allocated GPU memory while preserving Halo's reference equivalence checks. The verified 3-repeat table below measures Wave 2 (`2caff3b5`); branch HEAD carries Wave 3.2 (`5a8cea5f`), awaiting 3-repeat re-measurement once Modal workspace `space-1` re-enables.
+- **Batched FlexAttention, Near+Far FA4, and 2D-tiled sinks** (`halo/models/attention/inkling2_relative_flex.py`, `fa4_entry_points.py`, `halo/kernels/attention_sink.py`): batches unpadded CUDA rows over a broadcast `B=None` block mask with contiguous relative logits, splits SM100+ non-deterministic full-attention rows (`head_dim` in `{64, 128}`, `length > rel_extent`) into Near Flex + Far FA4, merges with sinks in one fp32 softmax epilogue, and guards metadata caches for in-place mutation and `torch.inference_mode()`.
+- **Fused attention residuals** (`halo/kernels/attention_residual.py`): 1D Triton kernel directly over bf16 `block_states` and fp32 `partial_block_states`, saving only compact softmax statistics.
+- **Frozen-head chunked CE with entropy** (`halo/kernels/frozen_head_loss.py`, `halo/model_loading/liger/cross_entropy.py`, `halo/trainers/sft.py`, `halo/trainers/hidden_state_forward.py`): activates automatically under `use_liger_kernel: true` on CUDA for frozen, bias-free plain `nn.Linear` heads (opt-out via `liger_kernel_config.fused_linear_cross_entropy: false`), compacts ignored targets before 200k GEMMs, writes `dHidden` in-place without `[B, S, 200k]` fp32 logits, preserves bf16 autocast casting, and logs both `mean_token_accuracy` and exact shifted-logit `entropy`.
+- **Fused MoE and decoder kernels** (`halo/kernels/{fused_glu,grouped_mm,short_convolution,l2_clip,inkling2_gates}.py`, `halo/distributed/expert_parallel/families/inkling2.py`, `halo/models/families/inkling2.py`): fuses softcapped SwiGLU, unpacked and packed token-major K=4 convolutions, L2-clip/RMSNorm BHLD transposes, gates, RMSNorm casts, and mixed-precision adds while skipping frozen backward saves.
+
+### Sensitive paths modified
+
+Participant approval: `@Pranav-Karra-3301`.
+1. `halo/trainers/sft.py`: dispatches frozen-head chunked CE and logs runtime misses once; blast radius is Liger SFT runs with frozen, bias-free plain `nn.Linear` heads.
+2. `halo/trainers/hidden_state_forward.py`: extracts `_chunked_forward_redirection` into public `forward_redirection(trainer)` shared with `sft.py`; blast radius is trainers using TRL forward redirection, with no behavioral change.
+3. `halo/kernels/fused_glu.py`: adds `GluCombine.softcapped_silu` for Inkling 2, disabled by `HALO_FUSED_GLU=0`; blast radius is Inkling 2 MoE layers only.
+4. `halo/distributed/expert_parallel/families/inkling2.py`: routes `EPInkling2MoELayer` to `GluCombine.softcapped_silu`; blast radius is Inkling 2 EP layers only.
 
 ## Result
-1× NVIDIA B200, seed 42, 25 steps, 3 interleaved repeats per side, base `4a6c0a60420262c1da8de11b32277a0d1bc1581b`, measured head `2caff3b52198a52878c2c2263340d87056f687b1`: **`3519.0` to `7903.9` tokens/s/GPU (`2.2461×`, `+124.61%`)**, 9/9 fitting points outside noise, all 7 checks passing (`finite_loss`, `batch_digests`, `order`, `data`, `step1_loss`, `loss_band`, `loss_mean`).
+1× NVIDIA B200, seed 42, 25 steps, 3 interleaved repeats per side, base `4a6c0a60420262c1da8de11b32277a0d1bc1581b`, measured Wave 2 head `2caff3b52198a52878c2c2263340d87056f687b1` (note: HEAD `5a8cea5f` differs and awaits re-measurement after `space-1` re-enablement): **`3519.0` to `7903.9` tokens/s/GPU (`2.2461×`, `+124.61%`)**, 9/9 fitting points outside noise, all 7 checks passing (`finite_loss`, `batch_digests`, `order`, `data`, `step1_loss`, `loss_band`, `loss_mean`).
 
-| Point | Base (tok/s/GPU) | Head (tok/s/GPU) | Peak GiB (base/head) |
+| Point | Base (tok/s/GPU) | Wave 2 Head (tok/s/GPU) | Peak GiB (base/head) |
 |---|---:|---:|---:|
 | seq 1k, batch 1 / max (16) | 2212.2 / 3652.4 | 3384.3 / 10726.8 | 53.6/50.8 ; 119.1/72.7 |
 | seq 2k, batch 1 / max (12) | 3365.1 / 3816.2 | 6253.8 / 10595.0 | 58.0/52.3 ; 154.1/84.5 |
@@ -26,16 +34,16 @@ This submission speeds up Inkling-2-Mini LoRA SFT on one B200 GPU and cuts peak 
 ```bash
 python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1
 ```
-Needs 1 B200 GPU; estimated 5 minutes from an empty scratch root and Hugging Face cache (warm cached `measure`: 135.8s base, 88.7s head, identical `batch_digests_sha256`). Artifacts: `competition/artifacts/opt-inkling/result.json` and `competition/artifacts/opt-inkling/report.txt`.
+Needs 1 B200 GPU; estimated 5 minutes from an empty scratch root and Hugging Face cache (warm cached `measure`: 135.8s base, 88.7s head on `2caff3b5`, identical `batch_digests_sha256`; re-verification on `5a8cea5f` pending `space-1`). Artifacts: `competition/artifacts/opt-inkling/result.json`, `report.txt`, and `studies/*.json`.
 
 ## What it builds on
-Nothing beyond Halo (`4a6c0a60420262c1da8de11b32277a0d1bc1581b`) and the PyTorch FlexAttention, Triton, and Liger libraries in the Halo image.
+Nothing beyond Halo (`4a6c0a60420262c1da8de11b32277a0d1bc1581b`) and the PyTorch FlexAttention, Triton, FA4 (`flash_attn.cute`), and Liger libraries in the Halo image.
 
 ## Limits
-Frozen-head SFT chunked CE requires CUDA with a frozen bias-free plain `nn.Linear` head (bf16/fp32, no hooks/DTensor/fp16/TP/PP/aux-loss); other setups fall back unchanged. Batched `B=None` FlexAttention targets unpadded CUDA batches sharing one `[1, seq]` `position_ids` row; padded batches use `split(1)` and KV-cache decode uses eager attention. Inkling-2-Small EP4/EP8 throughput was not benchmarked on this single-GPU row, though EP=2/ETP=2 parity tests and `M_PAD=16` residual warm-up are covered.
+Frozen-head SFT chunked CE requires CUDA under `use_liger_kernel: true` with a frozen bias-free plain `nn.Linear` head (bf16/fp32, no hooks/DTensor/fp16/TP/PP/aux-loss/multimodal/`return_dict=False`/logits-reading losses); ineligible runs and `liger_kernel_config.fused_linear_cross_entropy: false` fall back unchanged. Near+Far FA4 requires Blackwell SM100+ CUDA, non-deterministic mode, `head_dim` in `{64, 128}`, bf16/fp16, `length > rel_extent`, and unpadded single-document `[1, seq]` `position_ids`. Released Inkling-2-Small EP4/EP8 throughput was not benchmarked on this single-GPU row; `test_lazy_load_inkling2_frozen.py` covers synthetic EP2 fixtures only. Wave 3.2 (`5a8cea5f`) awaits GPU `test-fanout` and 3-repeat `compare.py` sweep once `space-1` re-enables.
 
 ## Platforms used
-Modal: one B200 GPU ran the official 3-repeat benchmark, profiling, single-GPU tests, and `run.command` verification; CPU16 and 2× B200 containers ran dataset preparation, `ruff`/CPU tests, and EP=2/ETP=2 parity tests.
+Modal via `competition/modal_bench.py` and `halo-runs` Volume v2: `~6.70 B200-h + 1.62 CPU16-h`, `~$64.12` modeled at 2026-12-07 published list rates. That covers `$40.91` measured across sweeps and studies plus `$23.22` estimated across prior profiling, EP=2/ETP=2, and CPU16 runs, excluding image pull and cold-start overhead and not yet CSV-reconciled, within Modal's `$200` credit.
 
 ## Acknowledgment
 - Rules read and accepted by: @Pranav-Karra-3301, 2026-12-06

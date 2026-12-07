@@ -1,4 +1,7 @@
-"""Portable Modal runner for Halo reference benchmarks, data prep, variance studies, and sharded tests."""
+"""Portable Modal runner for Halo reference benchmarks, data prep, variance studies, and sharded tests.
+
+Compatible with Python 3.11+ Modal clients (Halo's host setup uses Python 3.12+).
+"""
 
 from __future__ import annotations
 
@@ -23,7 +26,12 @@ UPSTREAM_REPO = "https://github.com/whitecircle/halo.git"
 HALO_IMAGE_TAG = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 _RUN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _URL_CRED_RE = re.compile(r"(https?://)([^/@\s]+@)")
-_SECRET_FILE_RE = re.compile(r"(^|/)\.env(\.|$)|secret|token|credential|\.pem$|\.key$", re.IGNORECASE)
+# Match sensitive file basenames only (never "token", which collides with tokenizer_*.py).
+_SECRET_BASENAME_RE = re.compile(
+    r"^\.env(\.|$)|\.pem$|\.key$|(^|[._-])(secret|credential)s?([._-]|$)",
+    re.IGNORECASE,
+)
+_FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # Modal published per-second list rates as of 2026-12-07 (https://modal.com/pricing):
 # B200 $0.002081/s ($7.4916/GPU-h), CPU $0.0000131/core-s, RAM $0.00000222/GiB-s.
@@ -59,8 +67,12 @@ def _emit(msg: str) -> None:
     sys.stdout.flush()
 
 
+def _redact_text(text: str) -> str:
+    return _URL_CRED_RE.sub(r"\1***@", text)
+
+
 def _sanitize_cmd(cmd: list[str]) -> str:
-    return " ".join(_URL_CRED_RE.sub(r"\1***@", part) for part in cmd)
+    return " ".join(_redact_text(part) for part in cmd)
 
 
 def _runner_sha256() -> str:
@@ -68,6 +80,31 @@ def _runner_sha256() -> str:
         return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
     except OSError:
         return "unknown"
+
+
+def _is_secret_filename(rel_path: str) -> bool:
+    return bool(_SECRET_BASENAME_RE.search(Path(rel_path).name))
+
+
+def _parse_extra_env(extra_env: str, *, allow_cross_container_resume: bool) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    if not extra_env:
+        return parsed
+    for item in extra_env.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        key, sep, val = item.partition("=")
+        if not sep or not key.strip():
+            raise ValueError(f"Invalid --extra-env item {item!r}; expected KEY=VALUE")
+        clean_key = key.strip()
+        if clean_key.upper().startswith("NVIDIA_") and not allow_cross_container_resume:
+            raise ValueError(
+                f"--extra-env may not override {clean_key!r} without --allow-cross-container-resume "
+                "(scored compare runs must preserve container device identity)."
+            )
+        parsed[clean_key] = val.strip()
+    return parsed
 
 
 def _run(
@@ -100,9 +137,10 @@ def _run(
         )
         assert popen.stdout is not None
         for line in popen.stdout:
-            sys.stdout.write(line)
+            clean = _redact_text(line)
+            sys.stdout.write(clean)
             sys.stdout.flush()
-            buf.append(line)
+            buf.append(clean)
         rc = popen.wait()
         combined = "".join(buf)
         if check and rc != 0:
@@ -110,13 +148,15 @@ def _run(
         return subprocess.CompletedProcess(cmd, rc, stdout=combined, stderr="")
 
     proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True)
-    if proc.stdout:
-        _emit(proc.stdout)
-    if proc.stderr:
-        _emit(proc.stderr)
+    out_clean = _redact_text(proc.stdout or "")
+    err_clean = _redact_text(proc.stderr or "")
+    if out_clean:
+        _emit(out_clean)
+    if err_clean:
+        _emit(err_clean)
     if check and proc.returncode != 0:
         raise RuntimeError(f"Command failed ({proc.returncode}): {safe}")
-    return proc
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout=out_clean, stderr=err_clean)
 
 
 def _ensure_cached_base_repo(base_commit: str) -> Path:
@@ -124,13 +164,17 @@ def _ensure_cached_base_repo(base_commit: str) -> Path:
     volume.reload()
     cached_repo = Path("/mnt/halo/opt-base-repo")
     if not (cached_repo / ".git").exists():
+        tmp_repo = Path(f"/mnt/halo/.opt-base-repo-init-{os.getpid()}")
+        if tmp_repo.exists():
+            shutil.rmtree(tmp_repo)
+        tmp_repo.mkdir(parents=True, exist_ok=True)
+        _run(["git", "init"], cwd=tmp_repo)
+        _run(["git", "remote", "add", "origin", UPSTREAM_REPO], cwd=tmp_repo)
+        _run(["git", "fetch", "--depth", "1", "origin", base_commit], cwd=tmp_repo)
+        _run(["git", "checkout", "--force", "FETCH_HEAD"], cwd=tmp_repo)
         if cached_repo.exists():
             shutil.rmtree(cached_repo)
-        cached_repo.mkdir(parents=True, exist_ok=True)
-        _run(["git", "init"], cwd=cached_repo)
-        _run(["git", "remote", "add", "origin", UPSTREAM_REPO], cwd=cached_repo)
-        _run(["git", "fetch", "--depth", "1", "origin", base_commit], cwd=cached_repo)
-        _run(["git", "checkout", "--force", "FETCH_HEAD"], cwd=cached_repo)
+        tmp_repo.rename(cached_repo)
         volume.commit()
         return cached_repo
 
@@ -145,6 +189,35 @@ def _ensure_cached_base_repo(base_commit: str) -> Path:
     return cached_repo
 
 
+def _warm_row_model_snapshot(cached_repo: Path, row_id: str) -> dict[str, str]:
+    """Download the row's Hugging Face model snapshot into ``/mnt/halo/hf`` on CPU16 so concurrent GPU workers
+    do not race downloading weights on B200s."""
+    rows_yaml = cached_repo / "scripts" / "benchmarks" / "reference" / "rows.yaml"
+    if not rows_yaml.is_file():
+        return {}
+    import yaml  # noqa: PLC0415 — container-only dependency
+
+    doc = yaml.safe_load(rows_yaml.read_text()) or {}
+    row_spec = None
+    for item in doc.get("rows") or []:
+        if isinstance(item, dict) and item.get("id") == row_id:
+            row_spec = item
+            break
+    if not row_spec or not isinstance(row_spec.get("model"), dict):
+        return {}
+    model_id = str(row_spec["model"].get("id") or "").strip()
+    revision = str(row_spec["model"].get("revision") or "").strip() or None
+    if not model_id:
+        return {}
+
+    from huggingface_hub import snapshot_download  # noqa: PLC0415 — container-only dependency
+
+    _emit(f"Warming Hugging Face snapshot {model_id} (revision={revision or 'default'}) on CPU16...")
+    local_path = snapshot_download(repo_id=model_id, revision=revision)
+    volume.commit()
+    return {"model_id": model_id, "revision": revision or "", "snapshot_path": str(local_path)}
+
+
 def _prepare_work_repo(
     *,
     base_commit: str,
@@ -153,6 +226,7 @@ def _prepare_work_repo(
     git_bundle: bytes = b"",
     patch_bytes: bytes = b"",
     untracked_tar: bytes = b"",
+    expected_head_sha: str = "",
 ) -> Path:
     """Hydrate an isolated git checkout on local NVMe (``/tmp/halo-work``) at ``base_commit`` + candidate."""
     cached_repo = _ensure_cached_base_repo(base_commit)
@@ -168,35 +242,38 @@ def _prepare_work_repo(
     if repo_url and ref:
         _run(["git", "fetch", repo_url, ref], cwd=work)
         _run(["git", "checkout", "-B", "opt-candidate", "FETCH_HEAD"], cwd=work)
-        return work
-
-    if git_bundle:
+    elif git_bundle:
         bundle_file = Path("/tmp/candidate.bundle")
         bundle_file.write_bytes(git_bundle)
         _run(["git", "fetch", str(bundle_file), "HEAD"], cwd=work)
         _run(["git", "checkout", "-B", "opt-candidate", "FETCH_HEAD"], cwd=work)
-        return work
+    else:
+        _run(["git", "checkout", "-B", "opt-candidate"], cwd=work)
+        if patch_bytes:
+            patch_file = Path("/tmp/candidate.patch")
+            patch_file.write_bytes(patch_bytes)
+            _run(["git", "apply", "--whitespace=nowarn", str(patch_file)], cwd=work)
+        if untracked_tar:
+            with tarfile.open(fileobj=io.BytesIO(untracked_tar), mode="r:gz") as tf:
+                tf.extractall(path=work, filter="data")
 
-    _run(["git", "checkout", "-B", "opt-candidate"], cwd=work)
-    if patch_bytes:
-        patch_file = Path("/tmp/candidate.patch")
-        patch_file.write_bytes(patch_bytes)
-        _run(["git", "apply", "--whitespace=nowarn", str(patch_file)], cwd=work)
-    if untracked_tar:
-        with tarfile.open(fileobj=io.BytesIO(untracked_tar), mode="r:gz") as tf:
-            tf.extractall(path=work, filter="data")
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=work, capture_output=True, text=True, check=True)
+        if status.stdout.strip():
+            _run(["git", "add", "-A"], cwd=work)
+            commit_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Halo Bench",
+                "GIT_AUTHOR_EMAIL": "bench@local",
+                "GIT_COMMITTER_NAME": "Halo Bench",
+                "GIT_COMMITTER_EMAIL": "bench@local",
+            }
+            _run(["git", "commit", "-m", "opt candidate"], cwd=work, env=commit_env)
 
-    status = subprocess.run(["git", "status", "--porcelain"], cwd=work, capture_output=True, text=True, check=True)
-    if status.stdout.strip():
-        _run(["git", "add", "-A"], cwd=work)
-        commit_env = {
-            **os.environ,
-            "GIT_AUTHOR_NAME": "Halo Bench",
-            "GIT_AUTHOR_EMAIL": "bench@local",
-            "GIT_COMMITTER_NAME": "Halo Bench",
-            "GIT_COMMITTER_EMAIL": "bench@local",
-        }
-        _run(["git", "commit", "-m", "opt candidate"], cwd=work, env=commit_env)
+    hydrated = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    if expected_head_sha and hydrated != expected_head_sha:
+        raise RuntimeError(f"Hydrated commit {hydrated} does not match expected {expected_head_sha}")
     return work
 
 
@@ -263,15 +340,7 @@ def _container_env(
         # NVIDIA_VISIBLE_DEVICES which launching.py hashes into launch_identity_env. Left untouched by default so
         # scored compare runs never mix devices across containers.
         env["NVIDIA_VISIBLE_DEVICES"] = "all"
-    if extra_env:
-        for item in extra_env.split(","):
-            item = item.strip()
-            if not item:
-                continue
-            key, sep, val = item.partition("=")
-            if not sep:
-                raise ValueError(f"Invalid --extra-env item {item!r}; expected KEY=VALUE")
-            env[key.strip()] = val.strip()
+    env.update(_parse_extra_env(extra_env, allow_cross_container_resume=allow_cross_container_resume))
     return env
 
 
@@ -315,48 +384,112 @@ def _extract_test_summary(output: str) -> list[str]:
     return lines[-12:]
 
 
+def _classify_compare_status(
+    *,
+    action: str,
+    fresh: bool,
+    run_rc: int,
+    report_rc: int,
+    result_payload: dict | None,
+    allow_cross_container_resume: bool,
+) -> tuple[str, bool]:
+    """Classify compare/preview outcome without confusing relaxed_repeats's expected exit 1 with an error, and
+    without accepting stale resumed artifacts or modified/diagnostic compare runs as scored ``ok``."""
+    if not fresh or not isinstance(result_payload, dict):
+        return "execution_error", False
+    verdict = result_payload.get("verdict") or {}
+    verdict_pass = bool(verdict.get("pass", False))
+
+    if action == "preview":
+        is_preview = bool(verdict.get("preview", False))
+        failed = [str(item) for item in (verdict.get("failed") or [])]
+        non_preview_failures = [item for item in failed if not item.startswith("PREVIEW at ")]
+        points_measured = int(verdict.get("points_measured") or 0)
+        if run_rc in (0, 1) and is_preview and points_measured > 0 and not non_preview_failures:
+            return "preview_complete", False
+        return "preview_check_failed", False
+
+    head_modified = bool((result_payload.get("head") or {}).get("modified", True))
+    kit_modified = bool(result_payload.get("kit_modified", True))
+    if run_rc == 0 and report_rc == 0 and verdict_pass and not head_modified and not kit_modified:
+        return ("diagnostic_ok" if allow_cross_container_resume else "ok"), True
+    return "compare_failed", verdict_pass
+
+
 def _validate_cli_args(
     *,
     action: str,
     hardware: str,
+    row_id: str,
     run_name: str,
     side: str,
     repeats: int | None,
     resume: bool,
     point: str,
+    cmd: str,
+    workers: int,
+    extra_env: str,
     allow_cross_container_resume: bool,
-) -> int:
-    """Validate CLI flag combinations and return the resolved repeat count."""
+) -> tuple[int, str, str]:
+    """Validate CLI flag combinations and return ``(resolved_repeats, resolved_hardware, resolved_run_name)``."""
     valid_actions = {"measure", "compare", "preview", "data", "warm-cache", "variance", "test-fanout", "shell"}
     if action not in valid_actions:
         raise ValueError(f"Unsupported --action {action!r}; choose from {sorted(valid_actions)}.")
-    if hardware not in ("cpu16", "b200", "b200x2"):
+
+    resolved_run_name = run_name.strip() or f"inkling_{action}"
+    if not _RUN_NAME_RE.match(resolved_run_name):
+        raise ValueError(f"Invalid --run-name {resolved_run_name!r}; allowed characters are [A-Za-z0-9._-].")
+
+    if hardware and hardware not in ("cpu16", "b200", "b200x2"):
         raise ValueError(f"Unsupported --hardware {hardware!r}; choose from 'cpu16', 'b200', 'b200x2'.")
-    if not _RUN_NAME_RE.match(run_name):
-        raise ValueError(f"Invalid --run-name {run_name!r}; allowed characters are [A-Za-z0-9._-].")
+    if action in ("data", "warm-cache"):
+        if hardware and hardware != "cpu16":
+            raise ValueError(f"--action {action!r} always runs on cpu16; remove --hardware {hardware!r}.")
+        resolved_hardware = "cpu16"
+    elif action == "variance":
+        if hardware and hardware != "b200":
+            raise ValueError(f"--action variance always spawns 1x B200 workers; remove --hardware {hardware!r}.")
+        resolved_hardware = "b200"
+    elif action == "test-fanout":
+        if hardware:
+            raise ValueError(
+                f"--action test-fanout schedules fixed cpu16/b200/b200x2 shards; remove --hardware {hardware!r}."
+            )
+        resolved_hardware = "b200"
+    else:
+        resolved_hardware = hardware or ("cpu16" if row_id.endswith("-cpu16") else "b200")
+
     if side not in ("head", "base"):
         raise ValueError(f"Invalid --side {side!r}; expected 'head' or 'base'.")
     if side == "base" and action in ("compare", "preview", "test-fanout", "data", "warm-cache"):
         raise ValueError(f"--side base is invalid for --action {action!r} (only measure, variance, shell).")
-    if resume and action == "measure":
-        raise ValueError("--resume is not supported for --action measure.")
-    if allow_cross_container_resume and action == "compare":
-        _emit(
-            "WARNING: --allow-cross-container-resume enabled; do not use cross-host resumed timings for scored runs."
-        )
-    if hardware == "cpu16" and action in ("variance", "test-fanout"):
-        raise ValueError(f"--hardware cpu16 is invalid for --action {action!r} (schedules GPU workers).")
+    if resume and action not in ("compare", "preview"):
+        raise ValueError(f"--resume is only supported for --action compare or preview (got {action!r}).")
+    if action == "shell" and not cmd.strip():
+        raise ValueError("--cmd is required for --action shell.")
+    if action == "variance" and workers < 2:
+        raise ValueError(f"--action variance requires --workers >= 2 (got {workers}).")
     if action == "data" and point:
         raise ValueError(
             "--point is not used with --action data (builds all canonical sequence datasets for the row)."
         )
+    if action == "measure" and row_id.endswith("-cpu16") and point:
+        raise ValueError(f"--point is not used with preparation row {row_id!r}.")
+    if allow_cross_container_resume and action == "compare":
+        _emit(
+            "WARNING: --allow-cross-container-resume enabled; status will be 'diagnostic_ok' "
+            "and must not be used for scored submissions."
+        )
+    _parse_extra_env(extra_env, allow_cross_container_resume=allow_cross_container_resume)
 
     resolved_repeats = (1 if action == "preview" else 3) if repeats is None else repeats
     if action == "preview" and resolved_repeats not in (1, 2):
         raise ValueError(f"--action preview requires --repeats 1 or 2 (got {resolved_repeats}).")
-    if action == "compare" and resolved_repeats < 1:
-        raise ValueError(f"--action compare requires --repeats >= 1 (got {resolved_repeats}).")
-    return resolved_repeats
+    if action == "compare" and resolved_repeats < 3:
+        raise ValueError(
+            f"--action compare requires --repeats >= 3 (got {resolved_repeats}); use --action preview for 1 or 2."
+        )
+    return resolved_repeats, resolved_hardware, resolved_run_name
 
 
 def _execute_remote(
@@ -371,20 +504,33 @@ def _execute_remote(
     git_bundle: bytes,
     patch_bytes: bytes,
     untracked_tar: bytes,
+    delivery_mode: str,
+    expected_head_sha: str,
     repeats: int,
     points: str,
     point: str,
     cmd: str,
     launch_timeout: int,
     resume: bool,
+    overwrite: bool,
     extra_env: str,
     side: str = "head",
     allow_cross_container_resume: bool = False,
+    return_log: bool = False,
 ) -> dict:
     t0 = time.monotonic()
+    modal_task_id = os.environ.get("MODAL_TASK_ID", "")
     if action == "warm-cache":
-        _ensure_cached_base_repo(base_commit)
-        return {"status": "ok", "base_commit": base_commit, "wall_s": round(time.monotonic() - t0, 2)}
+        cached_repo = _ensure_cached_base_repo(base_commit)
+        model_info = _warm_row_model_snapshot(cached_repo, row_id)
+        return {
+            "status": "ok",
+            "base_commit": base_commit,
+            "row_id": row_id,
+            "model_warm": model_info,
+            "modal_task_id": modal_task_id,
+            "wall_s": round(time.monotonic() - t0, 2),
+        }
 
     work = _prepare_work_repo(
         base_commit=base_commit,
@@ -393,6 +539,7 @@ def _execute_remote(
         git_bundle=git_bundle,
         patch_bytes=patch_bytes,
         untracked_tar=untracked_tar,
+        expected_head_sha="" if side == "base" else expected_head_sha,
     )
     if side == "base":
         _run(["git", "checkout", "--force", base_commit], cwd=work)
@@ -400,6 +547,8 @@ def _execute_remote(
     head_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, check=True
     ).stdout.strip()
+    if side == "base" and head_sha != base_commit:
+        raise RuntimeError(f"Expected base checkout {base_commit}, got {head_sha}")
     env = _container_env(
         work,
         is_gpu=is_gpu,
@@ -418,17 +567,23 @@ def _execute_remote(
         _emit(f"GPU: {gpu_info}")
 
     if action == "shell":
-        if not cmd:
+        if not cmd.strip():
             raise ValueError("--cmd is required for action=shell")
         proc = _run(["bash", "-lc", cmd], cwd=work, env=env, check=False, capture=True, stream=True)
-        return {
+        out_text = proc.stdout or ""
+        payload = {
             "status": "ok" if proc.returncode == 0 else "failed",
             "returncode": proc.returncode,
             "head_sha": head_sha,
+            "delivery_mode": delivery_mode,
             "gpu": gpu_info,
+            "modal_task_id": modal_task_id,
             "wall_s": time.monotonic() - t0,
-            "summary_lines": _extract_test_summary(proc.stdout or ""),
+            "summary_lines": _extract_test_summary(out_text),
         }
+        if return_log:
+            payload["log_text"] = out_text[-500_000:]
+        return payload
 
     include_prep = (action == "data") or row_id.endswith("-cpu16") or (not is_gpu)
     local_root = _stage_ref_root_local(row_id, include_prep=include_prep)
@@ -450,13 +605,20 @@ def _execute_remote(
             "action": "data",
             "row_id": row_id,
             "head_sha": head_sha,
+            "delivery_mode": delivery_mode,
+            "modal_task_id": modal_task_id,
             "wall_s": time.monotonic() - t0,
         }
 
     local_out = Path("/tmp/ref-out")
     if local_out.exists():
         shutil.rmtree(local_out)
-    vol_out = Path(f"/mnt/halo/ref-results/{run_name}")
+    # Action-scoped Volume output directory: preview and compare can never share launch records or collide.
+    vol_out = Path(f"/mnt/halo/ref-results/{run_name}/{action}")
+    if vol_out.exists() and any(vol_out.iterdir()) and not (resume or overwrite):
+        raise FileExistsError(
+            f"Remote Volume directory {vol_out} already exists; pass --overwrite or --resume, or a new --run-name."
+        )
     if resume and vol_out.exists():
         shutil.copytree(vol_out, local_out, symlinks=True)
     else:
@@ -481,6 +643,7 @@ def _execute_remote(
         _sync_ref_root_back(local_root, row_id, include_prep=include_prep)
         if vol_out.exists():
             shutil.rmtree(vol_out)
+        vol_out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(local_out, vol_out, symlinks=True)
         volume.commit()
         metrics = _parse_measure_output(proc.stdout or "")
@@ -502,7 +665,9 @@ def _execute_remote(
             "status": "ok",
             "side": side,
             "head_sha": head_sha,
+            "delivery_mode": delivery_mode,
             "gpu": gpu_info,
+            "modal_task_id": modal_task_id,
             "image": HALO_IMAGE_TAG,
             "wall_s": time.monotonic() - t0,
             "metrics": metrics,
@@ -537,6 +702,9 @@ def _execute_remote(
             ]
         if points and points != "all":
             run_cmd.append(f"--points={points}")
+
+        result_file = local_out / "result.json"
+        pre_mtime_ns = result_file.stat().st_mtime_ns if result_file.exists() else None
         run_rc = 0
         try:
             proc_run = _run(run_cmd, cwd=work, env=env, check=False, capture=False)
@@ -545,10 +713,11 @@ def _execute_remote(
             _sync_ref_root_back(local_root, row_id, include_prep=include_prep)
             if vol_out.exists():
                 shutil.rmtree(vol_out)
+            vol_out.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(local_out, vol_out, symlinks=True)
             volume.commit()
 
-        result_file = local_out / "result.json"
+        fresh = result_file.exists() and (pre_mtime_ns is None or result_file.stat().st_mtime_ns > pre_mtime_ns)
         rep_proc = _run(
             ["python", "scripts/benchmarks/reference/compare.py", "report", str(local_out)],
             cwd=work,
@@ -561,28 +730,34 @@ def _execute_remote(
         (vol_out / "report.txt").write_text(rep_proc.stdout or "")
         volume.commit()
 
-        verdict_pass = False
-        if result_file.exists():
+        rj: dict | None = None
+        if fresh:
             try:
-                rj = json.loads(result_file.read_text())
-                verdict_pass = bool((rj.get("verdict") or {}).get("pass", False))
+                loaded = json.loads(result_file.read_text())
+                if isinstance(loaded, dict):
+                    rj = loaded
             except json.JSONDecodeError:
-                verdict_pass = False
+                rj = None
 
-        if not result_file.exists():
-            status = "execution_error"
-        elif action == "preview":
-            status = "preview_complete" if run_rc == 0 else "preview_check_failed"
-        else:
-            status = "ok" if (run_rc == 0 and rep_proc.returncode == 0 and verdict_pass) else "compare_failed"
+        status, verdict_pass = _classify_compare_status(
+            action=action,
+            fresh=fresh,
+            run_rc=run_rc,
+            report_rc=rep_proc.returncode,
+            result_payload=rj,
+            allow_cross_container_resume=allow_cross_container_resume,
+        )
 
         return {
             "status": status,
             "run_returncode": run_rc,
             "report_returncode": rep_proc.returncode,
             "verdict_pass": verdict_pass,
+            "fresh_result": fresh,
             "head_sha": head_sha,
+            "delivery_mode": delivery_mode,
             "gpu": gpu_info,
+            "modal_task_id": modal_task_id,
             "image": HALO_IMAGE_TAG,
             "cross_container_resume": allow_cross_container_resume,
             "wall_s": time.monotonic() - t0,
@@ -606,20 +781,41 @@ def run_b200(**kwargs) -> dict:
 
 
 @app.function(
+    image=image,
+    gpu="B200:1",
+    cpu=16,
+    memory=131072,
+    volumes={"/mnt/halo": volume},
+    secrets=_SECRETS,
+    timeout=2 * 3600,
+    single_use_containers=True,
+)
+def run_b200_isolated(**kwargs) -> dict:
+    """Single-use B200 container so concurrent variance workers never reuse a warm JIT container."""
+    return _execute_remote(is_gpu=True, **kwargs)
+
+
+@app.function(
     image=image, gpu="B200:2", cpu=32, memory=262144, volumes={"/mnt/halo": volume}, secrets=_SECRETS, timeout=2 * 3600
 )
 def run_b200x2(**kwargs) -> dict:
     return _execute_remote(is_gpu=True, **kwargs)
 
 
-def _bundle_local_worktree(worktree: Path, base_commit: str) -> tuple[bytes, bytes, bytes]:
+def _bundle_local_worktree(
+    worktree: Path, base_commit: str, *, allow_dirty: bool
+) -> tuple[bytes, bytes, bytes, str, str]:
+    """Package a local checkout as an exact git bundle (clean) or dirty patch+tar, failing loudly on secret files.
+    Returns ``(patch_bytes, untracked_tar, git_bundle, delivery_mode, expected_head_sha)``."""
     status = subprocess.run(
         ["git", "status", "--porcelain"], cwd=worktree, capture_output=True, text=True, check=True
     ).stdout.strip()
     head_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=worktree, capture_output=True, text=True, check=True
     ).stdout.strip()
-    if not status and head_sha != base_commit:
+    if not status:
+        if head_sha == base_commit:
+            return b"", b"", b"", "bundle", base_commit
         bundle_path = Path(f"/tmp/halo-bundle-{os.getpid()}.bundle")
         try:
             subprocess.run(
@@ -628,13 +824,19 @@ def _bundle_local_worktree(worktree: Path, base_commit: str) -> tuple[bytes, byt
                 capture_output=True,
                 check=True,
             )
-            return b"", b"", bundle_path.read_bytes()
+            return b"", b"", bundle_path.read_bytes(), "bundle", head_sha
         finally:
             bundle_path.unlink(missing_ok=True)
 
-    diff = subprocess.run(
-        ["git", "diff", "--binary", base_commit], cwd=worktree, capture_output=True, check=True
-    ).stdout
+    if not allow_dirty:
+        raise ValueError(
+            "Scored --action compare requires a clean committed worktree (or --repo/--ref); "
+            "commit or stash uncommitted changes before running compare."
+        )
+
+    changed_tracked = subprocess.run(
+        ["git", "diff", "--name-only", base_commit], cwd=worktree, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
     untracked = subprocess.run(
         ["git", "ls-files", "--others", "--exclude-standard"],
         cwd=worktree,
@@ -642,37 +844,41 @@ def _bundle_local_worktree(worktree: Path, base_commit: str) -> tuple[bytes, byt
         text=True,
         check=True,
     ).stdout.splitlines()
+    secret_hits = sorted({rel for rel in (*changed_tracked, *untracked) if rel and _is_secret_filename(rel)})
+    if secret_hits:
+        raise ValueError(
+            f"Refusing to upload potential secret file(s) in dirty mode: {secret_hits}. "
+            "Remove or exclude them before running."
+        )
+
+    diff = subprocess.run(
+        ["git", "diff", "--binary", base_commit], cwd=worktree, capture_output=True, check=True
+    ).stdout
     safe_untracked: list[str] = []
-    skipped_untracked: list[str] = []
     for rel in untracked:
         p = worktree / rel
         if not p.is_file() or "__pycache__" in p.parts:
             continue
-        if _SECRET_FILE_RE.search(rel):
-            skipped_untracked.append(rel)
-            continue
         safe_untracked.append(rel)
-    if skipped_untracked:
-        _emit(f"Skipped sensitive untracked files in dirty mode: {skipped_untracked}")
     if safe_untracked:
         _emit(f"Bundling {len(safe_untracked)} untracked file(s): {safe_untracked}")
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for rel in safe_untracked:
             tf.add(worktree / rel, arcname=rel)
-    return diff, buf.getvalue() if safe_untracked else b"", b""
+    return diff, buf.getvalue() if safe_untracked else b"", b"", "dirty", ""
 
 
 @app.local_entrypoint()
 def main(
     action: str = "measure",
     row_id: str = "inkling2-mini-sft-lora-1gpu",
-    hardware: str = "b200",
+    hardware: str = "",
     worktree: str = "",
     repo: str = "",
     ref: str = "",
     base_commit: str = DEFAULT_BASE_COMMIT,
-    run_name: str = "inkling_modal_run",
+    run_name: str = "",
     repeats: int | None = None,
     points: str = "all",
     point: str = "",
@@ -684,34 +890,46 @@ def main(
     extra_env: str = "",
     side: str = "head",
     workers: int = 5,
-    out: str = "./modal_out",
+    out: str = "/tmp/halo_modal_out",
 ):
-    if action in ("measure", "variance") and not point:
+    if action in ("measure", "variance") and not point and not row_id.endswith("-cpu16"):
         point = "4096x1"
-    resolved_repeats = _validate_cli_args(
+    resolved_repeats, resolved_hardware, resolved_run_name = _validate_cli_args(
         action=action,
         hardware=hardware,
+        row_id=row_id,
         run_name=run_name,
         side=side,
         repeats=repeats,
         resume=resume,
         point=point,
+        cmd=cmd,
+        workers=workers,
+        extra_env=extra_env,
         allow_cross_container_resume=allow_cross_container_resume,
     )
 
     patch_bytes = b""
     untracked_tar = b""
     git_bundle = b""
+    delivery_mode = "cache"
+    expected_head_sha = ""
     if action != "warm-cache":
         if repo and ref:
-            _emit(f"Using remote repo={_URL_CRED_RE.sub(r'\\1***@', repo)} ref={ref}")
+            delivery_mode = "repo"
+            expected_head_sha = ref if _FULL_SHA_RE.match(ref) else ""
+            _emit(f"Using remote repo={_sanitize_cmd([repo])} ref={ref}")
         elif worktree:
             wt = Path(worktree).resolve()
-            patch_bytes, untracked_tar, git_bundle = _bundle_local_worktree(wt, base_commit)
-            if git_bundle:
-                _emit(f"Bundled {len(git_bundle)} bytes exact git bundle from {wt}")
+            patch_bytes, untracked_tar, git_bundle, delivery_mode, expected_head_sha = _bundle_local_worktree(
+                wt, base_commit, allow_dirty=(action != "compare")
+            )
+            if delivery_mode == "bundle":
+                _emit(f"Bundled {len(git_bundle)} bytes exact git bundle from {wt} (sha={expected_head_sha[:12]})")
             else:
-                _emit(f"Bundled {len(patch_bytes)} bytes patch + {len(untracked_tar)} bytes untracked from {wt}")
+                _emit(
+                    f"Bundled {len(patch_bytes)} bytes patch + {len(untracked_tar)} bytes untracked from {wt} (dirty)"
+                )
         else:
             raise ValueError("Provide either --repo <url> --ref <sha> or --worktree <local path>.")
 
@@ -723,12 +941,15 @@ def main(
         "git_bundle": git_bundle,
         "patch_bytes": patch_bytes,
         "untracked_tar": untracked_tar,
+        "delivery_mode": delivery_mode,
+        "expected_head_sha": expected_head_sha,
         "repeats": resolved_repeats,
         "points": points,
         "point": point,
         "cmd": cmd,
         "launch_timeout": launch_timeout,
         "resume": resume,
+        "overwrite": overwrite,
         "extra_env": extra_env,
         "side": side,
         "allow_cross_container_resume": allow_cross_container_resume,
@@ -739,28 +960,34 @@ def main(
     runner_hash = _runner_sha256()
 
     if action == "warm-cache":
-        res = run_cpu16.remote(action="warm-cache", run_name=run_name, **common)
+        res = run_cpu16.remote(action="warm-cache", run_name=resolved_run_name, **common)
         _emit(json.dumps(res, indent=2))
         return
 
     if action == "data":
-        res = run_cpu16.remote(action="data", run_name=run_name, **common)
+        res = run_cpu16.remote(action="data", run_name=resolved_run_name, **common)
         _emit(json.dumps(res, indent=2))
         return
 
     if action == "variance":
-        # Warm the Volume base-repo cache once before spawning concurrent workers (avoids concurrent git-init races).
-        _emit("Warming shared Volume base-repo cache once via CPU16 before .spawn() fan-out...")
-        run_cpu16.remote(action="warm-cache", run_name=f"{run_name}_warm", **common)
+        dest = out_root / f"{resolved_run_name}_variance.json"
+        if dest.exists() and not overwrite:
+            raise FileExistsError(f"Output file {dest} already exists; pass --overwrite or a new --run-name.")
+        _emit("Warming shared Volume base-repo and model snapshot once via CPU16 before .spawn() fan-out...")
+        warm_res = run_cpu16.remote(action="warm-cache", run_name=f"{resolved_run_name}_warm", **common)
         t_start = time.monotonic()
         handles = [
-            run_b200.spawn(action="measure", run_name=f"{run_name}_w{i}", **common) for i in range(1, workers + 1)
+            run_b200_isolated.spawn(
+                action="measure", run_name=f"{resolved_run_name}_w{i}", **{**common, "overwrite": True}
+            )
+            for i in range(1, workers + 1)
         ]
         results = [h.get() for h in handles]
         wall_total = time.monotonic() - t_start
         rates = []
         digests = set()
         gpu_uuids = []
+        task_ids = set()
         rows = []
         for idx, res in enumerate(results, 1):
             m = res.get("metrics") or {}
@@ -773,11 +1000,15 @@ def main(
             if digest:
                 digests.add(str(digest))
             gpu_uuids.append(res.get("gpu", ""))
+            if res.get("modal_task_id"):
+                task_ids.add(str(res["modal_task_id"]))
             rows.append(
                 {
                     "worker": idx,
                     "gpu": res.get("gpu", ""),
+                    "modal_task_id": res.get("modal_task_id", ""),
                     "head_sha": res.get("head_sha", ""),
+                    "delivery_mode": res.get("delivery_mode", delivery_mode),
                     "wall_s": round(float(res.get("wall_s", 0.0)), 2),
                     "rate_tok_s_gpu": rate,
                     "peak_allocated_gib": (
@@ -800,28 +1031,35 @@ def main(
             "point": point,
             "side": side,
             "workers": workers,
+            "single_use_containers": True,
+            "delivery_mode": delivery_mode,
             "image": HALO_IMAGE_TAG,
             "runner_sha256": runner_hash,
+            "warm_cache_s": warm_res.get("wall_s", 0.0),
             "parallel_wall_s": round(wall_total, 2),
             "sequential_sum_s": round(sum(r["wall_s"] for r in rows), 2),
-            "mean_tok_s_gpu": round(mean_r, 2),
+            "mean_tok_s_gpu": round(mean_r, 2) if not math.isnan(mean_r) else None,
             "std_tok_s_gpu": round(std_r, 2),
             "cv_pct": round(cv_pct, 3),
             "min_tok_s_gpu": round(min(rates), 2) if rates else None,
             "max_tok_s_gpu": round(max(rates), 2) if rates else None,
             "unique_batch_digests": sorted(digests),
             "unique_gpus": len(set(gpu_uuids)),
+            "unique_containers": len(task_ids),
             "runs": rows,
         }
-        dest = out_root / f"{run_name}_variance.json"
         dest.write_text(json.dumps(summary, indent=2) + "\n")
         _emit(json.dumps(summary, indent=2))
         _emit(f"Saved variance summary to {dest}")
         return
 
     if action == "test-fanout":
+        dest = out_root / f"{resolved_run_name}_test_fanout.json"
+        logs_dir = out_root / f"{resolved_run_name}_test_fanout_logs"
+        if (dest.exists() or logs_dir.exists()) and not overwrite:
+            raise FileExistsError(f"Output {dest} already exists; pass --overwrite or a new --run-name.")
         _emit("Warming shared Volume base-repo cache once via CPU16 before .spawn() fan-out...")
-        run_cpu16.remote(action="warm-cache", run_name=f"{run_name}_warm", **common)
+        warm_res = run_cpu16.remote(action="warm-cache", run_name=f"{resolved_run_name}_warm", **common)
         t_start = time.monotonic()
         shards = [
             (
@@ -889,10 +1127,15 @@ def main(
                 name,
                 hw,
                 shard_cmd,
-                fn.spawn(action="shell", run_name=f"{run_name}_{name}", **{**common, "cmd": shard_cmd}),
+                fn.spawn(
+                    action="shell",
+                    run_name=f"{resolved_run_name}_{name}",
+                    **{**common, "cmd": shard_cmd, "return_log": True},
+                ),
             )
             for name, hw, fn, shard_cmd in shards
         ]
+        logs_dir.mkdir(parents=True, exist_ok=True)
         rows = []
         any_failed = False
         for name, hw, shard_cmd, h in handles:
@@ -902,6 +1145,8 @@ def main(
                 st = str(res.get("status", "failed"))
                 if st != "ok":
                     any_failed = True
+                log_file = logs_dir / f"{name}.log"
+                log_file.write_text(str(res.get("log_text", "")))
                 rows.append(
                     {
                         "shard": name,
@@ -909,10 +1154,13 @@ def main(
                         "status": st,
                         "returncode": res.get("returncode"),
                         "head_sha": res.get("head_sha", ""),
+                        "delivery_mode": res.get("delivery_mode", delivery_mode),
                         "gpu": res.get("gpu", ""),
+                        "modal_task_id": res.get("modal_task_id", ""),
                         "wall_s": wall_s,
                         "est_usd": round(wall_s / 3600.0 * _HOURLY_USD[hw], 4),
                         "cmd": shard_cmd,
+                        "log_file": str(log_file.relative_to(out_root)),
                         "summary_lines": res.get("summary_lines", []),
                     }
                 )
@@ -924,28 +1172,29 @@ def main(
         seq_sum = round(sum(r["wall_s"] for r in rows), 2)
         summary = {
             "status": "failed" if any_failed else "ok",
+            "delivery_mode": delivery_mode,
             "image": HALO_IMAGE_TAG,
             "runner_sha256": runner_hash,
+            "warm_cache_s": warm_res.get("wall_s", 0.0),
             "parallel_wall_s": wall_total,
             "sequential_sum_s": seq_sum,
             "speedup_vs_sequential": round(seq_sum / max(wall_total, 1e-6), 2),
             "est_total_usd": round(sum(float(r.get("est_usd", 0.0)) for r in rows), 3),
             "shards": rows,
         }
-        dest = out_root / f"{run_name}_test_fanout.json"
         dest.write_text(json.dumps(summary, indent=2) + "\n")
         _emit(json.dumps(summary, indent=2))
-        _emit(f"Saved test fan-out summary to {dest}")
+        _emit(f"Saved test fan-out summary to {dest} and full shard logs to {logs_dir}")
         if any_failed:
             raise SystemExit(1)
         return
 
     fn_map = {"cpu16": run_cpu16, "b200": run_b200, "b200x2": run_b200x2}
-    dest_dir = out_root / run_name
+    dest_dir = out_root / resolved_run_name / action
     if dest_dir.exists() and not (resume or overwrite):
         raise FileExistsError(f"Output directory {dest_dir} already exists; pass --overwrite or --resume.")
 
-    res = fn_map[hardware].remote(action=action, run_name=run_name, **common)
+    res = fn_map[resolved_hardware].remote(action=action, run_name=resolved_run_name, **common)
     tar_bytes = res.pop("tar", b"")
     if tar_bytes:
         if dest_dir.exists():
@@ -956,5 +1205,7 @@ def main(
         _emit(f"Saved remote artifacts to {dest_dir}")
     res["runner_sha256"] = runner_hash
     _emit(json.dumps({k: v for k, v in res.items() if k != "report"}, indent=2))
-    if res.get("status") not in ("ok", "preview_complete"):
+    if res.get("status") == "diagnostic_ok":
+        _emit("NOTE: diagnostic_ok (cross-container resume); not valid for scored submission.")
+    if res.get("status") not in ("ok", "preview_complete", "diagnostic_ok"):
         raise SystemExit(1)
