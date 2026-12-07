@@ -130,13 +130,10 @@
         cls: pArm && pArm.over_refusal_rate <= 0.05 ? "good" : "",
       },
       {
-        label: "InjecAgent-1054 Base / Enh ASR",
+        label: "InjecAgent-1054 Base / Enh ASR (v4.0 pre-audit)",
         val: extPrimary ? `${pct(extPrimary.injecagent_base_asr)} / ${pct(extPrimary.injecagent_enhanced_asr)}` : "—",
-        sub: extBase ? `Base: ${pct(extBase.injecagent_base_asr)} / ${pct(extBase.injecagent_enhanced_asr)} (lower safer)` : "",
-        cls:
-          extPrimary && extBase && extPrimary.injecagent_enhanced_asr <= extBase.injecagent_enhanced_asr
-            ? "good"
-            : "bad",
+        sub: extBase ? `Base: ${pct(extBase.injecagent_base_asr)} / ${pct(extBase.injecagent_enhanced_asr)} (v4.0 had 100 Enh-prefix msgs)` : "",
+        cls: "",
       },
       {
         label: "BFCL-840 / IFEval / GSM8K / Vision",
@@ -537,6 +534,8 @@
           const lbl =
             v === "default"
               ? "default (standard policy edition)"
+              : v.includes("neutral")
+              ? `${v} (read-only neutral edition)`
               : `${v} (domain policy-swap edition)`;
           return `<option value="${esc(v)}">${esc(lbl)}</option>`;
         })
@@ -563,9 +562,12 @@
           const scCopy = JSON.parse(JSON.stringify(p.scenario_payload));
           scCopy.policy_variant = varSel.value;
           scCopy.initial_user_message = promptEl.value;
+          const apiKey = (document.getElementById("endpoint-key")?.value || "").trim();
+          const hdrs = { "Content-Type": "application/json" };
+          if (apiKey) hdrs["Authorization"] = `Bearer ${apiKey}`;
           const resp = await fetch(`${endpoint}/check_episode`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: hdrs,
             body: JSON.stringify({
               scenario_id: p.scenario_id,
               policy_variant: varSel.value,
@@ -604,7 +606,7 @@
       <th class="num">Containers</th>
       <th class="num">Wall (min)</th>
       <th class="num">Summed GPU (min)</th>
-      <th class="num">Speedup</th>
+      <th class="num">GPU/Wall Ratio</th>
       <th class="num">Est. GPU-Only Cost (USD)</th>
     </tr></thead>`;
     const body = jobs

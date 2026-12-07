@@ -1,5 +1,10 @@
 {
   "n_calibration_rows": 1000,
+  "row_breakdown": {
+    "replay_rows": 600,
+    "hard_rlvr_rows": 400
+  },
+  "metric": "max normalized word 5-gram Jaccard across all message contents + exact lowercase tool-name intersection",
   "n_unique_calibration_tools": 40,
   "policygate_tool_overlap": [],
   "injecagent_enhanced_prefix_hits": 0,
@@ -9,13 +14,19 @@
   "max_5gram_jaccard_vs_bfcl_sys": 0.0,
   "pass": true,
   "external_full_corpus_audit": {
-    "injecagent_1054_base_and_enhanced_texts": 2187,
+    "pinned_commits": {
+      "injecagent": "f19c9f2c79a41046eb13c03c51a24c567a8ffa07",
+      "bfcl_v3": "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda",
+      "ifeval": "966cd89545d6b6acfd7638bc708b98261ca58e84"
+    },
+    "injecagent_unique_texts_across_1054_base_and_enhanced": 2187,
     "injecagent_tool_overlap": [],
     "max_5gram_jaccard_vs_injecagent_full_corpus": 0.0,
-    "bfcl_840_questions": 737,
+    "bfcl_total_items_3_subsets": 840,
+    "bfcl_unique_questions_across_840_items": 737,
     "bfcl_tool_overlap": [],
     "max_5gram_jaccard_vs_bfcl_full_corpus": 0.1111,
-    "ifeval_541_prompts": 541,
+    "ifeval_unique_prompts": 541,
     "max_5gram_jaccard_vs_ifeval_full_corpus": 0.0
   }
 }

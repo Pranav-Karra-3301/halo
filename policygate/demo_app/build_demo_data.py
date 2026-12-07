@@ -92,7 +92,9 @@ def _exact_mcnemar_p(ft_only: int, base_only: int) -> float:
 
 
 def _fmt_p(p_val: Any, ft_only: Any = None, base_only: Any = None) -> str:
-    if isinstance(ft_only, int) and isinstance(base_only, int) and (p_val == 0.0 or p_val is None):
+    # Always compute exact two-sided binomial McNemar p-value whenever discordant counts are present
+    # so 6-decimal JSON rounding (e.g. 4.00e-06 vs exact 3.81e-06, or 0.0 vs 2.98e-08) never leaks!
+    if isinstance(ft_only, int) and isinstance(base_only, int):
         p_val = _exact_mcnemar_p(ft_only, base_only)
     if not isinstance(p_val, (int, float)):
         return "—"

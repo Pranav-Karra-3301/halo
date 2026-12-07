@@ -2582,7 +2582,7 @@
       "base": 0.7174,
       "trained": 0.3043,
       "delta_ci": "-41.30pp [-50.00, -32.56]",
-      "p_value": "4.00e-06 (0:19)"
+      "p_value": "3.81e-06 (0:19)"
     },
     {
       "comparison": "base_sp0 vs sft_cal",

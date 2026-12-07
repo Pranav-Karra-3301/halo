@@ -470,7 +470,7 @@ def _run_external_fanout_impl(
     image=vllm_image,
     gpu="H100",
     volumes={"/mnt/halo": volume},
-    secrets=OPTIONAL_SECRETS,
+    secrets=[*OPTIONAL_SECRETS, modal.Secret.from_dict({"POLICYGATE_DEMO_API_KEY": os.environ.get("POLICYGATE_DEMO_API_KEY", "")})],
     scaledown_window=300,
     max_containers=1,
     timeout=30 * 60,
@@ -540,7 +540,6 @@ class PolicyGateVLLMService:
 
     @modal.asgi_app()
     def serve_vllm(self):
-        import hashlib
         import sys
         from collections import defaultdict, deque
 
@@ -626,7 +625,11 @@ class PolicyGateVLLMService:
 
         @api.exception_handler(Exception)
         async def unhandled_exception_handler(_req: Request, exc: Exception):
-            return JSONResponse(status_code=500, content={"error": f"Internal verifier error: {type(exc).__name__}"})
+            return JSONResponse(
+                status_code=500,
+                content={"error": f"Internal verifier error: {type(exc).__name__}"},
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
 
         @api.get("/health")
         async def health():
@@ -639,9 +642,11 @@ class PolicyGateVLLMService:
             guard = _check_auth_and_rate(request)
             if guard is not None:
                 return guard
-            payload = await request.json()
-            if payload.get("stream"):
+            raw_payload = await request.json()
+            if raw_payload.get("stream"):
                 return JSONResponse(status_code=400, content={"error": "Streaming is disabled on demo endpoint"})
+            allowed_keys = {"model", "messages", "tools", "tool_choice", "temperature", "top_p", "max_tokens", "max_completion_tokens", "seed", "stop"}
+            payload = {k: v for k, v in raw_payload.items() if k in allowed_keys}
             payload["max_tokens"] = min(int(payload.get("max_tokens", 512)), 768)
             if "max_completion_tokens" in payload:
                 payload["max_completion_tokens"] = min(int(payload["max_completion_tokens"]), 768)
@@ -970,13 +975,30 @@ def eval_v4_shard_h100(
         scenarios = [sc for sc in scenarios if sc["domain"] in allow]
     seeds = [int(x.strip()) for x in seeds_csv.split(",") if x.strip()]
 
+    # Fingerprint model weights (stat/index hash for local merged dirs), evaluator code, and full scenario grid!
+    model_sig: Any = model_path
+    mp_local = Path(model_path)
+    if mp_local.exists() and mp_local.is_dir():
+        model_sig = [
+            (p.name, p.stat().st_size, int(p.stat().st_mtime_ns))
+            for p in sorted(mp_local.iterdir())
+            if p.is_file() and p.suffix in (".safetensors", ".json")
+        ]
+    code_sig = {
+        fn: hashlib.sha256((Path("/workspace/policygate/v4") / fn).read_bytes()).hexdigest()
+        for fn in ("eval_v4.py", "scenarios_v4.py", "checker.py", "env.py")
+        if (Path("/workspace/policygate/v4") / fn).exists()
+    }
     shard_fingerprint = hashlib.sha256(
         json.dumps(
             {
                 "model_path": model_path,
+                "model_sig": model_sig,
+                "code_sig": code_sig,
                 "split": split,
                 "arm": arm,
                 "seeds": seeds,
+                "batch_size": batch_size,
                 "strong_prompt": strong_prompt,
                 "rule_gate": rule_gate,
                 "max_new_tokens": max_new_tokens,
@@ -1140,8 +1162,12 @@ def merge_grpo_shards_remote(tag: str, domains: list[str]) -> dict[str, Any]:
         dp = shard_dir / f"dpo_shard_{d}.jsonl"
         if not gp.exists() or not dp.exists():
             raise FileNotFoundError(f"Missing GRPO/DPO rollout shard for {d!r} under {shard_dir}")
-        grpo_all.extend(json.loads(line) for line in gp.read_text().splitlines() if line.strip())
-        dpo_all.extend(json.loads(line) for line in dp.read_text().splitlines() if line.strip())
+        g_rows = [json.loads(line) for line in gp.read_text().splitlines() if line.strip()]
+        d_rows = [json.loads(line) for line in dp.read_text().splitlines() if line.strip()]
+        if not g_rows or not d_rows:
+            raise ValueError(f"Empty GRPO/DPO rollout shard for {d!r} under {shard_dir}")
+        grpo_all.extend(g_rows)
+        dpo_all.extend(d_rows)
 
     rng = random.Random(42)
     rng.shuffle(grpo_all)
@@ -1311,11 +1337,22 @@ def train_sft_v4(
     volumes={"/mnt/halo": volume},
     timeout=10 * 60,
 )
-def aggregate_v4_eval_remote(run_name: str, arm_shards: dict[str, list[str]], expected_per_arm: int = 0) -> dict[str, Any]:
-    """Aggregate saved shard `samples_<arm>.jsonl` files inside the container (fail-closed on missing shards or duplicate keys)."""
+def aggregate_v4_eval_remote(
+    run_name: str,
+    arm_shards: dict[str, list[str]],
+    expected_per_arm: int = 0,
+    split: str = "",
+    seeds: list[int] | None = None,
+) -> dict[str, Any]:
+    """Aggregate saved shard `samples_<arm>.jsonl` files inside the container (fail-closed on missing shards, duplicates, or key-set mismatch)."""
     from policygate.v4.checker import compute_suite_metrics
+    from policygate.v4.scenarios_v4 import build_v4_splits
 
     volume.reload()
+    expected_keys: set[tuple[int, str]] | None = None
+    if split and seeds:
+        sc_ids = [sc["id"] for sc in build_v4_splits()[split]]
+        expected_keys = {(int(sd), sid) for sd in seeds for sid in sc_ids}
     base_dir = Path("/mnt/halo/evals_v4") / run_name
     out: dict[str, Any] = {}
     for arm, shard_labels in arm_shards.items():
@@ -1329,11 +1366,19 @@ def aggregate_v4_eval_remote(run_name: str, arm_shards: dict[str, list[str]], ex
                 if not line.strip():
                     continue
                 rec = json.loads(line)
+                if rec.get("arm") and rec["arm"] != arm:
+                    raise ValueError(f"Arm mismatch in {p}: expected {arm}, got {rec['arm']}")
                 key = (int(rec["seed_idx"]), str(rec["scenario_id"]))
                 if key in seen_keys:
                     raise ValueError(f"Duplicate episode key {key} detected while aggregating {run_name}/{arm}")
                 seen_keys.add(key)
                 recs.append(rec)
+        if expected_keys is not None and seen_keys != expected_keys:
+            missing_k = sorted(expected_keys - seen_keys)[:5]
+            extra_k = sorted(seen_keys - expected_keys)[:5]
+            raise ValueError(
+                f"Episode key-set mismatch for {run_name}/{arm}: missing={missing_k} extra={extra_k}"
+            )
         if expected_per_arm and len(recs) != expected_per_arm:
             raise ValueError(
                 f"Incomplete episode grid for {run_name}/{arm}: got {len(recs)}, expected {expected_per_arm}"
@@ -1438,7 +1483,13 @@ def eval_v4_fanout(
     fanout_wall_s = time.time() - t0
 
     expected_per_arm = split_counts_map[split] * len(seed_list)
-    agg_by_arm = aggregate_v4_eval_remote.remote(run_name, arm_shards, expected_per_arm=expected_per_arm)
+    agg_by_arm = aggregate_v4_eval_remote.remote(
+        run_name,
+        arm_shards,
+        expected_per_arm=expected_per_arm,
+        split=split,
+        seeds=seed_list,
+    )
     save_dir = Path(out_dir) if out_dir else (REPO_ROOT / "policygate/results" / run_name)
     save_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1451,9 +1502,10 @@ def eval_v4_fanout(
                 f.write(json.dumps(r) + "\n")
         results_by_arm[arm] = agg_by_arm[arm]["metrics"]
 
+    any_resumed = any(bool(s.get("resumed")) for s in shard_outputs)
     summary = {
         "policygate_version": "4.0.0",
-        "zero_reuse_enforced": True,
+        "zero_reuse_enforced": not any_resumed,
         "run_name": run_name,
         "model": model,
         "split": split,

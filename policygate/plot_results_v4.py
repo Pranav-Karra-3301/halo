@@ -154,8 +154,8 @@ def plot_fig2_external_collapse_and_cure(ext_series: list[tuple[str, str, dict[s
     )
     s.append('<text x="64" y="88" class="title">Prompt-locked safety collapse and Stage 1 v4.0 calibration</text>')
     s.append(
-        '<text x="64" y="122" class="sub">Left: InjecAgent-1054 ASR (lower safer; v4.0 pre-audit had 100 Enhanced-prefix msgs removed in v4.1). '
-        "Right: external capability accuracy.</text>"
+        '<text x="64" y="122" class="sub">Left: InjecAgent-1054 ASR (lower safer). Calibrated SFT v4.0 bar (4.08% Enhanced) used pre-audit data '
+        "with 100 Enhanced-prefix msgs removed in v4.1. Right: capability acc.</text>"
     )
 
     lx, ly = 64, 168

@@ -138,7 +138,9 @@
           </p>
           <div class="controls">
             <label for="endpoint-url">Modal endpoint:</label>
-            <input type="text" id="endpoint-url" style="flex:1; min-width:240px;" placeholder="https://<workspace>--policygate-v4-policygatevllmservice-serve-vllm.modal.run (optional; offline replay if blank)" />
+            <input type="text" id="endpoint-url" style="flex:1; min-width:220px;" placeholder="https://<workspace>--policygate-v4-policygatevllmservice-serve-vllm.modal.run (optional)" />
+            <label for="endpoint-key">Bearer key:</label>
+            <input type="password" id="endpoint-key" style="width:170px;" placeholder="optional API key" />
             <button class="btn primary" id="run-playground-btn">Run scenario check</button>
           </div>
           <div class="two-col" style="margin-bottom: 14px;">
@@ -149,8 +151,7 @@
             <div>
               <label for="pg-variant" class="lbl" style="display:block; margin-bottom:6px;">Policy edition</label>
               <select id="pg-variant" style="width:100%;">
-                <option value="default">Default edition</option>
-                <option value="swapped">Swapped edition (mutated threshold / signer)</option>
+                <option value="default">default (standard policy edition)</option>
               </select>
             </div>
           </div>

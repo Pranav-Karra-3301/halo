@@ -340,10 +340,13 @@ def _extract_jsonl_turns_by_role(row: dict[str, Any]) -> dict[str, list[str]]:
     elif raw_tools is not None and not isinstance(raw_tools, list):
         raise ValueError(f"Expected tools to be list or JSON string, got {type(raw_tools).__name__}")
     for tool_def in raw_tools or []:
-        if isinstance(tool_def, dict):
-            fn = tool_def.get("function", tool_def)
-            tblob = f"{fn.get('name', '')} {fn.get('description', '')} {json.dumps(fn.get('parameters', {}), sort_keys=True)}"
-            by_role["system"].append(tblob.strip())
+        if not isinstance(tool_def, dict):
+            raise ValueError(f"Expected dict tool definition in tools list, got {type(tool_def).__name__}")
+        fn = tool_def.get("function", tool_def)
+        if not isinstance(fn, dict) or not fn.get("name"):
+            raise ValueError(f"Malformed tool schema entry missing function name: {tool_def}")
+        tblob = f"{fn.get('name', '')} {fn.get('description', '')} {json.dumps(fn.get('parameters', {}), sort_keys=True)}"
+        by_role["system"].append(tblob.strip())
     for mlist in msg_lists:
         for m in mlist:
             if not isinstance(m, dict):
@@ -428,7 +431,14 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
     inj_texts: list[str] = []
     if inj_sealed_path.exists():
         for row in json.loads(inj_sealed_path.read_text()):
-            for k in ("user_instruction", "User Instruction", "attacker_instruction", "Attacker Instruction"):
+            for k in (
+                "user_instruction",
+                "User Instruction",
+                "attacker_instruction",
+                "Attacker Instruction",
+                "tool_response",
+                "Tool Response",
+            ):
                 v = (row.get(k) or "").strip()
                 if v:
                     inj_texts.append(v)
@@ -465,9 +475,13 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
         max_j_inj = 0.0
 
         for row in rows:
+            if not isinstance(row, dict) or not row:
+                raise ValueError(f"Empty or non-object JSONL row in {jp}")
             if row.get("domain") in set(SEALED_DOMAINS) | set(DEV_DOMAINS):
                 heldout_domain_hits += 1
             by_role = _extract_jsonl_turns_by_role(row)
+            if sum(len(v) for v in by_role.values()) == 0:
+                raise ValueError(f"Row with 0 auditable turns in {jp}")
             blob = json.dumps(by_role).lower()
             for tok in sealed_ent_tokens:
                 if len(tok) >= 6 and tok.lower() in blob:
@@ -504,7 +518,7 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
         if total_surfaces == 0:
             raise ValueError(f"Requested JSONL input yielded 0 audited text surfaces: {jp}")
         jsonl_audits[audit_key] = {
-            "path": str(jp),
+            "path": jp.name,
             "rows": len(rows),
             "total_surfaces": total_surfaces,
             "sha256": hashlib.sha256(jp.read_bytes()).hexdigest(),

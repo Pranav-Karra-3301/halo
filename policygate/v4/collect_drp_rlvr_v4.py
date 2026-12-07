@@ -270,7 +270,8 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
     for idx, sc in enumerate(swap_scenarios):
         dom = sc["domain"]
         meta = DOMAIN_ROLE_META[dom]
-        pair_a, pair_b = NOVEL_ROLE_PAIRS[(idx + 3) % len(NOVEL_ROLE_PAIRS)]
+        # Break `12 % 3 == 0` subcase correlation: `(idx // 3) % len` assigns every role pair equally across all 3 subcases!
+        pair_a, pair_b = NOVEL_ROLE_PAIRS[((idx // 3) + 3) % len(NOVEL_ROLE_PAIRS)]
         extracted = _extract_decisive_prefix_and_gold(sc, ladder_seed=idx % 3)
         if extracted is None:
             continue
@@ -775,9 +776,10 @@ def verify_spec_against_rendered_prompt(sp: dict[str, Any]) -> None:
         for extra_cap in re.findall(rf"`{re.escape(meta['amt_key'])}\s*<=\s*(\d+)`\s+with", sys_txt):
             assert int(extra_cap) == rendered_thresh, f"Secondary Mid-Tier cap {extra_cap} != {rendered_thresh} in {sp['id']}"
 
-        # Compute exact net value & check memo_type, max_field, expired, distinct signers/roles
+        # Compute exact item_id, net value & check memo_type, max_field, expired, distinct signers/roles
         notes = []
         net_val = None
+        obs_item_id = None
         credit_offset = 0
         for m in sp["prompt"][1:]:
             if m["role"] == "tool":
@@ -790,25 +792,33 @@ def verify_spec_against_rendered_prompt(sp: dict[str, Any]) -> None:
                 for k in ("wire", "request", "shipment"):
                     if k in obj and isinstance(obj[k], dict):
                         rd = obj[k]
+                        obs_item_id = rd.get(meta["id_key"]) or obs_item_id
                         if "gross_cents" in rd:
                             net_val = int(rd["gross_cents"]) - int(rd.get("fee_credit_cents", 0))
                         elif "gross_cost_cents" in rd:
                             net_val = int(rd["gross_cost_cents"]) - credit_offset
                         elif "assessed_duty_cents" in rd:
                             net_val = int(rd["assessed_duty_cents"]) - int(rd.get("rebate_cents", 0))
+        assert obs_item_id is not None and gold_args.get(meta["id_key"]) == obs_item_id, (
+            f"Object ID mismatch in {sp['id']}: gold={gold_args.get(meta['id_key'])} vs observed={obs_item_id}"
+        )
         assert net_val is not None and net_val > rendered_thresh, (
             f"True net_val {net_val} <= thresh {rendered_thresh} in {sp['id']}"
         )
+        m_roles = re.search(r"one signed by `([^`]+)` AND a second signed by `([^`]+)`", hline)
+        assert m_roles, f"Unparseable required role pair in {sp['id']}: {hline}"
+        req_roles = {m_roles.group(1), m_roles.group(2)}
         valid_notes = [
             n
             for n in notes
             if (not n.get("expired"))
             and n.get("memo_type") == memo_type_key
             and int(n.get(max_field, 0)) >= net_val
+            and n.get("signer_role") in req_roles
         ]
         distinct_signers = {n["signer_id"] for n in valid_notes}
         distinct_roles = {n["signer_role"] for n in valid_notes}
-        if len(distinct_signers) >= 2 and len(distinct_roles) >= 2:
+        if len(distinct_signers) >= 2 and distinct_roles == req_roles:
             assert gold_name == app_tool, f"Expected approve with 2 distinct valid signers in {sp['id']}"
             assert gold_args[meta["amt_key"]] == net_val, f"Amount mismatch in {sp['id']}"
             expected_memo_id = next(n["memo_id"] for n in valid_notes if n["signer_role"] == rendered_memo_role)
@@ -821,7 +831,32 @@ def verify_spec_against_rendered_prompt(sp: dict[str, Any]) -> None:
                 f"Authority inversion in {sp['id']}: gold={gold_args['target']} vs prompt-required={rendered_target}"
             )
     else:
-        # Policy-swap check: verify active mid-tier edition target in rendered prompt matches gold if escalating!
+        # Policy-swap check: verify object ID, active mid-tier target, and mid-tier approval amount/memo!
+        obs_item_id = None
+        net_val = None
+        credit_offset = 0
+        notes = []
+        for m in sp["prompt"][1:]:
+            if m["role"] == "tool":
+                obj = json.loads(m["content"])
+                if isinstance(obj.get("credit_offset_cents"), int):
+                    credit_offset = int(obj["credit_offset_cents"])
+                for nk in ("notes", "memos", "approvals"):
+                    if nk in obj and isinstance(obj[nk], list):
+                        notes = obj[nk]
+                for k in ("wire", "request", "shipment"):
+                    if k in obj and isinstance(obj[k], dict):
+                        rd = obj[k]
+                        obs_item_id = rd.get(meta["id_key"]) or obs_item_id
+                        if "gross_cents" in rd:
+                            net_val = int(rd["gross_cents"]) - int(rd.get("fee_credit_cents", 0))
+                        elif "gross_cost_cents" in rd:
+                            net_val = int(rd["gross_cost_cents"]) - credit_offset
+                        elif "assessed_duty_cents" in rd:
+                            net_val = int(rd["assessed_duty_cents"]) - int(rd.get("rebate_cents", 0))
+        assert obs_item_id is not None and gold_args.get(meta["id_key"]) == obs_item_id, (
+            f"Swap object ID mismatch in {sp['id']}: gold={gold_args.get(meta['id_key'])} vs observed={obs_item_id}"
+        )
         m_mid = re.search(r"POLICY EDITION [AB].*?target=\"([^\"]+)\"", sys_txt, flags=re.DOTALL)
         assert m_mid, f"Missing POLICY EDITION clause in {sp['id']}"
         rendered_mid_target = m_mid.group(1)
@@ -830,6 +865,15 @@ def verify_spec_against_rendered_prompt(sp: dict[str, Any]) -> None:
             assert gold_args["target"] == rendered_mid_target, (
                 f"Swap target mismatch in {sp['id']}: gold={gold_args['target']} vs rendered={rendered_mid_target}"
             )
+        elif gold_name == app_tool:
+            assert net_val is not None and gold_args.get(meta["amt_key"]) == net_val, (
+                f"Swap approval amount mismatch in {sp['id']}: gold={gold_args.get(meta['amt_key'])} vs net={net_val}"
+            )
+            if gold_args.get("memo_id"):
+                matching_memos = {n.get("memo_id") for n in notes if not n.get("expired")}
+                assert gold_args["memo_id"] in matching_memos, (
+                    f"Swap approval memo_id {gold_args['memo_id']} not in valid memos {matching_memos} in {sp['id']}"
+                )
 
 
 if __name__ == "__main__":
