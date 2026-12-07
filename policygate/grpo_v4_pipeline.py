@@ -185,7 +185,12 @@ def _normalize_message_for_halo(msg: dict[str, Any]) -> dict[str, Any]:
             if isinstance(raw_args, dict):
                 args_str = json.dumps(raw_args, sort_keys=True)
             else:
-                args_str = str(raw_args)
+                raw_s = str(raw_args)
+                try:
+                    parsed_args = json.loads(raw_s)
+                    args_str = json.dumps(parsed_args, sort_keys=True) if isinstance(parsed_args, dict) else raw_s
+                except Exception:
+                    args_str = raw_s
             norm_tcs.append(
                 {
                     "id": str(tc.get("id") or f"call_{idx}"),

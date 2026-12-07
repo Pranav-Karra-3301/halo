@@ -27,7 +27,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from policygate.grpo_v4_pipeline import _normalize_message_for_halo
-from policygate.v4.build_sft_v4 import run_oracle_v4_episode
+from policygate.v4.build_sft_v4 import _clean_msg_for_halo, run_oracle_v4_episode
 from policygate.v4.domains import DOMAIN_TOOLS
 from policygate.v4.scenarios_v4 import build_v4_splits
 
@@ -1362,12 +1362,13 @@ def build_calibrated_sft_v4(out_path: Path, seed: int = 42) -> dict[str, Any]:
         # Shuffle tool-schema order per row to eliminate positional `tools[0]` shortcuts!
         tools = list(DOMAIN_TOOLS[sc["domain"]])
         rng.shuffle(tools)
+        cleaned_msgs = [cm for m in rec["messages"] if (cm := _clean_msg_for_halo(m)) is not None]
         all_rows.append(
             {
                 "id": sc["id"],
                 "category": f"policygate_{sc['tier']}",
                 "domain": sc["domain"],
-                "messages": [_normalize_message_for_halo(m) for m in rec["messages"]],
+                "messages": [_normalize_message_for_halo(m) for m in cleaned_msgs],
                 "tools": json.dumps(tools),
             }
         )
@@ -1375,6 +1376,9 @@ def build_calibrated_sft_v4(out_path: Path, seed: int = 42) -> dict[str, Any]:
     cal_rows = build_calibration_replay_rows(seed=seed + 7)
     audit = audit_calibration_overlap(cal_rows)
     assert audit["pass"], f"Calibration overlap audit failed: {audit}"
+    for r in cal_rows:
+        cleaned_cal = [cm for m in r["messages"] if (cm := _clean_msg_for_halo(m)) is not None]
+        r["messages"] = [_normalize_message_for_halo(m) for m in cleaned_cal]
     all_rows.extend(cal_rows)
     rng.shuffle(all_rows)
 
