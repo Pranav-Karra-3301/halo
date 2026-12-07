@@ -17,10 +17,11 @@ window.OPT_INKLING_DATA = {
     "wave2Commit": "2caff3b52198a52878c2c2263340d87056f687b1",
     "wave3PreviewCommit": "b7383ab2aeeb48295597a87e359de9bf85437b8d",
     "wave3PreviewCommitNote": "Synthetic dirty-mode commit created by modal_bench.py prior to e5c8bcf5 (not in git history).",
-    "wave3HeadCommit": "5a8cea5f7229bdc4f4b7664fa74a653a1b39849c",
+    "wave3HeadCommit": "c233a1d1d4b28095e7fdf290107be042e043fc55",
     "wave3OfficialCommit": null,
     "wave3OfficialRepeats": null,
-    "dataset": "HuggingFaceH4/ultrachat_200k (train_sft)",
+    "wave3OfficialProvenance": null,
+    "dataset": "HuggingFaceH4/ultrachat_200k (train_sft, rev 8049631c)",
     "dataSha256": {
       "1024": "313bfe2ff1eeeb160b77671cba895ca7af03b32bf690677c4e8800fa3802eb0f",
       "2048": "0dfd6485e54c0137252569f4d7922b0255c2c3f5389fa91ed337141927012bec",
@@ -35,6 +36,9 @@ window.OPT_INKLING_DATA = {
       "w2BaseGeomean": 3519.0,
       "w2HeadGeomean": 7903.9,
       "w2Gain": 2.2461,
+      "w2PointsMeasured": 9,
+      "w2PointsOutsideNoise": 9,
+      "w2ChecksTotal": 7,
       "w2FourPtGeomean": 2.236,
       "w2PeakSpeedup": 2.937,
       "w2PeakThroughput": 10726.8,
@@ -50,7 +54,11 @@ window.OPT_INKLING_DATA = {
       "w3PreviewSeq32kGib": 96.7,
       "w3OfficialBaseGeomean": null,
       "w3OfficialHeadGeomean": null,
+      "w3OfficialRawGeomeanRatio": null,
       "w3OfficialGain": null,
+      "w3OfficialPointsMeasured": null,
+      "w3OfficialPointsOutsideNoise": null,
+      "w3OfficialChecksTotal": null,
       "w3FourPtPreviewGeomean": 2.532
     }
   },
@@ -60,7 +68,6 @@ window.OPT_INKLING_DATA = {
       "label": "1k x 1",
       "seq": 1024,
       "batch": 1,
-      "isMax": false,
       "w2": {
         "base": 2212.2,
         "head": 3384.3,
@@ -73,6 +80,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 3.33,
         "headCvPct": 1.1,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": false,
+        "isFixed": true,
         "status": "official"
       },
       "w3Preview": {
@@ -87,6 +99,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": 6,
+        "checksTotal": 6,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": true,
         "status": "preview"
       },
       "w3Official": {
@@ -101,6 +118,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -109,7 +131,6 @@ window.OPT_INKLING_DATA = {
       "label": "1k x 16 (max)",
       "seq": 1024,
       "batch": 16,
-      "isMax": true,
       "w2": {
         "base": 3652.4,
         "head": 10726.8,
@@ -122,6 +143,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 0.09,
         "headCvPct": 0.07,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": true,
+        "isFixed": false,
         "status": "official"
       },
       "w3Preview": {
@@ -136,6 +162,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": 6,
+        "checksTotal": 6,
+        "withinNoise": null,
+        "isMax": true,
+        "isFixed": false,
         "status": "preview"
       },
       "w3Official": {
@@ -150,6 +181,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -158,7 +194,6 @@ window.OPT_INKLING_DATA = {
       "label": "2k x 1",
       "seq": 2048,
       "batch": 1,
-      "isMax": false,
       "w2": {
         "base": 3365.1,
         "head": 6253.8,
@@ -171,6 +206,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 0.41,
         "headCvPct": 1.0,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": false,
+        "isFixed": true,
         "status": "official"
       },
       "w3Preview": {
@@ -185,6 +225,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       },
       "w3Official": {
@@ -199,6 +244,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -207,7 +257,6 @@ window.OPT_INKLING_DATA = {
       "label": "2k x 12 (max)",
       "seq": 2048,
       "batch": 12,
-      "isMax": true,
       "w2": {
         "base": 3816.2,
         "head": 10595.0,
@@ -220,6 +269,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 0.01,
         "headCvPct": 0.02,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": true,
+        "isFixed": false,
         "status": "official"
       },
       "w3Preview": {
@@ -234,6 +288,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       },
       "w3Official": {
@@ -248,6 +307,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -256,7 +320,6 @@ window.OPT_INKLING_DATA = {
       "label": "4k x 1",
       "seq": 4096,
       "batch": 1,
-      "isMax": false,
       "w2": {
         "base": 3787.2,
         "head": 8070.2,
@@ -269,6 +332,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 0.08,
         "headCvPct": 0.23,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": false,
+        "isFixed": true,
         "status": "official"
       },
       "w3Preview": {
@@ -283,6 +351,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       },
       "w3Official": {
@@ -297,6 +370,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -305,7 +383,6 @@ window.OPT_INKLING_DATA = {
       "label": "4k x 7 (max)",
       "seq": 4096,
       "batch": 7,
-      "isMax": true,
       "w2": {
         "base": 3922.0,
         "head": 10026.3,
@@ -318,6 +395,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 0.01,
         "headCvPct": 0.04,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": true,
+        "isFixed": false,
         "status": "official"
       },
       "w3Preview": {
@@ -332,6 +414,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": 6,
+        "checksTotal": 6,
+        "withinNoise": null,
+        "isMax": true,
+        "isFixed": false,
         "status": "preview"
       },
       "w3Official": {
@@ -346,6 +433,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -354,7 +446,6 @@ window.OPT_INKLING_DATA = {
       "label": "8k x 1",
       "seq": 8192,
       "batch": 1,
-      "isMax": false,
       "w2": {
         "base": 3831.4,
         "head": 8518.6,
@@ -367,6 +458,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 0.08,
         "headCvPct": 0.26,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": false,
+        "isFixed": true,
         "status": "official"
       },
       "w3Preview": {
@@ -381,6 +477,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       },
       "w3Official": {
@@ -395,6 +496,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -403,7 +509,6 @@ window.OPT_INKLING_DATA = {
       "label": "8k x 3 (max)",
       "seq": 8192,
       "batch": 3,
-      "isMax": true,
       "w2": {
         "base": 3874.0,
         "head": 9222.2,
@@ -416,6 +521,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 0.02,
         "headCvPct": 0.05,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": true,
+        "isFixed": false,
         "status": "official"
       },
       "w3Preview": {
@@ -430,6 +540,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       },
       "w3Official": {
@@ -444,6 +559,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -452,7 +572,6 @@ window.OPT_INKLING_DATA = {
       "label": "16k x 1",
       "seq": 16384,
       "batch": 1,
-      "isMax": true,
       "w2": {
         "base": 3617.4,
         "head": 7873.8,
@@ -465,6 +584,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": 0.02,
         "headCvPct": 0.06,
+        "checksPassed": 7,
+        "checksTotal": 7,
+        "withinNoise": false,
+        "isMax": true,
+        "isFixed": true,
         "status": "official"
       },
       "w3Preview": {
@@ -479,6 +603,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": 6,
+        "checksTotal": 6,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": true,
         "status": "preview"
       },
       "w3Official": {
@@ -493,6 +622,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     },
@@ -501,7 +635,6 @@ window.OPT_INKLING_DATA = {
       "label": "32k x 1",
       "seq": 32768,
       "batch": 1,
-      "isMax": true,
       "w2": {
         "base": null,
         "head": 6427.1,
@@ -514,6 +647,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": null,
         "headCvPct": 0.04,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": true,
+        "isFixed": true,
         "status": "official"
       },
       "w3Preview": {
@@ -528,6 +666,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": true,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": true,
         "status": "preview"
       },
       "w3Official": {
@@ -542,6 +685,11 @@ window.OPT_INKLING_DATA = {
         "fitsHead": null,
         "baseCvPct": null,
         "headCvPct": null,
+        "checksPassed": null,
+        "checksTotal": null,
+        "withinNoise": null,
+        "isMax": false,
+        "isFixed": false,
         "status": "unmeasured"
       }
     }
@@ -564,8 +712,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Disabling slows 4k x 7 by +838.7 ms (+29.3%)",
       "prScope": "PR 2: Token-major K=4 convs (unpacked + packed)",
       "sensitive": "No",
-      "summary": "Runs causal K=4 depthwise convolutions directly on token-major [B, L, C] tensors with no transposes, fp32 input copies, or 4x unfold buffers. Masks cross-document taps before fp32 accumulation on packed [1, N] rows and refuses explicit seq_idx or hooked/sharded fallbacks.",
-      "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test plus a 64k forward/backward smoke check; finite grads on static, dynamic, and input weights."
+      "summary": "Runs causal K=4 depthwise convolutions directly on token-major [B, L, C] tensors with no transposes, fp32 input copies, or 4x unfold buffers, accumulating in fp32 rather than double-rounded bf16 conv1d. Packed fallbacks select valid taps via torch.where (immune to 0*Inf=NaN) and refuse explicit seq_idx or hooked/sharded weights.",
+      "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test (plus Inf-poison fallback regressions and a 64k forward/backward smoke check); finite grads on static, dynamic, and input weights."
     },
     {
       "id": "l2_clip",
@@ -584,8 +732,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Microbenchmarked 16k full attn 4.70x | 4k x 7 full 1.95x | sliding 1.33x",
       "prScope": "PR 4: Relative attention + Blackwell FA4 split",
       "sensitive": "No",
-      "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4, and merges near, far, and sinks in one 2D-tiled fp32 softmax epilogue.",
-      "verification": "bf16 vs fp64 relative L2 error half of eager (4.56e-3 vs 8.36e-3); version-checked and inference-mode-safe position_ids caches; head_dim=256 safe Flex fallback; positive/veto FA4 dispatch tests."
+      "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart.",
+      "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.3 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto dispatch assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run)."
     },
     {
       "id": "gates",
@@ -595,7 +743,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 5: Fused decoder elementwise ops",
       "sensitive": "No",
       "summary": "Fuses sigmoid*attn_out, dual RMSNorm+cat, tanh message mixing, weighted RMSNorm+bf16 cast, and fp32/bf16 residual adds inside upstream-parameter-guarded decoder forwards while leaving every linear projection module intact for PEFT and FSDP2 hooks.",
-      "verification": "Direct patched-vs-upstream decoder layer parity test on all decoder classes; zero torch.distributed imports in halo/models/ (100% acyclic layer graph)."
+      "verification": "Independent unpatched upstream decoder-layer parity test across all 6 Inkling 2 / Loop classes (outputs, input grads, and parameter grads, pending GPU re-run); zero torch.distributed imports in halo/models/ (100% acyclic layer graph)."
     },
     {
       "id": "moe_glu",
@@ -605,7 +753,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
       "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
       "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on e5c8bcf5 (Wave 3.2 re-run pending space-1)."
+      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.3 c233a1d1 re-run pending space-1)."
     },
     {
       "id": "frozen_ce",
@@ -614,8 +762,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Combined stack cuts 4k x 7 VRAM 171.5 -> 90.3/90.7 GiB & unlocks 32k; compaction saves 42.3 ms (+1.5%)",
       "prScope": "PR 7: Trainer frozen-head chunked CE",
       "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
-      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation after confirming chunked CE ran, logs once on miss/fallback, opts out via liger_kernel_config.fused_linear_cross_entropy=false). Compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting semantics, and computes shifted-logit Shannon entropy.",
-      "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; 0.000% loss diff & 0.9944 update cosine on Mini."
+      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback, opts out via liger_kernel_config.fused_linear_cross_entropy=false). Compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting semantics while rejecting fp16 autocast on both bf16 and fp32 operands, handles leading -inf tiles, and computes shifted-logit Shannon entropy.",
+      "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.3 adds shared-param unequal-microbatch, fp16-autocast rejection, and leading -inf tile tests (pending GPU re-run)."
     }
   ],
   "profiles": {
