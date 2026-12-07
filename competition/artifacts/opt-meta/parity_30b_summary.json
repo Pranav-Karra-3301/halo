@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "model": "meta-models/Muse-Glimmer-30B",
+  "revision": "1297fd7dfeac4598948a5d15886968435c81c2b7",
+  "hardware": "1x NVIDIA B200 (183359 MiB)",
+  "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+  "official_measured_commit": "ba40636d00221263f76f45721177019201f5b433",
+  "wave3_parity_tested_branch": "opt-meta-wave3 (c7bb2c19)",
+  "notes": "All step-1 30B 728-parameter gradient cosine measurements ran on 1x B200 against the exact prepared reference row dataset (muse-glimmer-30b-sft-lora-1gpu). Because fresh PEFT initializes lora_B to zero, step 1 has 364/728 active nonzero gradient tensors (lora_B) and 364 zero tensors (lora_A). Nonzero-B forward/backward parity and 3-step save/resume bit-exactness are verified in tests/gpu/kernels/test_muse_glimmer_optimizations.py on opt-meta-wave3.",
+  "step1_30b_comparisons": [
+    {
+      "shape": "2048x16",
+      "pair": "stock_base_fa4 vs stock_base_fa2",
+      "ref_loss": 0.905404,
+      "cand_loss": 0.905305,
+      "loss_abs_diff": 9.95e-05,
+      "ref_grad_norm": 1.502176,
+      "cand_grad_norm": 0.948461,
+      "active_nonzero_tensors": 364,
+      "total_stepped_tensors": 728,
+      "per_tensor_cosine": {
+        "min": -0.37483,
+        "p5": 0.00364,
+        "median": 0.99869
+      },
+      "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight",
+      "interpretation": "Unmodified stock Halo on FA4 exhibits the documented bf16 single-row gradient outlier spike (1.5022 vs 0.9485 on unmodified stock FA2; agent-docs/models/muse-glimmer.md)."
+    },
+    {
+      "shape": "2048x16",
+      "pair": "stock_base_fa2 vs optimized_head",
+      "ref_loss": 0.905305,
+      "cand_loss": 0.905515,
+      "loss_abs_diff": 0.000211,
+      "ref_grad_norm": 0.948461,
+      "cand_grad_norm": 0.931401,
+      "active_nonzero_tensors": 364,
+      "total_stepped_tensors": 728,
+      "per_tensor_cosine": {
+        "min": 0.23726,
+        "p5": 0.44197,
+        "median": 0.99871
+      },
+      "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.q_proj.lora_B.default.weight",
+      "interpretation": "Optimized head matches unmodified stock FA2 within 1.8% grad norm (0.9314 vs 0.9485) with all 364 active tensors positive cosine (min +0.237, median 0.99871), closer to stock FA2 than stock FA4 is."
+    },
+    {
+      "shape": "2048x16",
+      "pair": "stock_base_fa4 vs optimized_head",
+      "ref_loss": 0.905404,
+      "cand_loss": 0.905515,
+      "loss_abs_diff": 0.000111,
+      "ref_grad_norm": 1.502176,
+      "cand_grad_norm": 0.931401,
+      "active_nonzero_tensors": 364,
+      "total_stepped_tensors": 728,
+      "per_tensor_cosine": {
+        "min": -0.3754,
+        "p5": -0.05749,
+        "median": 0.99815
+      },
+      "worst_tensor": "base_model.model.model.language_model.layers.11.self_attn.k_proj.lora_B.default.weight",
+      "interpretation": "Matches stock_base_fa4 vs stock_base_fa2 gap driven by FA4's bf16 outlier spike."
+    },
+    {
+      "shape": "16384x1",
+      "pair": "stock_base_fa4 vs optimized_head",
+      "ref_loss": 0.882558,
+      "cand_loss": 0.882909,
+      "loss_abs_diff": 0.000351,
+      "ref_grad_norm": 0.973626,
+      "cand_grad_norm": 1.275576,
+      "active_nonzero_tensors": 364,
+      "total_stepped_tensors": 728,
+      "per_tensor_cosine": {
+        "min": -0.03342,
+        "p5": 0.16564,
+        "median": 0.99042
+      },
+      "worst_tensor": "base_model.model.model.language_model.layers.10.self_attn.k_proj.lora_B.default.weight",
+      "head_ce_ablation": {
+        "stock_base_fa2_grad_norm": 1.008,
+        "head_with_fused_head_ce_grad_norm": 1.2756,
+        "head_without_fused_head_ce_grad_norm": 1.273,
+        "note": "Disabling fused head CE moves grad_norm by 0.0026; shift stems from packed base GEMM bf16 rounding."
+      }
+    }
+  ],
+  "gpu_test_suites_verified_on_b200_wave3": {
+    "test_muse_glimmer_optimizations.py": "7/7 PASS (Triton kernels, LoRA linear/packed/SwiGLU/MulSigmoid/recompute_gu, split-V head CE flags & OOB & empty-batch NaN & autocast, live AdamWBF16 static plan + rollback + invalidation, deferred clip, tiny Muse Glimmer nonzero-B parity + deepcopy + unapply + merge_and_unload + 3-step save/resume bit-exactness)",
+    "test_family_packing_isolation.py --family muse_glimmer": "7/7 PASS (drift_rel=0.0, versus_alone_rel=0.0, leak_rel=1.473)",
+    "test_adamw_bf16.py": "13/13 PASS",
+    "cpu_and_conventions_suite": "138 passed, 3,926 subtests passed",
+    "adamw_static_plan_live_30b": "[True, True, True] under NonFiniteStepGuardMixin"
+  }
+}

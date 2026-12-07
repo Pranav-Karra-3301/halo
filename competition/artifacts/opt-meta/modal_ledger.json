@@ -1,0 +1,341 @@
+{
+  "schema_version": 1,
+  "track": "opt-meta",
+  "row": "muse-glimmer-30b-sft-lora-1gpu",
+  "modal_app": "halo-opt-meta-bench",
+  "generated_at_utc": "2026-12-07T09:22:26.847377+00:00",
+  "pricing": {
+    "source": "https://modal.com/pricing",
+    "gpu_usd_per_sec": {
+      "B200": 0.001736,
+      "H200": 0.001261,
+      "H100": 0.001097,
+      "NONE": 0.0
+    },
+    "gpu_usd_per_hour": {
+      "B200": 6.25,
+      "H200": 4.54,
+      "H100": 3.95
+    },
+    "cpu_core_usd_per_sec": 1.31e-05,
+    "memory_gib_usd_per_sec": 2.22e-06
+  },
+  "totals_provable_recorded_artifacts": {
+    "runs": 5,
+    "launches": 202,
+    "wall_seconds": 24734.9,
+    "launch_seconds": 24191.4,
+    "b200_gpu_hours_wall": 6.871,
+    "b200_gpu_hours_launch": 6.72,
+    "estimated_gpu_usd_wall": 42.94
+  },
+  "official_manifest_run": {
+    "b200_gpu_hours_wall": 3.478,
+    "b200_gpu_hours_launch": 3.41,
+    "estimated_gpu_usd_wall": 21.73
+  },
+  "entries": [
+    {
+      "run_id": "meta_official_r3",
+      "category": "official_manifest_run",
+      "function": "run_bench::row",
+      "gpu": "B200",
+      "gpu_count": 1,
+      "cpu_cores": 0.0,
+      "memory_gib": 0.0,
+      "container_id": "modal-recorded-artifact",
+      "started_at_utc": "",
+      "ended_at_utc": "",
+      "wall_seconds": 12519.5,
+      "launch_seconds": 12274.7,
+      "launches": 98,
+      "commit": "ba40636d00221263f76f45721177019201f5b433",
+      "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+      "row": "muse-glimmer-30b-sft-lora-1gpu",
+      "points": "1024x1,1024x32,2048x1,2048x16,4096x1,4096x8,8192x1,8192x4,16384x1,16384x2,32768x1",
+      "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
+      "estimated_usd": 21.7339,
+      "source_artifact": "competition/artifacts/opt-meta/result.json",
+      "notes": "Official single-container 3-repeat 12-label (11 unique shapes) B200 benchmark on ba40636d (1.8478x, 7/7 checks PASS)."
+    },
+    {
+      "run_id": "meta_final_r3_host_replication",
+      "category": "cross_host_replication",
+      "function": "run_bench::row",
+      "gpu": "B200",
+      "gpu_count": 1,
+      "cpu_cores": 0.0,
+      "memory_gib": 0.0,
+      "container_id": "modal-recorded-artifact",
+      "started_at_utc": "",
+      "ended_at_utc": "",
+      "wall_seconds": 6512.1,
+      "launch_seconds": 6361.4,
+      "launches": 56,
+      "commit": "ba40636d00221263f76f45721177019201f5b433",
+      "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+      "row": "muse-glimmer-30b-sft-lora-1gpu",
+      "points": "1024x1,1024x32,2048x1,2048x16,4096x1,4096x8",
+      "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
+      "estimated_usd": 11.305,
+      "source_artifact": "competition/artifacts/opt-meta/replication_6pt_result.json",
+      "notes": "Independent B200 container 3-repeat replication on ba40636d across 6 shapes (1024x1..4096x8); max speedup delta vs official host is 1.34%."
+    },
+    {
+      "run_id": "meta_wave1_preview5",
+      "category": "iterative_preview_wave1",
+      "function": "run_bench::row",
+      "gpu": "B200",
+      "gpu_count": 1,
+      "cpu_cores": 0.0,
+      "memory_gib": 0.0,
+      "container_id": "modal-recorded-artifact",
+      "started_at_utc": "",
+      "ended_at_utc": "",
+      "wall_seconds": 2906.1,
+      "launch_seconds": 2835.4,
+      "launches": 24,
+      "commit": "ab55502a35a6b709d74d4d526cfcf065198f38d6",
+      "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+      "row": "muse-glimmer-30b-sft-lora-1gpu",
+      "points": "1024x1,1024x32,4096x1,4096x8,16384x1",
+      "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
+      "estimated_usd": 5.045,
+      "source_artifact": "competition/artifacts/opt-meta/wave1_preview5_result.json",
+      "notes": "Wave 1 (ab55502a) 5-point 1-repeat preview (raw 1.765x) measuring initial Muse Glimmer Triton fusions and chunked head CE."
+    },
+    {
+      "run_id": "meta_wave25_preview5",
+      "category": "iterative_preview_wave25",
+      "function": "run_bench::row",
+      "gpu": "B200",
+      "gpu_count": 1,
+      "cpu_cores": 0.0,
+      "memory_gib": 0.0,
+      "container_id": "modal-recorded-artifact",
+      "started_at_utc": "",
+      "ended_at_utc": "",
+      "wall_seconds": 1436.6,
+      "launch_seconds": 1392.8,
+      "launches": 12,
+      "commit": "f41be3bd09ad3b58b6136890df28a9a39c676f11",
+      "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+      "row": "muse-glimmer-30b-sft-lora-1gpu",
+      "points": "1024x1,4096x1,8192x1,16384x1,4096x8",
+      "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
+      "estimated_usd": 2.4939,
+      "source_artifact": "competition/artifacts/opt-meta/wave25_preview5_result.json",
+      "notes": "Wave 2.5 (f41be3bd) 5-point 1-repeat preview (raw 2.101x) measuring packed QKVG/GU, SWAR dropout, and fused activation+LoRA."
+    },
+    {
+      "run_id": "meta_wave3_preview5",
+      "category": "staged_wave3_preview",
+      "function": "run_bench::row",
+      "gpu": "B200",
+      "gpu_count": 1,
+      "cpu_cores": 0.0,
+      "memory_gib": 0.0,
+      "container_id": "modal-recorded-artifact",
+      "started_at_utc": "",
+      "ended_at_utc": "",
+      "wall_seconds": 1360.6,
+      "launch_seconds": 1327.1,
+      "launches": 12,
+      "commit": "bf947590fc1ccb24cb60ce132957a1b069d6f8a6",
+      "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+      "row": "muse-glimmer-30b-sft-lora-1gpu",
+      "points": "1024x1,4096x1,16384x1,4096x8,32768x1",
+      "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
+      "estimated_usd": 2.362,
+      "source_artifact": "competition/artifacts/opt-meta/wave3_preview5_result.json",
+      "notes": "Staged opt-meta-wave3 (c7bb2c19) 5-point 1-repeat preview (raw 1.919x, 32768x1 1.621x, 16384x1 1.860x); full 3-repeat sweep awaits Modal space-1 re-enablement."
+    }
+  ],
+  "token_economics_b200": {
+    "gpu": "B200",
+    "gpu_usd_per_hour": 6.25,
+    "pricing_source": "https://modal.com/pricing",
+    "geomean_illustrative": {
+      "base_tok_s": 3902.0,
+      "head_tok_s": 7210.1,
+      "gain": 1.8478,
+      "base_usd_per_m_tokens": 0.4449,
+      "head_usd_per_m_tokens": 0.2408,
+      "cost_reduction_pct": 45.88
+    },
+    "per_point": [
+      {
+        "key": "1024x1",
+        "point": "seq 1k, batch 1",
+        "base_tok_s": 2915.8,
+        "head_tok_s": 7340.8,
+        "speedup": 2.5176,
+        "base_usd_per_m_tokens": 0.5954,
+        "head_usd_per_m_tokens": 0.2365,
+        "cost_reduction_pct": 60.28
+      },
+      {
+        "key": "1024x32",
+        "point": "seq 1k, batch 32",
+        "base_tok_s": 4103.1,
+        "head_tok_s": 6917.4,
+        "speedup": 1.6859,
+        "base_usd_per_m_tokens": 0.4231,
+        "head_usd_per_m_tokens": 0.251,
+        "cost_reduction_pct": 40.68
+      },
+      {
+        "key": "2048x1",
+        "point": "seq 2k, batch 1",
+        "base_tok_s": 3608.5,
+        "head_tok_s": 8299.5,
+        "speedup": 2.3,
+        "base_usd_per_m_tokens": 0.4811,
+        "head_usd_per_m_tokens": 0.2092,
+        "cost_reduction_pct": 56.52
+      },
+      {
+        "key": "2048x16",
+        "point": "seq 2k, batch 16",
+        "base_tok_s": 4095.7,
+        "head_tok_s": 6828.3,
+        "speedup": 1.6672,
+        "base_usd_per_m_tokens": 0.4239,
+        "head_usd_per_m_tokens": 0.2542,
+        "cost_reduction_pct": 40.03
+      },
+      {
+        "key": "4096x1",
+        "point": "seq 4k, batch 1",
+        "base_tok_s": 3924.0,
+        "head_tok_s": 8571.8,
+        "speedup": 2.1844,
+        "base_usd_per_m_tokens": 0.4424,
+        "head_usd_per_m_tokens": 0.2025,
+        "cost_reduction_pct": 54.23
+      },
+      {
+        "key": "4096x8",
+        "point": "seq 4k, batch 8",
+        "base_tok_s": 4054.9,
+        "head_tok_s": 6728.5,
+        "speedup": 1.6593,
+        "base_usd_per_m_tokens": 0.4281,
+        "head_usd_per_m_tokens": 0.258,
+        "cost_reduction_pct": 39.73
+      },
+      {
+        "key": "8192x1",
+        "point": "seq 8k, batch 1",
+        "base_tok_s": 4071.2,
+        "head_tok_s": 8645.3,
+        "speedup": 2.1235,
+        "base_usd_per_m_tokens": 0.4264,
+        "head_usd_per_m_tokens": 0.2008,
+        "cost_reduction_pct": 52.91
+      },
+      {
+        "key": "8192x4",
+        "point": "seq 8k, batch 4",
+        "base_tok_s": 4165.8,
+        "head_tok_s": 6616.7,
+        "speedup": 1.5883,
+        "base_usd_per_m_tokens": 0.4167,
+        "head_usd_per_m_tokens": 0.2624,
+        "cost_reduction_pct": 37.03
+      },
+      {
+        "key": "16384x1",
+        "point": "seq 16k, batch 1",
+        "base_tok_s": 4095.5,
+        "head_tok_s": 7207.6,
+        "speedup": 1.7599,
+        "base_usd_per_m_tokens": 0.4239,
+        "head_usd_per_m_tokens": 0.2409,
+        "cost_reduction_pct": 43.17
+      },
+      {
+        "key": "16384x2",
+        "point": "seq 16k, batch 2",
+        "base_tok_s": 4111.6,
+        "head_tok_s": 6469.8,
+        "speedup": 1.5736,
+        "base_usd_per_m_tokens": 0.4222,
+        "head_usd_per_m_tokens": 0.2683,
+        "cost_reduction_pct": 36.45
+      },
+      {
+        "key": "32768x1",
+        "point": "seq 32k, batch 1",
+        "base_tok_s": 3974.2,
+        "head_tok_s": 6182.9,
+        "speedup": 1.5558,
+        "base_usd_per_m_tokens": 0.4368,
+        "head_usd_per_m_tokens": 0.2808,
+        "cost_reduction_pct": 35.71
+      }
+    ]
+  },
+  "cross_host_replication": {
+    "measured_commit": "ba40636d00221263f76f45721177019201f5b433",
+    "points_replicated": 6,
+    "repeats_per_side": 3,
+    "max_speedup_delta_pct": 1.34,
+    "pairs": [
+      {
+        "key": "1024x1",
+        "point": "seq 1k, batch 1",
+        "official_host_speedup": 2.5176,
+        "replication_host_speedup": 2.5056,
+        "speedup_delta_pct": 0.48,
+        "official_head_tok_s": 7340.8,
+        "replication_head_tok_s": 7316.4
+      },
+      {
+        "key": "1024x32",
+        "point": "seq 1k, batch 32",
+        "official_host_speedup": 1.6859,
+        "replication_host_speedup": 1.7062,
+        "speedup_delta_pct": 1.21,
+        "official_head_tok_s": 6917.4,
+        "replication_head_tok_s": 7008.2
+      },
+      {
+        "key": "2048x1",
+        "point": "seq 2k, batch 1",
+        "official_host_speedup": 2.3,
+        "replication_host_speedup": 2.2958,
+        "speedup_delta_pct": 0.18,
+        "official_head_tok_s": 8299.5,
+        "replication_head_tok_s": 8425.6
+      },
+      {
+        "key": "2048x16",
+        "point": "seq 2k, batch 16",
+        "official_host_speedup": 1.6672,
+        "replication_host_speedup": 1.6895,
+        "speedup_delta_pct": 1.34,
+        "official_head_tok_s": 6828.3,
+        "replication_head_tok_s": 6923.9
+      },
+      {
+        "key": "4096x1",
+        "point": "seq 4k, batch 1",
+        "official_host_speedup": 2.1844,
+        "replication_host_speedup": 2.19,
+        "speedup_delta_pct": 0.26,
+        "official_head_tok_s": 8571.8,
+        "replication_head_tok_s": 8673.5
+      },
+      {
+        "key": "4096x8",
+        "point": "seq 4k, batch 8",
+        "official_host_speedup": 1.6593,
+        "replication_host_speedup": 1.6698,
+        "speedup_delta_pct": 0.63,
+        "official_head_tok_s": 6728.5,
+        "replication_head_tok_s": 6812.4
+      }
+    ]
+  }
+}
