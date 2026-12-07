@@ -67,10 +67,15 @@ def test_ledger_rebuilds_deterministically_and_matches_demo(tmp_path: Path) -> N
     committed = json.loads((ARTIFACTS_DIR / "modal_ledger.json").read_text(encoding="utf-8"))
     assert rebuilt == committed
     tot = rebuilt["totals_committed_artifacts"]
-    assert tot["runs"] == 5
-    assert tot["launches"] == 202
-    assert abs(tot["estimated_gpu_usd_kit_wall"] - 51.47) < 0.02
-    assert abs(tot["estimated_container_usd_kit_wall"] - 61.09) < 0.02
+    assert tot["runs"] == 7
+    assert tot["launches"] == 209
+    assert abs(tot["estimated_gpu_usd_kit_wall"] - 53.75) < 0.05
+    assert abs(tot["estimated_container_usd_kit_wall"] - 63.79) < 0.05
+    live = rebuilt["live_modal_bench_verifications"]
+    assert len(live["distinct_b200_gpu_uuids"]) == 2
+    assert live["cold_measure_4096x1"]["cold_minutes_ceil"] == 7
+    assert live["judge_rerun_4096x1"]["digests_match"] is True
+    assert live["judge_rerun_4096x1"]["all_finite_loss"] is True
 
     embedded = ledger.extract_demo_embedded_data(DEMO_HTML)
     assert embedded["ledger"] == committed
@@ -179,6 +184,7 @@ def test_modal_sdk_images_and_module_scope_functions(monkeypatch: pytest.MonkeyP
         "row",
         "sweep",
         "rerun",
+        "cold_measure",
         "ablation",
     ):
         assert hasattr(modal_bench_mod, fn_name), f"Missing {fn_name} in bench.py"

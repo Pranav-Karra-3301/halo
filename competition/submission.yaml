@@ -58,7 +58,7 @@ run:
   config: "scripts/benchmarks/reference/configs/muse-glimmer-30b-sft-lora-1gpu.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "B200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: 10     # how long the command takes on that hardware
+  minutes: 7      # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -181,7 +181,7 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: "Modal (B200 containers running public.ecr.aws/whitecircle/halo:blackwell-1.3.0; 6.871 B200 GPU-hours kit wall / 6.720 launch hours across 202 launches and 5 committed benchmark artifacts in competition/artifacts/opt-meta/modal_ledger.json, $51.47 est. GPU-only or $61.09 with 8 CPU + 128 GiB at published 2026-12-07 rate $7.4916/h: 3.478 h / $26.05 GPU for the single-container official 3-repeat run, 1.809 h / $13.55 GPU for a separate-container 6-shape replication within 1.34% max delta, plus 1.584 h across 3 iterative previews). Standalone public Modal runner, ledger, read-only FastAPI dashboard, and local unit tests live under competition/modal_bench/ (verified by test_modal_bench.py; untested on Modal GPU pending workspace space-1 re-enablement)."
+  used: "Modal (B200 containers running public.ecr.aws/whitecircle/halo:blackwell-1.3.0; 7.153 B200 GPU-hours kit wall / 6.987 launch hours across 209 launches and 7 committed benchmark runs in competition/artifacts/opt-meta/modal_ledger.json, $53.75 est. GPU-only or $63.80 with 8 CPU + 128 GiB at published 2026-12-07 rate $7.4916/h: 3.478 h / $26.05 GPU for the official 3-repeat run, 1.809 h / $13.55 GPU for a separate-container 6-shape replication within 1.34% max delta, 1.584 h across 3 iterative previews, plus two live standalone halo-opt-meta-bench runs on two distinct B200 GPU UUIDs: bench.py::cold_measure at 413.3 s / 6.89 min cold download+data+run ($1.02 GPU) and bench.py::rerun on 4096x1 reproducing 2.1669x with identical batch digests ($1.25 GPU)). Standalone Modal tooling, ledger, FastAPI dashboard, and local unit tests live under competition/modal_bench/."
   url: ""
   video: ""
 
@@ -223,17 +223,21 @@ artifacts:
   - "competition/artifacts/opt-meta/result.json"
   - "competition/artifacts/opt-meta/report.txt"
   - "competition/artifacts/opt-meta/modal_ledger.json"
+  - "competition/artifacts/opt-meta/modal_live_cold_measure_4096x1.json"
+  - "competition/artifacts/opt-meta/modal_live_rerun_4096x1.json"
+  - "competition/artifacts/opt-meta/modal_live_calls.json"
   - "competition/artifacts/opt-meta/replication_6pt_result.json"
   - "competition/artifacts/opt-meta/wave1_preview5_result.json"
   - "competition/artifacts/opt-meta/wave25_preview5_result.json"
   - "competition/artifacts/opt-meta/wave3_preview5_result.json"
   - "competition/artifacts/opt-meta/parity_30b_wave3_diagnostic.log"
   - "competition/artifacts/opt-meta/parity_30b_summary.json"
+  - "competition/artifacts/opt-meta/wave3_dca2b1b9_gpu_cpu_tests.log"
 agents:
   - {name: "Antigravity CLI", model: "Google DeepMind Antigravity"}
   - {name: "Codex CLI", model: "gpt-6.2-sol"}
   - {name: "Claude Code", model: "claude-opus-5-5"}
-notes: "Measured code commit in result.json is ba40636d00221263f76f45721177019201f5b433 (follow-up commits on opt-meta touch only competition/ so code diff vs measured SHA is empty). On ba40636d, AdamWBF16's static plan cache is bypassed under NonFiniteStepGuardMixin's device skip tensor, so the active optimizer optimizations on ba40636d are the pinned staging ring and single-GPU deferred clipping. HALO_ADAPTIVE_SINGLE_GPU_GC defaults to off and is passed in front of run.command and to both base and head during compare.py per README.md. run.command was verified on both base_commit and ba40636d with separate scratch roots on 1x B200 with a warm HuggingFace cache in under 3 minutes per side (identical batch_digests_sha256); run.minutes: 10 is an unmeasured cold-cache estimate including the 56 GB model download. Five shapes cross the 1.0 step-1 gradient clip threshold on ba40636d (2048x16, 4096x8, 8192x1, 16384x1, 32768x1); a Wave 3 step-1 diagnostic on temporary commit bf947590 is logged in parity_30b_wave3_diagnostic.log and parity_30b_summary.json (fa4_hits=104 at 2048x16 vs 0 at 16384x1; FP32 anchor and exact-SHA bisection remain open). Publish-ready writeup is in competition/WRITEUP.md, interactive offline demo in competition/demo/index.html, and standalone Modal tooling + unit tests in competition/modal_bench/ (verified locally by test_modal_bench.py; untested on Modal GPU pending space-1 re-enablement). Post-Wave-2 hardening lives on private branch opt-meta-wave3 (21090693)."
+notes: "Measured code commit in result.json is ba40636d00221263f76f45721177019201f5b433 (follow-up commits on opt-meta touch only competition/ so code diff vs measured SHA is empty). On ba40636d, AdamWBF16's static plan cache is bypassed under NonFiniteStepGuardMixin's device skip tensor, so the active optimizer optimizations on ba40636d are the pinned staging ring and single-GPU deferred clipping. HALO_ADAPTIVE_SINGLE_GPU_GC defaults to off and is passed in front of run.command and to both base and head during compare.py per README.md. run.minutes: 7 is measured cold end-to-end on 1x B200 (GPU-6ef0bf86-d73e-fe08-3685-6c88f64be25f) via bench.py::cold_measure with empty HF cache and empty REF_ROOT (413.3 s / 6.89 min incl. 56 GB download + data prep + 25 steps, 8588.7 tok/s, modal_live_cold_measure_4096x1.json); warm launches finish in 66-112 s per side, and live bench.py::rerun on a second B200 (GPU-e938c87d-18a6-b43a-940b-2607c774c7d4) reproduced 3962.9 -> 8587.4 tok/s (2.1669x) with identical batch_digests_sha256 and finite loss across 2 alternating pairs (modal_live_rerun_4096x1.json). Five shapes cross the 1.0 step-1 gradient clip threshold on ba40636d (2048x16, 4096x8, 8192x1, 16384x1, 32768x1); a Wave 3 step-1 diagnostic on temporary commit bf947590 is logged in parity_30b_wave3_diagnostic.log and parity_30b_summary.json (fa4_hits=104 at 2048x16 vs 0 at 16384x1; FP32 anchor and exact-SHA bisection remain open). Post-Wave-2 hardening on private branch opt-meta-wave3 (dca2b1b9) passed 7/7 GPU kernel/PEFT/resume checks and 10/10 CPU checks on B200 (wave3_dca2b1b9_gpu_cpu_tests.log). Publish-ready writeup is in competition/WRITEUP.md, interactive offline demo in competition/demo/index.html, and standalone Modal tooling + unit tests in competition/modal_bench/."
 limitations: "Targets single-GPU dense bf16/fp16 LoRA SFT, with family-specific fusion for Muse Glimmer text layers. HALO_ADAPTIVE_SINGLE_GPU_GC is opt-in, applies only to single-GPU text-only runs when no explicit gradient_checkpointing_plan is configured, and restores full checkpointing if multimodal inputs appear. Relaxing prefix checkpointing increases peak allocated memory at batch 1 (for example 84.7 to 140.2 GiB at seq 8k and 111.8 to 154.7 GiB at seq 16k) while cutting peak memory from 165.9 to 153.5 GiB at every largest-batch point. Multi-GPU FSDP/DDP/TP/CP/PP and eval paths fall back to stock Halo paths for fused head CE and adaptive GC; packed base projections require frozen bias-free base weights and attention_dropout=0 when attention gate_proj is adapted. Measured only on 1x NVIDIA B200 over the 25-step reference benchmark; no downstream task evaluation was run."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.

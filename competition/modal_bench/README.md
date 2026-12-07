@@ -2,7 +2,7 @@
 
 Standalone Modal tooling for reproducing and auditing the `opt-meta` (`muse-glimmer-30b-sft-lora-1gpu`) submission inside the official White Circle Halo container images (`blackwell-1.3.0` on B200 and `hopper-1.3.0` on H200/H100).
 
-> **Execution status:** `bench.py`, `ledger.py`, and `app.py` are verified by committed local unit tests (`competition/modal_bench/test_modal_bench.py`: Modal image build-graph validation, FastAPI `TestClient`, ledger rebuild/demo sync) after Modal workspace `space-1` hit its spend cap. They have not yet executed on Modal GPU; every benchmark artifact under `competition/artifacts/opt-meta/` came from the earlier private development runner (`halo-opt-ref-bench`), as recorded in `competition/artifacts/opt-meta/modal_ledger.json`.
+> **Execution status:** `bench.py::cold_measure` and `bench.py::rerun` have **executed live end-to-end on Modal Blackwell B200** inside `public.ecr.aws/whitecircle/halo:blackwell-1.3.0` on two distinct B200 GPU UUIDs (`GPU-6ef0bf86-d73e-fe08-3685-6c88f64be25f` and `GPU-e938c87d-18a6-b43a-940b-2607c774c7d4`), with raw artifacts committed in `competition/artifacts/opt-meta/modal_live_{cold_measure,rerun}_4096x1.json` and `modal_live_calls.json`. All modules are also covered by committed local unit tests (`competition/modal_bench/test_modal_bench.py`). The optional 11-container `::sweep`, H200 `hopper-1.3.0` cross-check, `::ablation`, and live `modal deploy app.py` remain unexecuted on Modal due to shared workspace budget allocation.
 
 ## Layout
 
@@ -38,10 +38,19 @@ modal run competition/modal_bench/bench.py::row \
   --extra-env HALO_ADAPTIVE_SINGLE_GPU_GC=1
 ```
 
-Run the judge verifier on `4096x1` (fresh checkouts of `base_commit` and `--ref`, 1 discarded warm-up launch per side, 2 alternating measured pairs reading `measure.json` directly and checking `batch_digests_sha256` plus finite loss; estimated ~15–25 min and ~$3–4 on a cold Volume including the 56 GB download, or ~$2 on a warm Volume; not yet timed end-to-end):
+Run the judge verifier on `4096x1` (fresh checkouts of `base_commit` and `--ref`, 1 discarded warm-up launch per side, 2 alternating measured pairs reading `measure.json` directly and checking `batch_digests_sha256` plus finite loss; verified live on Modal B200 in `modal_live_rerun_4096x1.json`: `3,962.9 -> 8,587.4 tok/s`, `2.1669×`, `601.5 s` warm container wall / `$1.25` GPU / `$1.49` total, or add `cold_measure`'s `413.3 s` / `$1.02` GPU on a cold Volume):
 
 ```bash
 modal run competition/modal_bench/bench.py::rerun \
+  --repo https://github.com/Pranav-Karra-3301/halo.git \
+  --ref opt-meta \
+  --point 4096x1
+```
+
+Time exact cold-cache `run.command` (verified live on Modal B200 in `modal_live_cold_measure_4096x1.json` with empty HF cache + empty `REF_ROOT`: `413.3 s` = `6.89 min` -> `run.minutes: 7`, `$1.02` GPU / `$1.22` total):
+
+```bash
+modal run competition/modal_bench/bench.py::cold_measure \
   --repo https://github.com/Pranav-Karra-3301/halo.git \
   --ref opt-meta \
   --point 4096x1

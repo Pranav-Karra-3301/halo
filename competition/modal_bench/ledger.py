@@ -81,9 +81,9 @@ COMMITTED_ARTIFACT_MANIFEST: tuple[dict[str, str], ...] = (
         "notes": (
             "Staged Wave 3 1-repeat preview measuring temporary container commit bf947590 (built from the "
             "pre-commit Wave 3 working tree, later committed on opt-meta-wave3 at c7bb2c19 and hardened through "
-            "21090693; exact bf947590-to-c7bb2c19 tree equivalence was not archived; 5 shapes: 1024x1, 4096x1, "
-            "16384x1, 4096x8, 32768x1; raw 1.9192x vs 1.9034x matched-5 on ba40636d, +0.83%). Full 3-repeat "
-            "sweep of opt-meta-wave3 awaits Modal space-1 re-enablement."
+            "dca2b1b9; exact bf947590-to-c7bb2c19 tree equivalence was not archived; 5 shapes: 1024x1, 4096x1, "
+            "16384x1, 4096x8, 32768x1; raw 1.9192x vs 1.9034x matched-5 on ba40636d, +0.83%). Exact-SHA GPU+CPU "
+            "tests passed on dca2b1b9; full 3-repeat sweep awaits dedicated budget."
         ),
     },
 )
@@ -402,7 +402,7 @@ def summarize_ledger(
 
 
 def rebuild_committed_ledger(artifacts_dir: Path, *, write: bool = True) -> dict[str, Any]:
-    """Deterministically rebuild ``modal_ledger.json`` from the committed ``result.json`` files."""
+    """Deterministically rebuild ``modal_ledger.json`` from committed ``result.json`` and live call records."""
     entries: list[LedgerEntry] = []
     for item in COMMITTED_ARTIFACT_MANIFEST:
         artifact_path = artifacts_dir / item["filename"]
@@ -422,11 +422,45 @@ def rebuild_committed_ledger(artifacts_dir: Path, *, write: bool = True) -> dict
                 notes=item["notes"],
             )
         )
+    live_calls_path = artifacts_dir / "modal_live_calls.json"
+    if live_calls_path.is_file():
+        for raw in json.loads(live_calls_path.read_text(encoding="utf-8")):
+            entries.append(LedgerEntry(**raw))
     ledger = summarize_ledger(
         entries,
         official_result_path=artifacts_dir / "result.json",
         replication_result_path=artifacts_dir / "replication_6pt_result.json",
     )
+    cold_path = artifacts_dir / "modal_live_cold_measure_4096x1.json"
+    rerun_path = artifacts_dir / "modal_live_rerun_4096x1.json"
+    if cold_path.is_file() and rerun_path.is_file():
+        cold_data = json.loads(cold_path.read_text(encoding="utf-8"))
+        rerun_data = json.loads(rerun_path.read_text(encoding="utf-8"))
+        ledger["live_modal_bench_verifications"] = {
+            "distinct_b200_gpu_uuids": sorted({cold_data["gpu_uuid"], rerun_data["gpu_uuid"]}),
+            "cold_measure_4096x1": {
+                "commit": cold_data["commit"],
+                "gpu_uuid": cold_data["gpu_uuid"],
+                "hf_cache_was_empty": cold_data["hf_cache_was_empty"],
+                "cold_wall_seconds": cold_data["cold_wall_seconds"],
+                "cold_wall_minutes": cold_data["cold_wall_minutes"],
+                "cold_minutes_ceil": cold_data["cold_minutes_ceil"],
+                "rate_tok_s": round(float(cold_data["result"]["rate"]), 1),
+                "peak_mem_allocated_gib": round(float(cold_data["result"]["peak_mem_allocated_gib"]), 2),
+                "batch_digests_sha256": cold_data["result"]["batch_digests_sha256"],
+            },
+            "judge_rerun_4096x1": {
+                "base_commit": rerun_data["base_commit"],
+                "head_commit": rerun_data["head_commit"],
+                "gpu_uuid": rerun_data["gpu_uuid"],
+                "digests_match": rerun_data["digests_match"],
+                "all_finite_loss": rerun_data["all_finite_loss"],
+                "batch_digests_sha256": rerun_data["batch_digests_sha256"],
+                "base_median_tok_s": rerun_data["base_median_tok_s"],
+                "head_median_tok_s": rerun_data["head_median_tok_s"],
+                "speedup": rerun_data["speedup"],
+            },
+        }
     if write:
         (artifacts_dir / "modal_ledger.json").write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
     return ledger

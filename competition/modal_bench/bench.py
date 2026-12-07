@@ -48,6 +48,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -75,10 +76,27 @@ logger = logging.getLogger(__name__)
 
 _PKG_DIR = Path(__file__).resolve().parent
 
-# IMPORTANT: `.env(...)` MUST precede `.add_local_dir(...)` so no build step runs after a deferred local mount.
+# IMPORTANT: `.entrypoint([])` and `.env(...)` MUST precede `.add_local_dir(...)` so no build step
+# runs after a deferred local mount and the official Halo Docker ENTRYPOINT does not hijack Modal startup.
+_COMMON_IMAGE_ENV = {
+    "PYTHONPATH": "/root",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "TRITON_CACHE_DIR": "/tmp/triton-cache",
+    "TORCHINDUCTOR_CACHE_DIR": "/tmp/inductor-cache",
+}
+
+# Per human-docs/modal.md: on Modal's legacy Image Builder, Modal downgrades aiohttp/typing_extensions;
+# this conditional check is a no-op on Image Builder 2025.06+ and restores Halo's versions on legacy builders.
+_LEGACY_BUILDER_FIX = (
+    "python -c \"import aiohttp, typing_extensions; assert hasattr(aiohttp, 'SocketFactoryType')\" "
+    "|| pip install --no-cache-dir --upgrade 'typing_extensions>=4.14' 'aiohttp>=3.12'"
+)
+
 BLACKWELL_IMAGE = (
     modal.Image.from_registry(BLACKWELL_IMAGE_TAG, add_python=None)
-    .env({"PYTHONPATH": "/root"})
+    .entrypoint([])
+    .run_commands(_LEGACY_BUILDER_FIX)
+    .env(_COMMON_IMAGE_ENV)
     .add_local_dir(
         _PKG_DIR,
         remote_path="/root/competition/modal_bench",
@@ -88,7 +106,9 @@ BLACKWELL_IMAGE = (
 
 HOPPER_IMAGE = (
     modal.Image.from_registry(HOPPER_IMAGE_TAG, add_python=None)
-    .env({"PYTHONPATH": "/root"})
+    .entrypoint([])
+    .run_commands(_LEGACY_BUILDER_FIX)
+    .env(_COMMON_IMAGE_ENV)
     .add_local_dir(
         _PKG_DIR,
         remote_path="/root/competition/modal_bench",
@@ -100,7 +120,7 @@ app = modal.App(APP_NAME)
 cache_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True, version=2)
 
 VOL_ROOT = Path("/vol")
-VOL_HALO_MIRROR = VOL_ROOT / "git" / "halo.git"
+VOL_HALO_MIRROR = VOL_ROOT / "git" / "halo-competition"
 VOL_HF_CACHE = VOL_ROOT / "hf_cache"
 VOL_REF_DATA = VOL_ROOT / "ref_root" / "data"
 VOL_RUNS = VOL_ROOT / "runs"
@@ -193,24 +213,71 @@ def _prepare_git_checkout(
     work_dir: Path,
     *,
     read_only_mirror: bool = False,
+    bundle_bytes: bytes = b"",
 ) -> str:
-    """Clone ``repo_url`` at ``ref`` and ensure ``base_commit`` is reachable from the checkout."""
+    """Hydrate ``work_dir`` at ``ref`` (from ``bundle_bytes`` or ``repo_url``) with ``base_commit`` reachable."""
     if work_dir.exists():
         shutil.rmtree(work_dir)
     if not read_only_mirror:
         VOL_HALO_MIRROR.parent.mkdir(parents=True, exist_ok=True)
-        if not VOL_HALO_MIRROR.exists():
-            _run_stream(["git", "clone", "--mirror", UPSTREAM_HALO_URL, str(VOL_HALO_MIRROR)])
+        if not (VOL_HALO_MIRROR / ".git").exists():
+            if VOL_HALO_MIRROR.exists():
+                shutil.rmtree(VOL_HALO_MIRROR)
+            _run_stream(
+                [
+                    "git",
+                    "clone",
+                    "--branch",
+                    "competition",
+                    "--single-branch",
+                    "--depth",
+                    "80",
+                    UPSTREAM_HALO_URL,
+                    str(VOL_HALO_MIRROR),
+                ]
+            )
         else:
-            _run_stream(["git", "--git-dir", str(VOL_HALO_MIRROR), "fetch", "--prune", "origin"], check=False)
+            has_base_mirror = subprocess.run(
+                ["git", "cat-file", "-e", f"{base_commit}^{{commit}}"],
+                cwd=VOL_HALO_MIRROR,
+                capture_output=True,
+            )
+            if has_base_mirror.returncode != 0:
+                _run_stream(["git", "fetch", "origin", "competition", "--depth", "80"], cwd=VOL_HALO_MIRROR)
 
-    clone_cmd = ["git", "clone"]
-    if VOL_HALO_MIRROR.exists():
-        clone_cmd.extend(["--reference-if-able", str(VOL_HALO_MIRROR)])
-    clone_cmd.extend([repo_url, str(work_dir)])
-    _run_stream(clone_cmd)
-    _run_stream(["git", "fetch", "origin", ref], cwd=work_dir)
-    _run_stream(["git", "checkout", "--force", "FETCH_HEAD"], cwd=work_dir)
+    if bundle_bytes:
+        if (VOL_HALO_MIRROR / ".git").exists():
+            shutil.copytree(VOL_HALO_MIRROR, work_dir, symlinks=True)
+        else:
+            _run_stream(
+                [
+                    "git",
+                    "clone",
+                    "--branch",
+                    "competition",
+                    "--single-branch",
+                    "--depth",
+                    "80",
+                    UPSTREAM_HALO_URL,
+                    str(work_dir),
+                ]
+            )
+        bundle_path = Path("/tmp/candidate.bundle")
+        bundle_path.write_bytes(bundle_bytes)
+        heads_out = subprocess.check_output(["git", "bundle", "list-heads", str(bundle_path)], text=True).strip()
+        if not heads_out:
+            raise RuntimeError("Empty git bundle supplied via bundle_bytes")
+        bundle_ref = heads_out.splitlines()[0].split()[1]
+        _run_stream(["git", "fetch", str(bundle_path), bundle_ref], cwd=work_dir)
+        _run_stream(["git", "checkout", "--force", "FETCH_HEAD"], cwd=work_dir)
+    else:
+        clone_cmd = ["git", "clone"]
+        if (VOL_HALO_MIRROR / ".git").exists():
+            clone_cmd.extend(["--reference-if-able", str(VOL_HALO_MIRROR)])
+        clone_cmd.extend([repo_url, str(work_dir)])
+        _run_stream(clone_cmd)
+        _run_stream(["git", "fetch", "origin", ref], cwd=work_dir)
+        _run_stream(["git", "checkout", "--force", "FETCH_HEAD"], cwd=work_dir)
 
     has_base = subprocess.run(
         ["git", "cat-file", "-e", f"{base_commit}^{{commit}}"],
@@ -246,8 +313,12 @@ def _build_env(
     is_gpu: bool,
     pin_gpu_visibility: bool,
     offline_hf: bool = False,
+    checkout_dir: Path | None = None,
 ) -> dict[str, str]:
     env = os.environ.copy()
+    if checkout_dir is not None:
+        # Put the checked-out Halo tree ahead of site-packages so Halo 1.3.0 in the image is never imported.
+        env["PYTHONPATH"] = f"{checkout_dir}:/root"
     if not offline_hf:
         VOL_HF_CACHE.mkdir(parents=True, exist_ok=True)
     env["HF_HOME"] = str(VOL_HF_CACHE)
@@ -316,6 +387,7 @@ def _execute_bench(
     rerun_point: str,
     rerun_pairs: int,
     read_only_shared: bool,
+    bundle_bytes: bytes = b"",
 ) -> dict[str, Any]:
     """Shared execution core invoked by both Blackwell and Hopper Modal functions."""
     started_at = datetime.now(UTC)
@@ -328,9 +400,13 @@ def _execute_bench(
     cache_volume.reload()
     work_dir = Path("/tmp/halo-work")
     local_ref_root = Path("/tmp/halo-ref-root")
+    if local_ref_root.exists():
+        shutil.rmtree(local_ref_root)
+    local_ref_root.mkdir(parents=True, exist_ok=True)
 
-    # Stage cached prepared data under <root>/data/<row_id> where scripts/benchmarks/reference/rows.py looks.
-    _copy_tree(VOL_REF_DATA / row_id, local_ref_root / "data" / row_id)
+    # Stage cached prepared data under <root>/data/<row_id> unless running a cold-cache timing measurement.
+    if mode != "cold_measure":
+        _copy_tree(VOL_REF_DATA / row_id, local_ref_root / "data" / row_id)
 
     head_sha = _prepare_git_checkout(
         repo_url,
@@ -338,6 +414,7 @@ def _execute_bench(
         base_commit,
         work_dir,
         read_only_mirror=read_only_shared,
+        bundle_bytes=bundle_bytes,
     )
     # Scope run_name by GPU type and short commit SHA so B200/H200 runs or moved branches never collide.
     gpu_tag = gpu_label.lower().replace(":", "_")
@@ -361,6 +438,7 @@ def _execute_bench(
         is_gpu=is_gpu,
         pin_gpu_visibility=pin_gpu,
         offline_hf=read_only_shared,
+        checkout_dir=work_dir,
     )
 
     if is_gpu:
@@ -529,6 +607,7 @@ def _execute_bench(
                 side_out.mkdir(parents=True, exist_ok=True)
                 side_env = env.copy()
                 side_env["REF_ROOT"] = str(side_root)
+                side_env["PYTHONPATH"] = f"{checkout}:/root"
                 t_launch = time.monotonic()
                 _run_stream(
                     [
@@ -595,6 +674,58 @@ def _execute_bench(
             elif not all_finite:
                 deferred_error = RuntimeError("Non-finite loss observed during base/head rerun")
 
+        elif mode == "cold_measure":
+            if rerun_point not in ALLOWED_MEASURE_POINTS:
+                raise ValueError(
+                    f"rerun_point={rerun_point!r} is not a fixed-batch measure point; "
+                    f"allowed: {ALLOWED_MEASURE_POINTS}"
+                )
+            # Measure exact `run.command` from a genuinely cold HF cache + empty REF_ROOT,
+            # while writing downloaded weights into /vol/hf_cache to warm subsequent runs.
+            hf_hub_dir = VOL_HF_CACHE / "hub"
+            hf_cache_was_empty = not hf_hub_dir.exists() or not any(hf_hub_dir.iterdir())
+            cold_out = local_out / "cold"
+            cold_out.mkdir(parents=True, exist_ok=True)
+            t_cold = time.monotonic()
+            _run_stream(
+                [
+                    "python",
+                    "scripts/benchmarks/reference/compare.py",
+                    "measure",
+                    row_id,
+                    "--point",
+                    rerun_point,
+                    "--root",
+                    str(local_ref_root),
+                    "--out",
+                    str(cold_out),
+                ],
+                cwd=work_dir,
+                env=env,
+            )
+            cold_wall_s = round(time.monotonic() - t_cold, 1)
+            kit_wall_seconds = cold_wall_s
+            launch_seconds = cold_wall_s
+            launches = 1
+            parsed = _read_measure_json(cold_out)
+            cold_payload = {
+                "row_id": row_id,
+                "point": rerun_point,
+                "commit": head_sha,
+                "base_commit": base_commit,
+                "extra_env": extra_env,
+                "gpu": gpu_label,
+                "gpu_uuid": gpu_uuid,
+                "hostname": hostname,
+                "hf_cache_was_empty": hf_cache_was_empty,
+                "cold_wall_seconds": cold_wall_s,
+                "cold_wall_minutes": round(cold_wall_s / 60.0, 2),
+                "cold_minutes_ceil": math.ceil(cold_wall_s / 60.0),
+                "result": parsed,
+            }
+            (local_out / "cold_measure.json").write_text(json.dumps(cold_payload, indent=2) + "\n", encoding="utf-8")
+            summary["cold_measure"] = cold_payload
+
         elif mode == "ablation":
             if rerun_point not in ALLOWED_MEASURE_POINTS:
                 raise ValueError(
@@ -609,7 +740,7 @@ def _execute_bench(
 
             # Measure unmodified base once at rerun_point so default-on and full-stack speedups are directly comparable.
             base_out = local_out / "base_stock"
-            base_env = _build_env(local_ref_root, "", is_gpu=is_gpu, pin_gpu_visibility=False)
+            base_env = _build_env(local_ref_root, "", is_gpu=is_gpu, pin_gpu_visibility=False, checkout_dir=base_dir)
             for step_tag in ("warmup", "measured"):
                 step_out = base_out / step_tag
                 step_out.mkdir(parents=True, exist_ok=True)
@@ -647,7 +778,9 @@ def _execute_bench(
             for label, prof_env in ABLATION_PROFILES:
                 prof_out = local_out / label
                 prof_out.mkdir(parents=True, exist_ok=True)
-                prof_full_env = _build_env(local_ref_root, prof_env, is_gpu=is_gpu, pin_gpu_visibility=False)
+                prof_full_env = _build_env(
+                    local_ref_root, prof_env, is_gpu=is_gpu, pin_gpu_visibility=False, checkout_dir=work_dir
+                )
                 # 1 warm-up + 1 measured launch per head profile at rerun_point.
                 for step_tag in ("warmup", "measured"):
                     step_out = prof_out / step_tag
@@ -685,7 +818,9 @@ def _execute_bench(
             summary["ablation"] = ablation_results
 
         else:
-            raise ValueError(f"Unsupported mode={mode!r}; expected 'prepare', 'row', 'point', 'rerun', or 'ablation'")
+            raise ValueError(
+                f"Unsupported mode={mode!r}; expected 'prepare', 'row', 'point', 'rerun', 'cold_measure', or 'ablation'"
+            )
 
     finally:
         if stop_sync is not None and sync_thread is not None:
@@ -715,7 +850,7 @@ def _execute_bench(
             commit=head_sha,
             base_commit=base_commit,
             row=row_id,
-            points=rerun_point if mode in ("rerun", "ablation") else points,
+            points=rerun_point if mode in ("rerun", "cold_measure", "ablation") else points,
             extra_env=extra_env,
             estimated_gpu_usd=estimate_cost_usd(
                 container_wall_s, gpu=gpu_label, gpu_count=1 if is_gpu else 0, cpu_cores=0.0, memory_gib=0.0
@@ -740,6 +875,7 @@ def _execute_bench(
         summary["wall_seconds"] = container_wall_s
         summary["estimated_gpu_usd"] = entry.estimated_gpu_usd
         summary["estimated_total_usd"] = entry.estimated_total_usd
+        summary["ledger_entry"] = asdict(entry)
 
     if deferred_error is not None:
         raise deferred_error
@@ -807,6 +943,7 @@ def run_bench_blackwell(
     rerun_point: str = DEFAULT_RERUN_POINT,
     rerun_pairs: int = 2,
     read_only_shared: bool = False,
+    bundle_bytes: bytes = b"",
 ) -> dict[str, Any]:
     """Blackwell (B200) worker using ``public.ecr.aws/whitecircle/halo:blackwell-1.3.0``."""
     return _execute_bench(
@@ -826,6 +963,7 @@ def run_bench_blackwell(
         rerun_point=rerun_point,
         rerun_pairs=rerun_pairs,
         read_only_shared=read_only_shared,
+        bundle_bytes=bundle_bytes,
     )
 
 
@@ -854,6 +992,7 @@ def run_bench_hopper(
     rerun_point: str = DEFAULT_RERUN_POINT,
     rerun_pairs: int = 2,
     read_only_shared: bool = False,
+    bundle_bytes: bytes = b"",
 ) -> dict[str, Any]:
     """Hopper (H200/H100) worker using ``public.ecr.aws/whitecircle/halo:hopper-1.3.0``."""
     return _execute_bench(
@@ -873,6 +1012,7 @@ def run_bench_hopper(
         rerun_point=rerun_point,
         rerun_pairs=rerun_pairs,
         read_only_shared=read_only_shared,
+        bundle_bytes=bundle_bytes,
     )
 
 
@@ -1079,8 +1219,10 @@ def rerun(
     extra_env: str = DEFAULT_EXTRA_ENV,
     run_name: str = "opt_meta_judge_rerun",
     out: str = "./modal_out",
+    bundle: str = "",
 ) -> None:
     """Judge verifier: fresh base/head checkouts, 1 discarded warm-up/side, 2 alternating pairs on ``measure``."""
+    bundle_bytes = Path(bundle).read_bytes() if bundle else b""
     worker = _worker_for_gpu(gpu, timeout=60 * 60)
     summary = worker.remote(
         mode="rerun",
@@ -1094,9 +1236,52 @@ def rerun(
         gpu_label=gpu,
         rerun_point=point,
         rerun_pairs=pairs,
+        bundle_bytes=bundle_bytes,
     )
     out_dir = Path(out).resolve() / summary["run_name"]
     saved = _download_volume_artifacts(summary["volume_run_path"], out_dir, ("rerun.json",))
+    if "ledger_entry" in summary:
+        call_path = out_dir / "ledger_call.json"
+        call_path.write_text(json.dumps(summary["ledger_entry"], indent=2) + "\n", encoding="utf-8")
+        saved.append(call_path)
+    sys.stdout.write(json.dumps({"summary": summary, "downloaded": [str(p) for p in saved]}, indent=2) + "\n")
+
+
+@app.local_entrypoint()
+def cold_measure(
+    repo: str = DEFAULT_REPO_URL,
+    ref: str = DEFAULT_REF,
+    base_commit: str = DEFAULT_BASE_COMMIT,
+    row_id: str = DEFAULT_ROW_ID,
+    point: str = DEFAULT_RERUN_POINT,
+    gpu: str = "B200",
+    extra_env: str = DEFAULT_EXTRA_ENV,
+    run_name: str = "opt_meta_cold_measure",
+    out: str = "./modal_out",
+    bundle: str = "",
+) -> None:
+    """Time exact ``run.command`` from cold cache (56 GB download + data prep + 25 steps) and warm Volume."""
+    bundle_bytes = Path(bundle).read_bytes() if bundle else b""
+    worker = _worker_for_gpu(gpu, timeout=60 * 60)
+    summary = worker.remote(
+        mode="cold_measure",
+        repo_url=repo,
+        ref=ref,
+        base_commit=base_commit,
+        row_id=row_id,
+        run_name=run_name,
+        extra_env=extra_env,
+        resume=False,
+        gpu_label=gpu,
+        rerun_point=point,
+        bundle_bytes=bundle_bytes,
+    )
+    out_dir = Path(out).resolve() / summary["run_name"]
+    saved = _download_volume_artifacts(summary["volume_run_path"], out_dir, ("cold_measure.json",))
+    if "ledger_entry" in summary:
+        call_path = out_dir / "ledger_call.json"
+        call_path.write_text(json.dumps(summary["ledger_entry"], indent=2) + "\n", encoding="utf-8")
+        saved.append(call_path)
     sys.stdout.write(json.dumps({"summary": summary, "downloaded": [str(p) for p in saved]}, indent=2) + "\n")
 
 

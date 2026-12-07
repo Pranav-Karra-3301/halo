@@ -6,8 +6,8 @@
   "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
   "official_manifest_commit": "ba40636d00221263f76f45721177019201f5b433",
   "diagnostic_head_commit": "bf947590fc1ccb24cb60ce132957a1b069d6f8a6",
-  "staged_wave3_branch_tip": "210906937fd69b45aa1754b33803fc3a5f8bb0e9",
-  "diagnostic_branch_note": "This step-1 diagnostic ran on temporary container commit bf947590 (built from the pre-commit Wave 3 working tree before opt-meta-wave3 c7bb2c19 / 21090693; exact bf947590-to-c7bb2c19 tree equivalence was not archived), NOT on locked official commit ba40636d. Verbatim stdout lines are stored in parity_30b_wave3_diagnostic.log.",
+  "staged_wave3_branch_tip": "dca2b1b9d7b810913401f48ef9398a6bbbe04a1b",
+  "diagnostic_branch_note": "This step-1 diagnostic ran on temporary container commit bf947590 (built from the pre-commit Wave 3 working tree before opt-meta-wave3 c7bb2c19 / dca2b1b9; exact bf947590-to-c7bb2c19 tree equivalence was not archived), NOT on locked official commit ba40636d. Verbatim stdout lines are stored in parity_30b_wave3_diagnostic.log.",
   "official_ba40636d_clipping_crossings": {
     "source": "competition/artifacts/opt-meta/result.json",
     "max_grad_norm": 1.0,
@@ -119,9 +119,15 @@
       }
     }
   ],
+  "verified_exact_sha_tests_on_b200": {
+    "commit": "dca2b1b9d7b810913401f48ef9398a6bbbe04a1b",
+    "branch": "opt-meta-wave3",
+    "log_artifact": "competition/artifacts/opt-meta/wave3_dca2b1b9_gpu_cpu_tests.log",
+    "test_muse_glimmer_optimizations.py": "7/7 PASS (RESULT: PASS; includes rank=144 dropout=0, vocab=4224 split-V cross-split argmax tie, AdamWBF16._static_plan object reuse & skipped-step moment/counter checks, bf16 PEFT parity + recompute_gu + packed deepcopy forward + unapply + bit-exact 3-step bf16 load_state_dict resume)",
+    "tests/cpu/models/test_muse_glimmer_optimizations.py": "10/10 PASS (includes one-shot reused-mask position_ids stamp guard)"
+  },
   "interactive_test_runs_unlogged_pre_cap": {
-    "note": "Observed during interactive B200 development on pre-commit working tree bf947590; raw logs are not committed here and exact-SHA re-runs on opt-meta-wave3 (21090693) await Modal space-1 re-enablement.",
-    "test_muse_glimmer_optimizations.py": "7/7 PASS on bf947590 (staged on opt-meta-wave3; not present on locked ba40636d)",
+    "note": "Earlier interactive B200 runs on pre-commit working tree bf947590; raw logs are not committed here (superseded for Muse Glimmer kernel/CPU suites by the verbatim dca2b1b9 log above).",
     "test_family_packing_isolation.py --family muse_glimmer": "7/7 PASS (drift_rel=0.0, versus_alone_rel=0.0, leak_rel=1.473)",
     "test_adamw_bf16.py": "13/13 PASS",
     "cpu_and_conventions_suite": "138 passed, 3,926 subtests passed"

@@ -1,0 +1,89 @@
+# Verbatim sanitized stdout from B200 Modal run ap-A0XV6CDWLDGYwnhTSSxq70 (2026-12-07)
+# Commit: opt-meta-wave3 dca2b1b9d7b810913401f48ef9398a6bbbe04a1b
+# Hardware: NVIDIA B200, 183359 MiB, driver 620.70.06
+
+[Rank 0]   PASS: centered_rms_norm_and_residual_variants
+[Rank 0]   PASS: qk_norm_rope_and_mul_sigmoid
+[Rank 0]   PASS: fused_lora_linear_and_packed_and_activation_kernels
+[Rank 0]   PASS: fused_chunked_head_ce_flags_and_edge_cases
+[Rank 0]   PASS: adamw_bf16_static_plan_live_and_rollback_and_invalidation
+[Rank 0]   PASS: single_gpu_deferred_clip_matches_stock
+12/07/2026 17:21:25 - INFO - halo.models.families.muse_glimmer - Patched Muse Glimmer text decoder onto fused CUDA kernels
+[WARNING|logging.py:340] 2026-12-07 17:21:25,363 >> Model config: eos_token_id must be `None` or an integer within the vocabulary (between 0 and 1023), got 200001. This may result in unexpected behavior.
+[WARNING|logging.py:340] 2026-12-07 17:21:25,363 >> Model config: bos_token_id must be `None` or an integer within the vocabulary (between 0 and 1023), got 200000. This may result in unexpected behavior.
+[INFO|configuration_utils.py:1154] 2026-12-07 17:21:25,366 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+12/07/2026 17:21:26 - INFO - halo.models.lora_fast_linear - Enabled fused CUDA LoRA linear on 56 LoraLinear module(s)
+12/07/2026 17:21:26 - INFO - halo.models.families.muse_glimmer - Packed 16 shared-input Muse Glimmer frozen projection group(s)
+12/07/2026 17:21:26 - INFO - halo.models.families.muse_glimmer - Packed 16 shared-input Muse Glimmer frozen projection group(s)
+[INFO|configuration_utils.py:1154] 2026-12-07 17:21:33,488 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+12/07/2026 17:21:33 - INFO - halo.models.lora_fast_linear - Enabled fused CUDA LoRA linear on 44 LoraLinear module(s)
+12/07/2026 17:21:33 - INFO - halo.models.families.muse_glimmer - Packed 16 shared-input Muse Glimmer frozen projection group(s)
+12/07/2026 17:21:33 - INFO - halo.models.lora_fast_linear - Enabled fused CUDA LoRA linear on 44 LoraLinear module(s)
+12/07/2026 17:21:33 - INFO - halo.models.families.muse_glimmer - Packed 16 shared-input Muse Glimmer frozen projection group(s)
+[Rank 0]   PASS: tiny_muse_glimmer_peft_parity_recompute_gu_unapply_and_resume
+[Rank 0] 
+--- checks ---
+[Rank 0]   centered_rms_norm_and_residual_variants: PASS
+[Rank 0]   qk_norm_rope_and_mul_sigmoid: PASS
+[Rank 0]   fused_lora_linear_and_packed_and_activation_kernels: PASS
+[Rank 0]   fused_chunked_head_ce_flags_and_edge_cases: PASS
+[Rank 0]   adamw_bf16_static_plan_live_and_rollback_and_invalidation: PASS
+[Rank 0]   single_gpu_deferred_clip_matches_stock: PASS
+[Rank 0]   tiny_muse_glimmer_peft_parity_recompute_gu_unapply_and_resume: PASS
+[Rank 0] 
+RESULT: PASS
+__HALO_TEST_RESULT__ {"status": "pass", "checks": {"centered_rms_norm_and_residual_variants": true, "qk_norm_rope_and_mul_sigmoid": true, "fused_lora_linear_and_packed_and_activation_kernels": true, "fused_chunked_head_ce_flags_and_edge_cases": true, "adamw_bf16_static_plan_live_and_rollback_and_invalidation": true, "single_gpu_deferred_clip_matches_stock": true, "tiny_muse_glimmer_peft_parity_recompute_gu_unapply_and_resume": true}, "metrics": {}}
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.0.3, pluggy-1.6.0 -- /usr/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default' -> database=DirectoryBasedExampleDatabase(PosixPath('/tmp/halo-work/.hypothesis/examples'))
+rootdir: /tmp/halo-work
+configfile: pyproject.toml
+plugins: platformdirs-4.13.5, hypothesis-6.130.8, xdist-3.8.0, anyio-4.15.1, flakefinder-1.1.0, typeguard-4.5.1, shard-0.1.2, rerunfailures-16.1
+collecting ... collected 10 items
+Running 10 items in this shard: tests/cpu/models/test_muse_glimmer_optimizations.py::test_single_gpu_layer_schedule_prefix_and_sublayer_recompute, tests/cpu/models/test_muse_glimmer_optimizations.py::test_scale_step_memory_scales_dynamic_delta_and_layer_input, tests/cpu/models/test_muse_glimmer_optimizations.py::test_plan_budget_bytes_custom_fraction, tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_callback_skips_and_restores_on_multimodal, tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_builder_refuses_preserve_rng_state_false, tests/cpu/models/test_muse_glimmer_optimizations.py::test_resolve_head_chunk_rows_respects_vocab_budget, tests/cpu/models/test_muse_glimmer_optimizations.py::test_muse_glimmer_patches_and_fused_lora_cpu_fallback_and_deepcopy, tests/cpu/models/test_muse_glimmer_optimizations.py::test_adamw_bf16_cpu_step_with_cached_param_indices, tests/cpu/models/test_muse_glimmer_optimizations.py::test_extract_cpu_batch_meta_all_attended_single_doc_and_bounds, tests/cpu/models/test_muse_glimmer_optimizations.py::test_flash_attention_mask_all_attended_and_single_doc_propagation
+
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_single_gpu_layer_schedule_prefix_and_sublayer_recompute PASSED [ 10%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_scale_step_memory_scales_dynamic_delta_and_layer_input PASSED [ 20%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_plan_budget_bytes_custom_fraction PASSED [ 30%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_callback_skips_and_restores_on_multimodal PASSED [ 40%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_builder_refuses_preserve_rng_state_false PASSED [ 50%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_resolve_head_chunk_rows_respects_vocab_budget PASSED [ 60%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_muse_glimmer_patches_and_fused_lora_cpu_fallback_and_deepcopy PASSED [ 70%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_adamw_bf16_cpu_step_with_cached_param_indices PASSED [ 80%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_extract_cpu_batch_meta_all_attended_single_doc_and_bounds PASSED [ 90%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_flash_attention_mask_all_attended_and_single_doc_propagation PASSED [100%]
+
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1: DeprecationWarning: Importing from torchao.dtypes.uintx.dyn_int8_act_int4_wei_cpu_layout is deprecated. Please use 'from torchao.prototype.dtypes import Int8DynamicActInt4WeightCPULayout' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .dyn_int8_act_int4_wei_cpu_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22: DeprecationWarning: Importing from torchao.dtypes.uintx.uintx_layout is deprecated. Please use 'from torchao.prototype.dtypes import UintxLayout, UintxTensor' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .uintx_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23: DeprecationWarning: Importing BlockSparseLayout from torchao.dtypes is deprecated. Please use 'from torchao.prototype.dtypes import BlockSparseLayout' instead. This import path will be removed in a future torchao release. Please check issue: https://github.com/pytorch/ao/issues/2752 for more details. 
+    from .uintx.block_sparse_layout import BlockSparseLayout
+
+../../usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_single_gpu_layer_schedule_prefix_and_sublayer_recompute
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_callback_skips_and_restores_on_multimodal
+  /usr/local/lib/python3.12/dist-packages/transformers/modeling_utils.py:3204: FutureWarning: `gradient_checkpointing_enable` is deprecated and will be removed in v6. Use `activation_checkpointing_enable` instead.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================= 10 passed, 19 warnings in 12.23s =======================
+Remote status: ok (action=shell, hardware=b200)
