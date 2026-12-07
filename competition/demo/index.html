@@ -20,139 +20,48 @@
     --green-soft: #ecfdf5;
     --amber: #b45309;
     --amber-soft: #fffbeb;
-    --purple: #6d28d9;
-    --purple-soft: #f5f3ff;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   }
   * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    font-family: var(--sans);
-    background: var(--bg);
-    color: var(--ink);
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-  }
+  body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--ink); line-height: 1.5; -webkit-font-smoothing: antialiased; }
   .wrap { max-width: 1240px; margin: 0 auto; padding: 28px 20px 64px; }
-  header {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
-    padding-bottom: 20px;
-    border-bottom: 1px solid var(--border);
-  }
-  .eyebrow {
-    font-family: var(--mono);
-    font-size: 12px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--blue);
-    font-weight: 600;
-  }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+  .eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--blue); font-weight: 600; }
   h1 { margin: 4px 0 6px; font-size: 26px; letter-spacing: -0.02em; }
   .subtitle { margin: 0; color: var(--muted); font-size: 14px; max-width: 720px; }
   .badge-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-family: var(--mono);
-    font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--ink);
-  }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); }
   .pill.pass { background: var(--green-soft); border-color: #a7f3d0; color: var(--green); font-weight: 600; }
   .pill.info { background: var(--blue-soft); border-color: #bfdbfe; color: var(--blue); font-weight: 600; }
-  .pill.warn { background: var(--amber-soft); border-color: #fde68a; color: var(--amber); font-weight: 600; }
 
-  .kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 14px;
-    margin: 22px 0;
-  }
-  .kpi {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 16px 18px;
-  }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 22px 0; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
   .kpi-label { font-size: 12px; color: var(--subtle); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
-  .kpi-val {
-    font-size: 28px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    margin: 4px 0 2px;
-    font-variant-numeric: tabular-nums;
-  }
+  .kpi-val { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
   .kpi-val.blue { color: var(--blue); }
   .kpi-val.green { color: var(--green); }
   .kpi-sub { font-size: 12px; color: var(--muted); font-family: var(--mono); }
 
-  nav.tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin: 18px 0 20px;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 12px;
-  }
-  nav.tabs button {
-    appearance: none;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--muted);
-    font-size: 13px;
-    font-weight: 600;
-    padding: 8px 14px;
-    border-radius: 8px;
-    cursor: pointer;
-    transition: all 0.12s ease;
-  }
+  nav.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 20px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+  nav.tabs button { appearance: none; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 13px; font-weight: 600; padding: 8px 14px; border-radius: 8px; cursor: pointer; }
   nav.tabs button:hover { border-color: #cbd5e1; color: var(--ink); }
-  nav.tabs button.active {
-    background: var(--ink);
-    color: #fff;
-    border-color: var(--ink);
-  }
+  nav.tabs button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
 
   section.panel { display: none; }
   section.panel.active { display: block; }
-
   .grid-2 { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 18px; align-items: start; }
   @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
 
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 18px 20px;
-    margin-bottom: 18px;
-  }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-bottom: 18px; }
   .card h2 { margin: 0 0 6px; font-size: 16px; letter-spacing: -0.01em; }
   .card h3 { margin: 0 0 8px; font-size: 14px; color: var(--ink); }
   .card p.lead { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
 
   .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center; justify-content: space-between; }
   .seg { display: inline-flex; background: var(--surface-2); padding: 3px; border-radius: 8px; gap: 2px; }
-  .seg button {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 600;
-    padding: 5px 10px;
-    border-radius: 6px;
-    cursor: pointer;
-  }
+  .seg button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 6px; cursor: pointer; }
   .seg button.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
-
   .chart-box { width: 100%; overflow-x: auto; }
   svg.chart { width: 100%; height: auto; display: block; }
 
@@ -165,61 +74,17 @@
   tr.selected { background: var(--blue-soft) !important; }
 
   .check-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 14px; }
-  .check-pill {
-    font-family: var(--mono);
-    font-size: 11px;
-    padding: 3px 8px;
-    border-radius: 6px;
-    background: var(--green-soft);
-    color: var(--green);
-    border: 1px solid #a7f3d0;
-  }
+  .check-pill { font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 6px; background: var(--green-soft); color: var(--green); border: 1px solid #a7f3d0; }
   .kv-list { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 12.5px; margin: 10px 0; }
   .kv-list dt { color: var(--muted); }
   .kv-list dd { margin: 0; font-family: var(--mono); font-weight: 600; text-align: right; }
 
-  .code-block {
-    position: relative;
-    background: #0f172a;
-    color: #e2e8f0;
-    border-radius: 8px;
-    padding: 12px 70px 12px 14px;
-    font-family: var(--mono);
-    font-size: 12px;
-    overflow-x: auto;
-    margin: 8px 0 14px;
-    white-space: pre-wrap;
-    word-break: break-all;
-  }
-  .copy-btn {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    background: #1e293b;
-    color: #f8fafc;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    font-size: 11px;
-    font-family: var(--mono);
-    padding: 4px 8px;
-    cursor: pointer;
-  }
+  .code-block { position: relative; background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px 84px 12px 14px; font-family: var(--mono); font-size: 12px; overflow-x: auto; margin: 8px 0 14px; white-space: pre-wrap; word-break: break-all; }
+  .copy-btn { position: absolute; top: 8px; right: 8px; background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; font-size: 11px; font-family: var(--mono); padding: 4px 8px; cursor: pointer; }
   .copy-btn:hover { background: #334155; }
 
-  .notice {
-    border-left: 3px solid var(--amber);
-    background: var(--amber-soft);
-    padding: 12px 14px;
-    border-radius: 0 8px 8px 0;
-    font-size: 13px;
-    color: #78350f;
-    margin-bottom: 14px;
-  }
-  .notice.green {
-    border-left-color: var(--green);
-    background: var(--green-soft);
-    color: #064e3b;
-  }
+  .notice { border-left: 3px solid var(--amber); background: var(--amber-soft); padding: 12px 14px; border-radius: 0 8px 8px 0; font-size: 13px; color: #78350f; margin-bottom: 14px; }
+  .notice.green { border-left-color: var(--green); background: var(--green-soft); color: #064e3b; }
   .calc-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 12px 0; }
   .calc-row label { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
   .calc-row select, .calc-row input[type="range"] { font-family: var(--mono); }
@@ -242,7 +107,7 @@
     <div class="badge-row">
       <span class="pill pass">PASS · 7/7 checks · 11/11 shapes</span>
       <span class="pill info">Team lead: @Pranav-Karra-3301</span>
-      <span class="pill" id="live-status">Offline snapshot</span>
+      <span class="pill" id="live-status">Embedded snapshot</span>
     </div>
   </header>
 
@@ -258,30 +123,29 @@
       <div class="kpi-sub">165.9 → 153.5 GiB on all 6 max-batch shapes</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">B200 Training Cost ($6.25/h)</div>
+      <div class="kpi-label">B200 GPU Cost ($7.4916/h)</div>
       <div class="kpi-val green">-45.88%</div>
-      <div class="kpi-sub">$0.4449 → $0.2408 / 1M tokens (geomean)</div>
+      <div class="kpi-sub">$0.5333 → $0.2886 / 1M attended tok</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">Cross-Host Replication</div>
+      <div class="kpi-label">Separate-Container Check</div>
       <div class="kpi-val">≤ 1.34%</div>
-      <div class="kpi-sub">6 shapes × 3 repeats on 2nd B200 host</div>
+      <div class="kpi-sub">6 shortest shapes × 3 repeats (ba40636d)</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">Auditable Modal Ledger</div>
+      <div class="kpi-label">Committed Modal Ledger</div>
       <div class="kpi-val">6.871 h</div>
-      <div class="kpi-sub">202 launches · $42.94 GPU across 5 artifacts</div>
+      <div class="kpi-sub">202 launches · $51.47 GPU ($61.09 w/ CPU+RAM)</div>
     </div>
   </div>
 
   <nav class="tabs" role="tablist">
-    <button class="active" data-tab="bench">1. Official 12-Point Benchmark</button>
-    <button data-tab="repl">2. Cross-Host Replication &amp; Waves</button>
-    <button data-tab="parity">3. 30B Gradient Parity &amp; Tests</button>
+    <button class="active" data-tab="bench">1. Official 12-Label Benchmark</button>
+    <button data-tab="repl">2. Replication &amp; Wave 3 Preview</button>
+    <button data-tab="parity">3. 30B Step-1 Diagnostic &amp; Tests</button>
     <button data-tab="modal">4. Modal Ledger &amp; Reproduce</button>
   </nav>
 
-  <!-- TAB 1 -->
   <section id="tab-bench" class="panel active">
     <div class="grid-2">
       <div>
@@ -305,7 +169,7 @@
 
         <div class="card">
           <h2>All 11 Unique Shapes (12 Row Labels)</h2>
-          <p class="lead">Click any row to inspect individual interleaved repeats, step-1 timing, loss bands, and equivalence checks.</p>
+          <p class="lead">Click any row to inspect all 3 interleaved repeats (steps 6–25 throughput), steps 2–25 mean loss, and all 7 checks.</p>
           <div style="overflow-x:auto;">
             <table>
               <thead>
@@ -315,7 +179,7 @@
                   <th class="num">Head tok/s</th>
                   <th class="num">Speedup</th>
                   <th class="num">VRAM (B/H)</th>
-                  <th class="num">$/M tok (B/H)</th>
+                  <th class="num">GPU $/M tok (B/H)</th>
                 </tr>
               </thead>
               <tbody id="points-tbody"></tbody>
@@ -342,26 +206,26 @@
     </div>
   </section>
 
-  <!-- TAB 2 -->
   <section id="tab-repl" class="panel">
     <div class="grid-2">
       <div class="card">
-        <h2>Independent B200 Host Replication (ba40636d, 3 Repeats)</h2>
+        <h2>Separate-Container 6-Shape Replication (ba40636d, 3 Repeats)</h2>
         <p class="lead">
-          Six shapes (<code>1024x1</code> through <code>4096x8</code>) were measured with 3 interleaved repeats per side
-          on a second physical Modal B200 container (<code>replication_6pt_result.json</code>, 56 launches, 1.809 h).
-          Every shape reproduces within <strong>1.34%</strong> of the official single-container speedup.
+          Six shortest shapes (<code>1024x1</code> through <code>4096x8</code>) measured in a separate Modal B200 container
+          (<code>replication_6pt_result.json</code>, 56 launches, 1.809 h kit wall). Every replicated speedup sits within
+          <strong>1.34%</strong> of the official run (6-shape geomean <code>1.9730×</code> vs <code>1.9821×</code>).
+          Host UUIDs were not logged in the historical runner, so this proves separate-container repeatability rather than distinct physical hosts.
         </p>
         <div class="chart-box" id="repl-chart"></div>
         <table style="margin-top:14px;">
           <thead>
             <tr>
               <th>Shape</th>
-              <th class="num">Official Host</th>
-              <th class="num">2nd B200 Host</th>
+              <th class="num">Official Run</th>
+              <th class="num">2nd Container</th>
               <th class="num">Delta</th>
               <th class="num">Official Head</th>
-              <th class="num">2nd Host Head</th>
+              <th class="num">2nd Container Head</th>
             </tr>
           </thead>
           <tbody id="repl-tbody"></tbody>
@@ -370,23 +234,20 @@
 
       <div>
         <div class="card">
-          <h2>Staged Wave 3 Preview (<code>opt-meta-wave3</code>)</h2>
+          <h2>Staged Wave 3 1-Repeat Preview (<code>bf947590</code>)</h2>
           <div class="notice">
-            <strong>Status:</strong> Isolated on branch <code>opt-meta-wave3</code> (<code>c7bb2c19</code>) so
-            <code>opt-meta</code> stays locked to its official 3-repeat SHA (<code>ba40636d</code>). Full 12-point
-            3-repeat sweep awaits Modal <code>space-1</code> re-enablement.
+            <strong>Provenance &amp; Status:</strong> Measured on temporary container commit <code>bf947590</code>
+            (built from the working tree later committed on branch <code>opt-meta-wave3</code> at <code>c7bb2c19</code>,
+            which has not yet been re-measured directly). Matched-5 geomean: <code>1.9034× → 1.9192×</code> (+0.83%).
+            Full 11-shape 3-repeat sweep awaits Modal <code>space-1</code> re-enablement.
           </div>
-          <p class="lead">
-            1-repeat B200 preview (<code>wave3_preview5_result.json</code>) adding sub-layer <code>recompute_gu</code>
-            MLP checkpointing, live <code>AdamWBF16._static_plan</code>, and full maintainer hardening:
-          </p>
           <table>
             <thead>
               <tr>
                 <th>Shape</th>
                 <th class="num">Official ba40636d</th>
-                <th class="num">Wave 3 Preview</th>
-                <th class="num">Delta</th>
+                <th class="num">Preview bf947590</th>
+                <th class="num">Head Delta</th>
               </tr>
             </thead>
             <tbody id="w3-tbody"></tbody>
@@ -394,12 +255,12 @@
         </div>
 
         <div class="card">
-          <h2>Ready-to-Land Wave 3.5 Microbench Findings</h2>
-          <p class="lead">Measured on B200 before the spend cap; queued for <code>opt-meta-wave3</code>:</p>
+          <h2>Queued Wave 3.5 B200 Findings</h2>
+          <p class="lead">Microbenchmarked on B200 before the spend cap; queued for <code>opt-meta-wave3</code>:</p>
           <dl class="kv-list">
-            <dt>Coalesced 1-bit mask 3-branch dA (M=32768)</dt><dd>1.001 → 0.390 ms (2.57×)</dd>
-            <dt>Coalesced 1-bit mask 3-branch dA (M=1024)</dt><dd>0.129 → 0.026 ms (4.96×)</dd>
-            <dt>Direct dense FA4 single-doc cu_seq_lens_q fix</dt><dd>Unlocks dense FA4 on all B=1</dd>
+            <dt>Coalesced 1-bit mask 3-branch dA (M=32768)</dt><dd>1.001 → 0.390 ms</dd>
+            <dt>Coalesced 1-bit mask 3-branch dA (M=1024)</dt><dd>0.129 → 0.026 ms</dd>
+            <dt>Direct dense FA4 single-doc cu_seq_lens_q fix</dt><dd>Unlocks dense FA4 on B=1</dd>
             <dt>Scoped CUDA Graphs (2-layer B200 smoke)</dt><dd>Fwd + bwd capture verified</dd>
           </dl>
         </div>
@@ -407,19 +268,20 @@
     </div>
   </section>
 
-  <!-- TAB 3 -->
   <section id="tab-parity" class="panel">
-    <div class="notice green">
-      <strong>Step-1 Gradient Norm Diagnosis Solved:</strong> On <code>2048x16</code>, unmodified stock Halo on FA4
-      spikes to <code>grad_norm = 1.5022</code> while unmodified stock Halo on FA2 sits at <code>0.9485</code>.
-      Our optimized head lands at <code>0.9314</code> (within <strong>1.8%</strong> of stock FA2, median per-tensor
-      cosine <strong>0.99871</strong>, every active tensor positive cosine, min <code>+0.237</code>) — agreeing more
-      closely with stock FA2 than stock FA4 does.
+    <div class="notice">
+      <strong>Diagnostic Scope &amp; Open Items:</strong> This step-1 30B diagnostic ran on Wave 3 temporary commit
+      <code>bf947590</code> (not locked <code>ba40636d</code>). On <code>2048x16</code>, switching unmodified Halo
+      from FA4 (<code>1.5022</code>) to FA2 (<code>0.9485</code>) shifts grad norm by 58% across the 1.0 clip line,
+      and <code>bf947590</code> lands at <code>0.9314</code> (median cosine <code>0.99871</code> vs stock FA2, p5 <code>0.442</code>).
+      On <code>16384x1</code>, disabling fused head CE moves grad norm by <code>0.0026</code> (<code>1.2756 → 1.273</code>),
+      ruling out head CE as the main source, while the remaining gap above stock FA2/FA4, the upward norm shift across
+      8 of 11 official shapes, FP32 reference anchor, and 30B nonzero-B updates remain open until <code>space-1</code> re-enables.
     </div>
 
     <div class="card">
-      <h2>Real 30B Step-1 728-Parameter Gradient Parity (1× B200)</h2>
-      <p class="lead">Full numbers from <code>competition/artifacts/opt-meta/parity_30b_summary.json</code> on the exact reference dataset.</p>
+      <h2>Wave 3 (<code>bf947590</code>) Step-1 30B Gradient Diagnostic (1× B200)</h2>
+      <p class="lead">Verbatim stdout excerpt in <code>competition/artifacts/opt-meta/parity_30b_wave3_diagnostic.log</code>.</p>
       <div style="overflow-x:auto;">
         <table>
           <thead>
@@ -435,23 +297,17 @@
           <tbody id="parity-tbody"></tbody>
         </table>
       </div>
-      <p class="lead" style="margin-top:12px;">
-        <strong>Head CE ablation at <code>16384x1</code>:</strong> Disabling fused head CE
-        (<code>HALO_FUSED_SFT_HEAD_LOSS=0</code>) changes head grad norm from <code>1.2756</code> to <code>1.273</code>
-        (delta <code>0.0026</code>), proving the chunked head kernel contributes zero shift.
-      </p>
     </div>
 
     <div class="card">
-      <h2>Verified B200 GPU &amp; CPU Test Suites (<code>opt-meta-wave3</code>)</h2>
+      <h2>Wave 3 (<code>bf947590</code>) B200 GPU &amp; CPU Test Runs (Staged on <code>opt-meta-wave3</code>)</h2>
       <div id="test-suites"></div>
     </div>
   </section>
 
-  <!-- TAB 4 -->
   <section id="tab-modal" class="panel">
     <div class="card">
-      <h2>Interactive B200 Training Cost Calculator ($6.25/h Modal On-Demand)</h2>
+      <h2>Interactive B200 GPU Cost Calculator ($7.4916/h Modal On-Demand, Verified 2026-12-07)</h2>
       <div class="calc-row">
         <label>
           Workload Shape
@@ -463,26 +319,29 @@
         </label>
       </div>
       <div class="kpi-grid" style="margin:12px 0 0;">
-        <div class="kpi"><div class="kpi-label">Stock Halo Cost</div><div class="kpi-val" id="calc-base-usd">—</div><div class="kpi-sub" id="calc-base-h">—</div></div>
-        <div class="kpi"><div class="kpi-label">Optimized Halo Cost</div><div class="kpi-val blue" id="calc-head-usd">—</div><div class="kpi-sub" id="calc-head-h">—</div></div>
-        <div class="kpi"><div class="kpi-label">Saved per Run</div><div class="kpi-val green" id="calc-save-usd">—</div><div class="kpi-sub" id="calc-save-pct">—</div></div>
+        <div class="kpi"><div class="kpi-label">Stock Halo GPU Cost</div><div class="kpi-val" id="calc-base-usd">—</div><div class="kpi-sub" id="calc-base-h">—</div></div>
+        <div class="kpi"><div class="kpi-label">Optimized Halo GPU Cost</div><div class="kpi-val blue" id="calc-head-usd">—</div><div class="kpi-sub" id="calc-head-h">—</div></div>
+        <div class="kpi"><div class="kpi-label">GPU Savings per Run</div><div class="kpi-val green" id="calc-save-usd">—</div><div class="kpi-sub" id="calc-save-pct">—</div></div>
       </div>
     </div>
 
     <div class="card">
       <h2>Auditable Modal Compute Ledger (<code>modal_ledger.json</code>)</h2>
-      <p class="lead">Every row maps 1-to-1 to a committed <code>result.json</code> artifact in <code>competition/artifacts/opt-meta/</code>.</p>
+      <p class="lead">
+        Deterministically rebuilt via <code>python3 -m competition.modal_bench.ledger rebuild --check</code>.
+        <code>Kit wall h</code> is <code>compare.py</code> process time (lower bound on billed container time).
+      </p>
       <div style="overflow-x:auto;">
         <table>
           <thead>
             <tr>
-              <th>Run ID</th>
+              <th>Run ID &amp; Runner</th>
               <th>Commit</th>
-              <th class="num">GPU</th>
               <th class="num">Launches</th>
               <th class="num">Launch h</th>
-              <th class="num">Wall h</th>
-              <th class="num">Est. USD</th>
+              <th class="num">Kit wall h</th>
+              <th class="num">GPU USD</th>
+              <th class="num">w/ 8CPU+128G</th>
               <th>Artifact</th>
             </tr>
           </thead>
@@ -493,37 +352,36 @@
 
     <div class="grid-2">
       <div class="card">
-        <h2>Reproduce &amp; Modal CLI Commands</h2>
-        <h3>Exact manifest reproduce command (1× B200)</h3>
+        <h2>Reproduce &amp; Standalone Modal CLI Commands</h2>
+        <h3>Exact manifest reproduce command (1× B200; &lt;3 min warm, ~10 min est. cold)</h3>
         <div class="code-block"><button class="copy-btn" data-copy="cmd1">Copy</button><span id="cmd1">HALO_ADAPTIVE_SINGLE_GPU_GC=1 python scripts/benchmarks/reference/compare.py measure muse-glimmer-30b-sft-lora-1gpu --point 4096x1</span></div>
 
-        <h3>One-command &lt;$2 judge verifier on Modal</h3>
-        <div class="code-block"><button class="copy-btn" data-copy="cmd2">Copy</button><span id="cmd2">modal run competition/modal/bench.py::rerun --repo https://github.com/Pranav-Karra-3301/halo.git --ref opt-meta --point 4096x1</span></div>
+        <h3>Standalone Modal judge verifier (untested on GPU pending space-1; ~15–25 min / $3–4 est. cold)</h3>
+        <div class="code-block"><button class="copy-btn" data-copy="cmd2">Copy</button><span id="cmd2">modal run competition/modal_bench/bench.py::rerun --repo https://github.com/Pranav-Karra-3301/halo.git --ref opt-meta --point 4096x1</span></div>
 
-        <h3>11-container parallel cross-host sweep on Modal</h3>
-        <div class="code-block"><button class="copy-btn" data-copy="cmd3">Copy</button><span id="cmd3">modal run competition/modal/bench.py::sweep --repo https://github.com/Pranav-Karra-3301/halo.git --ref opt-meta --gpu B200 --repeats 3</span></div>
+        <h3>11-container parallel sweep (untested on GPU pending space-1; ~25–35 min est.)</h3>
+        <div class="code-block"><button class="copy-btn" data-copy="cmd3">Copy</button><span id="cmd3">modal run competition/modal_bench/bench.py::sweep --repo https://github.com/Pranav-Karra-3301/halo.git --ref opt-meta --gpu B200 --repeats 3</span></div>
 
-        <h3>Local CPU-only FastAPI dashboard</h3>
-        <div class="code-block"><button class="copy-btn" data-copy="cmd4">Copy</button><span id="cmd4">uvicorn competition.modal.app:web_app --port 8080</span></div>
+        <h3>Local deterministic ledger check &amp; FastAPI dashboard</h3>
+        <div class="code-block"><button class="copy-btn" data-copy="cmd4">Copy</button><span id="cmd4">python3 -m competition.modal_bench.ledger rebuild --check && uvicorn competition.modal_bench.app:web_app --port 8080</span></div>
       </div>
 
       <div class="card">
         <h2>Transparency &amp; Disclosures</h2>
         <div class="notice">
-          <strong><code>HALO_ADAPTIVE_SINGLE_GPU_GC=1</code>:</strong> Default off. Passed explicitly in front of
-          <code>run.command</code> and inherited identically by both base and head during <code>compare.py</code>.
-          Relaxes trailing prefix checkpointing on single-GPU text-only runs and restores full checkpointing if
-          multimodal inputs arrive.
+          <strong>Standalone Runner Status:</strong> <code>competition/modal_bench/{bench,app}.py</code> is
+          locally verified (ruff, AST, FastAPI TestClient, Modal SDK signatures) and has not yet run on Modal GPU
+          due to the <code>space-1</code> spend cap. All committed artifacts came from the earlier private runner
+          (<code>halo-opt-ref-bench</code>).
         </div>
         <div class="notice">
-          <strong><code>NVIDIA_VISIBLE_DEVICES=all</code>:</strong> Modal injects a random container-scoped GPU UUID
-          on startup, which Halo's reference kit hashes into launch identity. Pinning to <code>all</code> makes
-          <code>compare.py --resume</code> deterministic across restarted containers without altering any kit file.
+          <strong><code>HALO_ADAPTIVE_SINGLE_GPU_GC=1</code>:</strong> Default off. Passed explicitly in front of
+          <code>run.command</code> and inherited identically by both base and head during <code>compare.py</code>.
         </div>
-        <div class="notice green">
-          <strong>Official vs Replication:</strong> Manifest numbers come solely from single-container
-          <code>meta_official_r3</code> (<code>result.json</code>). <code>::sweep</code> and
-          <code>replication_6pt_result.json</code> are cross-host verification only.
+        <div class="notice">
+          <strong><code>NVIDIA_VISIBLE_DEVICES=all</code>:</strong> Historical runs pinned this for cross-container
+          <code>--resume</code> determinism. The new standalone runner leaves it untouched on fresh runs
+          (<code>resume=False</code>, default) and logs real GPU UUIDs first.
         </div>
       </div>
     </div>
@@ -531,33 +389,46 @@
 
   <footer>
     <span>Halo Competition · opt-meta · <code>ba40636d0022</code> vs <code>4a6c0a604202</code></span>
-    <span>Zero external CDN dependencies · Verified against committed <code>competition/artifacts/opt-meta/</code></span>
+    <span>Embedded snapshot generated from <code>competition/artifacts/opt-meta/</code> · Zero external CDNs</span>
   </footer>
 </div>
 
-<script id="halo-data" type="application/json">{"result":{"row":"muse-glimmer-30b-sft-lora-1gpu","model":{"id":"meta-models/Muse-Glimmer-30B","revision":"1297fd7dfeac4598948a5d15886968435c81c2b7"},"gpu_name":"NVIDIA B200","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","head_commit":"ba40636d00221263f76f45721177019201f5b433","head_modified":false,"kit_modified":false,"repeats":3,"steps":25,"seed":42,"wall_seconds":12519.5,"launch_seconds":12274.7,"launches":98,"verdict":{"gain":1.84776795067046,"points_measured":11,"points_outside_noise":11,"points_fit_on_head_only":[],"failed":[],"pass":true},"points":[{"key":"1024x1","point":"seq 1k, batch 1","base_rate":2915.7894034449732,"head_rate":7340.7767502456645,"base_repeats":[2915.7894034449732,2987.8409216998793,2849.5316178617327],"head_repeats":[7525.250970445085,7340.7767502456645,7206.164846718721],"speedup":2.5175949749912037,"noise_margin":0.09486919986384185,"within_noise":false,"base_gib":61.00523042678833,"head_gib":74.9619870185852,"base_t1":30.93230700492859,"head_t1":30.297006130218506,"base_tw":32.22952961921692,"head_tw":31.118921041488647,"base_gn":2.3125,"head_gn":2.328125,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.7767260956267515,"head":0.77536933703555,"allowed":0.004466481373726322},"step1_loss":{"head":0.9775797128677368,"band":[0.9663548415899277,0.9858771616220474]},"stepped_params":{"base":728,"head":728}},{"key":"1024x32","point":"seq 1k, batch 32","base_rate":4103.058381525631,"head_rate":6917.402908945237,"base_repeats":[4098.196572017728,4116.840413527878,4103.058381525631],"head_repeats":[6917.402908945237,6912.679402833801,6918.1553154016665],"speedup":1.685913839318356,"noise_margin":0.01,"within_noise":false,"base_gib":165.8847155570984,"head_gib":153.4644021987915,"base_t1":38.641539573669434,"head_t1":36.301292419433594,"base_tw":70.46662664413452,"head_tw":55.67284870147705,"base_gn":1.046875,"head_gn":1.15625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8934935389293565,"head":0.8928390054239168,"allowed":0.004467467694646782},"step1_loss":{"head":0.8754711747169495,"band":[0.8664087331295014,0.8839119398593902]},"stepped_params":{"base":728,"head":728}},{"key":"2048x1","point":"seq 2k, batch 1","base_rate":3608.5248395166964,"head_rate":8299.518327809425,"base_repeats":[3589.6156611481233,3609.8532115194866,3608.5248395166964],"head_repeats":[8387.411381519632,8239.970227615464,8299.518327809425],"speedup":2.299975390753029,"noise_margin":0.024830054234782142,"within_noise":false,"base_gib":64.38893556594849,"head_gib":92.31088447570801,"base_t1":30.84145426750183,"head_t1":30.963383674621582,"base_tw":32.993202924728394,"head_tw":32.25332546234131,"base_gn":1.921875,"head_gn":1.9140625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8231528446906142,"head":0.8232194243205919,"allowed":0.004115764223453071},"step1_loss":{"head":1.1921194791793823,"band":[1.1800722420215606,1.2039120852947236]},"stepped_params":{"base":728,"head":728}},{"key":"2048x16","point":"seq 2k, batch 16","base_rate":4095.656747180479,"head_rate":6828.297790242391,"base_repeats":[4095.656747180479,4105.624662345535,4048.9876574667774],"head_repeats":[6833.388191510452,6824.72615687527,6828.297790242391],"speedup":1.667204605206017,"noise_margin":0.01,"within_noise":false,"base_gib":165.88521146774292,"head_gib":153.46490573883057,"base_t1":39.11087417602539,"head_t1":35.76544642448425,"base_tw":71.00210523605347,"head_tw":55.384058713912964,"base_gn":1.5,"head_gn":0.93359375,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.9002656034297413,"head":0.8995720263984469,"allowed":0.004501328017148707},"step1_loss":{"head":0.9052931666374207,"band":[0.8963501679897309,0.9144582521915435]},"stepped_params":{"base":728,"head":728}},{"key":"4096x1","point":"seq 4k, batch 1","base_rate":3924.0233642694407,"head_rate":8571.805788883044,"base_repeats":[3936.5444594785085,3909.9707013781017,3924.0233642694407],"head_repeats":[8571.805788883044,8577.346290008907,8564.50006561852],"speedup":2.184443106770061,"noise_margin":0.01,"within_noise":false,"base_gib":71.1563458442688,"head_gib":99.5346531867981,"base_t1":31.17266845703125,"head_t1":31.08496880531311,"base_tw":35.23001265525818,"head_tw":33.33952450752258,"base_gn":1.2109375,"head_gn":1.265625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8590759403175778,"head":0.8583116125729348,"allowed":0.0042953797015878896},"step1_loss":{"head":1.0686005353927612,"band":[1.0574373865127564,1.0787997579574584]},"stepped_params":{"base":728,"head":728}},{"key":"4096x8","point":"seq 4k, batch 8","base_rate":4054.922602213848,"head_rate":6728.5236232076395,"base_repeats":[4054.922602213848,4058.2466255313334,4021.347660164442],"head_repeats":[6728.59291046115,6728.5236232076395,6716.779691307159],"speedup":1.659346992106359,"noise_margin":0.01,"within_noise":false,"base_gib":165.88620328903198,"head_gib":153.4658989906311,"base_t1":38.36051630973816,"head_t1":35.77615785598755,"base_tw":71.14841675758362,"head_tw":55.7022602558136,"base_gn":0.94921875,"head_gn":1.0625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8774090285102526,"head":0.876841245426072,"allowed":0.004387045142551263},"step1_loss":{"head":0.9225736856460571,"band":[0.9136150807142258,0.9320719510316848]},"stepped_params":{"base":728,"head":728}},{"key":"8192x1","point":"seq 8k, batch 1","base_rate":4071.1798393900817,"head_rate":8645.261371899924,"base_repeats":[4073.372366807289,4071.1798393900817,4061.4872176060794],"head_repeats":[8645.245065773386,8645.261371899924,8656.739663706016],"speedup":2.1235272606368336,"noise_margin":0.01,"within_noise":false,"base_gib":84.69116640090942,"head_gib":140.2088131904602,"base_t1":32.99816632270813,"head_t1":32.50457525253296,"base_tw":40.935914039611816,"head_tw":37.18759250640869,"base_gn":0.94921875,"head_gn":1.015625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8727531747685539,"head":0.8725466372238265,"allowed":0.004363765873842769},"step1_loss":{"head":1.0050128698349,"band":[0.9947818207740784,1.0148784232139587]},"stepped_params":{"base":728,"head":728}},{"key":"8192x4","point":"seq 8k, batch 4","base_rate":4165.770059736343,"head_rate":6616.668395164618,"base_repeats":[4165.770059736343,4165.309667173714,4166.245601373397],"head_repeats":[6616.668395164618,6618.858995433502,6615.600676865909],"speedup":1.5883422033100396,"noise_margin":0.01,"within_noise":false,"base_gib":165.8881869316101,"head_gib":153.46788835525513,"base_t1":39.00478172302246,"head_t1":36.179967641830444,"base_tw":71.51213550567627,"head_tw":56.42725682258606,"base_gn":0.87890625,"head_gn":0.90625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8782031147016419,"head":0.8781403402487437,"allowed":0.0043910155735082095},"step1_loss":{"head":0.8926409482955933,"band":[0.8838284254074097,0.9016835451126098]},"stepped_params":{"base":728,"head":728}},{"key":"16384x1","point":"seq 16k, batch 1","base_rate":4095.540771825409,"head_rate":7207.605310660241,"base_repeats":[4095.540771825409,4099.890313145033,4091.40850415796],"head_repeats":[7199.712338903256,7207.605310660241,7211.603897451269],"speedup":1.7598665749450626,"noise_margin":0.01,"within_noise":false,"base_gib":111.76080751419067,"head_gib":154.731098651886,"base_t1":35.29408383369446,"head_t1":33.63395142555237,"base_tw":51.13604927062988,"head_tw":43.25620174407959,"base_gn":0.97265625,"head_gn":1.2890625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8858319363660283,"head":0.885899790459209,"allowed":0.004429159681830142},"step1_loss":{"head":0.882696807384491,"band":[0.8737328213453293,0.8913839894533158]},"stepped_params":{"base":728,"head":728}},{"key":"16384x2","point":"seq 16k, batch 2","base_rate":4111.575556867621,"head_rate":6469.817748183567,"base_repeats":[4113.161247504622,4110.890684753711,4111.575556867621],"head_repeats":[6470.719981572465,6469.262527295162,6469.817748183567],"speedup":1.5735616818173124,"noise_margin":0.01,"within_noise":false,"base_gib":165.89215421676636,"head_gib":153.47185516357422,"base_t1":38.77625632286072,"head_t1":35.80684018135071,"base_tw":71.18978977203369,"head_tw":56.490055561065674,"base_gn":0.890625,"head_gn":0.9921875,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8801922152439753,"head":0.8800407358341746,"allowed":0.004400961076219877},"step1_loss":{"head":0.9012116193771362,"band":[0.8922288894653321,0.9102537155151367]},"stepped_params":{"base":728,"head":728}},{"key":"32768x1","point":"seq 32k, batch 1","base_rate":3974.1557410784817,"head_rate":6182.866976835541,"base_repeats":[3976.253502950088,3974.1557410784817,3689.962664854491],"head_repeats":[6182.866976835541,6188.68629552017,6179.7269599689],"speedup":1.5557686662671335,"noise_margin":0.01,"within_noise":false,"base_gib":165.90008974075317,"head_gib":153.4797911643982,"base_t1":39.68986368179321,"head_t1":36.848061323165894,"base_tw":74.45364880561829,"head_tw":58.46998691558838,"base_gn":0.97265625,"head_gn":1.203125,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8767708101206355,"head":0.8769464534189967,"allowed":0.004383854050603177},"step1_loss":{"head":0.8995571136474609,"band":[0.8906163024902344,0.9086085510253906]},"stepped_params":{"base":728,"head":728}}]},"replication":{"wall_seconds":6512.1,"launches":56,"head_commit":"ba40636d00221263f76f45721177019201f5b433","pairs":[{"key":"1024x1","point":"seq 1k, batch 1","official_host_speedup":2.5176,"replication_host_speedup":2.5056,"speedup_delta_pct":0.48,"official_head_tok_s":7340.8,"replication_head_tok_s":7316.4},{"key":"1024x32","point":"seq 1k, batch 32","official_host_speedup":1.6859,"replication_host_speedup":1.7062,"speedup_delta_pct":1.21,"official_head_tok_s":6917.4,"replication_head_tok_s":7008.2},{"key":"2048x1","point":"seq 2k, batch 1","official_host_speedup":2.3,"replication_host_speedup":2.2958,"speedup_delta_pct":0.18,"official_head_tok_s":8299.5,"replication_head_tok_s":8425.6},{"key":"2048x16","point":"seq 2k, batch 16","official_host_speedup":1.6672,"replication_host_speedup":1.6895,"speedup_delta_pct":1.34,"official_head_tok_s":6828.3,"replication_head_tok_s":6923.9},{"key":"4096x1","point":"seq 4k, batch 1","official_host_speedup":2.1844,"replication_host_speedup":2.19,"speedup_delta_pct":0.26,"official_head_tok_s":8571.8,"replication_head_tok_s":8673.5},{"key":"4096x8","point":"seq 4k, batch 8","official_host_speedup":1.6593,"replication_host_speedup":1.6698,"speedup_delta_pct":0.63,"official_head_tok_s":6728.5,"replication_head_tok_s":6812.4}],"max_delta_pct":1.34},"wave3":{"branch":"opt-meta-wave3 (c7bb2c19)","raw_gain":1.9191888528763457,"points":[{"key":"1024x1","point":"seq 1k, batch 1","base_rate":3027.59981068266,"head_rate":7132.226324697981,"speedup":2.3557361509709613,"head_gib":69.27468013763428},{"key":"4096x1","point":"seq 4k, batch 1","base_rate":3964.8534389835204,"head_rate":8508.126364959222,"speedup":2.145886725926614,"head_gib":93.6360878944397},{"key":"16384x1","point":"seq 16k, batch 1","base_rate":4154.863150224714,"head_rate":7727.594785807237,"speedup":1.859891531057838,"head_gib":156.06241750717163},{"key":"4096x8","point":"seq 4k, batch 8","base_rate":4101.555243192464,"head_rate":7008.092766132156,"speedup":1.7086427831890847,"head_gib":154.52997636795044},{"key":"32768x1","point":"seq 32k, batch 1","base_rate":4021.7843002728678,"head_rate":6518.309886829197,"speedup":1.62075074150221,"head_gib":156.42417335510254}]},"parity":{"schema_version":1,"model":"meta-models/Muse-Glimmer-30B","revision":"1297fd7dfeac4598948a5d15886968435c81c2b7","hardware":"1x NVIDIA B200 (183359 MiB)","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","official_measured_commit":"ba40636d00221263f76f45721177019201f5b433","wave3_parity_tested_branch":"opt-meta-wave3 (c7bb2c19)","notes":"All step-1 30B 728-parameter gradient cosine measurements ran on 1x B200 against the exact prepared reference row dataset (muse-glimmer-30b-sft-lora-1gpu). Because fresh PEFT initializes lora_B to zero, step 1 has 364/728 active nonzero gradient tensors (lora_B) and 364 zero tensors (lora_A). Nonzero-B forward/backward parity and 3-step save/resume bit-exactness are verified in tests/gpu/kernels/test_muse_glimmer_optimizations.py on opt-meta-wave3.","step1_30b_comparisons":[{"shape":"2048x16","pair":"stock_base_fa4 vs stock_base_fa2","ref_loss":0.905404,"cand_loss":0.905305,"loss_abs_diff":9.95e-05,"ref_grad_norm":1.502176,"cand_grad_norm":0.948461,"active_nonzero_tensors":364,"total_stepped_tensors":728,"per_tensor_cosine":{"min":-0.37483,"p5":0.00364,"median":0.99869},"worst_tensor":"base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight","interpretation":"Unmodified stock Halo on FA4 exhibits the documented bf16 single-row gradient outlier spike (1.5022 vs 0.9485 on unmodified stock FA2; agent-docs/models/muse-glimmer.md)."},{"shape":"2048x16","pair":"stock_base_fa2 vs optimized_head","ref_loss":0.905305,"cand_loss":0.905515,"loss_abs_diff":0.000211,"ref_grad_norm":0.948461,"cand_grad_norm":0.931401,"active_nonzero_tensors":364,"total_stepped_tensors":728,"per_tensor_cosine":{"min":0.23726,"p5":0.44197,"median":0.99871},"worst_tensor":"base_model.model.model.language_model.layers.7.self_attn.q_proj.lora_B.default.weight","interpretation":"Optimized head matches unmodified stock FA2 within 1.8% grad norm (0.9314 vs 0.9485) with all 364 active tensors positive cosine (min +0.237, median 0.99871), closer to stock FA2 than stock FA4 is."},{"shape":"2048x16","pair":"stock_base_fa4 vs optimized_head","ref_loss":0.905404,"cand_loss":0.905515,"loss_abs_diff":0.000111,"ref_grad_norm":1.502176,"cand_grad_norm":0.931401,"active_nonzero_tensors":364,"total_stepped_tensors":728,"per_tensor_cosine":{"min":-0.3754,"p5":-0.05749,"median":0.99815},"worst_tensor":"base_model.model.model.language_model.layers.11.self_attn.k_proj.lora_B.default.weight","interpretation":"Matches stock_base_fa4 vs stock_base_fa2 gap driven by FA4's bf16 outlier spike."},{"shape":"16384x1","pair":"stock_base_fa4 vs optimized_head","ref_loss":0.882558,"cand_loss":0.882909,"loss_abs_diff":0.000351,"ref_grad_norm":0.973626,"cand_grad_norm":1.275576,"active_nonzero_tensors":364,"total_stepped_tensors":728,"per_tensor_cosine":{"min":-0.03342,"p5":0.16564,"median":0.99042},"worst_tensor":"base_model.model.model.language_model.layers.10.self_attn.k_proj.lora_B.default.weight","head_ce_ablation":{"stock_base_fa2_grad_norm":1.008,"head_with_fused_head_ce_grad_norm":1.2756,"head_without_fused_head_ce_grad_norm":1.273,"note":"Disabling fused head CE moves grad_norm by 0.0026; shift stems from packed base GEMM bf16 rounding."}}],"gpu_test_suites_verified_on_b200_wave3":{"test_muse_glimmer_optimizations.py":"7/7 PASS (Triton kernels, LoRA linear/packed/SwiGLU/MulSigmoid/recompute_gu, split-V head CE flags & OOB & empty-batch NaN & autocast, live AdamWBF16 static plan + rollback + invalidation, deferred clip, tiny Muse Glimmer nonzero-B parity + deepcopy + unapply + merge_and_unload + 3-step save/resume bit-exactness)","test_family_packing_isolation.py --family muse_glimmer":"7/7 PASS (drift_rel=0.0, versus_alone_rel=0.0, leak_rel=1.473)","test_adamw_bf16.py":"13/13 PASS","cpu_and_conventions_suite":"138 passed, 3,926 subtests passed","adamw_static_plan_live_30b":"[True, True, True] under NonFiniteStepGuardMixin"}},"ledger":{"schema_version":1,"track":"opt-meta","row":"muse-glimmer-30b-sft-lora-1gpu","modal_app":"halo-opt-meta-bench","generated_at_utc":"2026-12-07T09:22:26.847377+00:00","pricing":{"source":"https://modal.com/pricing","gpu_usd_per_sec":{"B200":0.001736,"H200":0.001261,"H100":0.001097,"NONE":0.0},"gpu_usd_per_hour":{"B200":6.25,"H200":4.54,"H100":3.95},"cpu_core_usd_per_sec":1.31e-05,"memory_gib_usd_per_sec":2.22e-06},"totals_provable_recorded_artifacts":{"runs":5,"launches":202,"wall_seconds":24734.9,"launch_seconds":24191.4,"b200_gpu_hours_wall":6.871,"b200_gpu_hours_launch":6.72,"estimated_gpu_usd_wall":42.94},"official_manifest_run":{"b200_gpu_hours_wall":3.478,"b200_gpu_hours_launch":3.41,"estimated_gpu_usd_wall":21.73},"entries":[{"run_id":"meta_official_r3","category":"official_manifest_run","function":"run_bench::row","gpu":"B200","gpu_count":1,"cpu_cores":0.0,"memory_gib":0.0,"container_id":"modal-recorded-artifact","started_at_utc":"","ended_at_utc":"","wall_seconds":12519.5,"launch_seconds":12274.7,"launches":98,"commit":"ba40636d00221263f76f45721177019201f5b433","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,1024x32,2048x1,2048x16,4096x1,4096x8,8192x1,8192x4,16384x1,16384x2,32768x1","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_usd":21.7339,"source_artifact":"competition/artifacts/opt-meta/result.json","notes":"Official single-container 3-repeat 12-label (11 unique shapes) B200 benchmark on ba40636d (1.8478x, 7/7 checks PASS)."},{"run_id":"meta_final_r3_host_replication","category":"cross_host_replication","function":"run_bench::row","gpu":"B200","gpu_count":1,"cpu_cores":0.0,"memory_gib":0.0,"container_id":"modal-recorded-artifact","started_at_utc":"","ended_at_utc":"","wall_seconds":6512.1,"launch_seconds":6361.4,"launches":56,"commit":"ba40636d00221263f76f45721177019201f5b433","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,1024x32,2048x1,2048x16,4096x1,4096x8","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_usd":11.305,"source_artifact":"competition/artifacts/opt-meta/replication_6pt_result.json","notes":"Independent B200 container 3-repeat replication on ba40636d across 6 shapes (1024x1..4096x8); max speedup delta vs official host is 1.34%."},{"run_id":"meta_wave1_preview5","category":"iterative_preview_wave1","function":"run_bench::row","gpu":"B200","gpu_count":1,"cpu_cores":0.0,"memory_gib":0.0,"container_id":"modal-recorded-artifact","started_at_utc":"","ended_at_utc":"","wall_seconds":2906.1,"launch_seconds":2835.4,"launches":24,"commit":"ab55502a35a6b709d74d4d526cfcf065198f38d6","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,1024x32,4096x1,4096x8,16384x1","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_usd":5.045,"source_artifact":"competition/artifacts/opt-meta/wave1_preview5_result.json","notes":"Wave 1 (ab55502a) 5-point 1-repeat preview (raw 1.765x) measuring initial Muse Glimmer Triton fusions and chunked head CE."},{"run_id":"meta_wave25_preview5","category":"iterative_preview_wave25","function":"run_bench::row","gpu":"B200","gpu_count":1,"cpu_cores":0.0,"memory_gib":0.0,"container_id":"modal-recorded-artifact","started_at_utc":"","ended_at_utc":"","wall_seconds":1436.6,"launch_seconds":1392.8,"launches":12,"commit":"f41be3bd09ad3b58b6136890df28a9a39c676f11","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,4096x1,8192x1,16384x1,4096x8","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_usd":2.4939,"source_artifact":"competition/artifacts/opt-meta/wave25_preview5_result.json","notes":"Wave 2.5 (f41be3bd) 5-point 1-repeat preview (raw 2.101x) measuring packed QKVG/GU, SWAR dropout, and fused activation+LoRA."},{"run_id":"meta_wave3_preview5","category":"staged_wave3_preview","function":"run_bench::row","gpu":"B200","gpu_count":1,"cpu_cores":0.0,"memory_gib":0.0,"container_id":"modal-recorded-artifact","started_at_utc":"","ended_at_utc":"","wall_seconds":1360.6,"launch_seconds":1327.1,"launches":12,"commit":"bf947590fc1ccb24cb60ce132957a1b069d6f8a6","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,4096x1,16384x1,4096x8,32768x1","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_usd":2.362,"source_artifact":"competition/artifacts/opt-meta/wave3_preview5_result.json","notes":"Staged opt-meta-wave3 (c7bb2c19) 5-point 1-repeat preview (raw 1.919x, 32768x1 1.621x, 16384x1 1.860x); full 3-repeat sweep awaits Modal space-1 re-enablement."}],"token_economics_b200":{"gpu":"B200","gpu_usd_per_hour":6.25,"pricing_source":"https://modal.com/pricing","geomean_illustrative":{"base_tok_s":3902.0,"head_tok_s":7210.1,"gain":1.8478,"base_usd_per_m_tokens":0.4449,"head_usd_per_m_tokens":0.2408,"cost_reduction_pct":45.88},"per_point":[{"key":"1024x1","point":"seq 1k, batch 1","base_tok_s":2915.8,"head_tok_s":7340.8,"speedup":2.5176,"base_usd_per_m_tokens":0.5954,"head_usd_per_m_tokens":0.2365,"cost_reduction_pct":60.28},{"key":"1024x32","point":"seq 1k, batch 32","base_tok_s":4103.1,"head_tok_s":6917.4,"speedup":1.6859,"base_usd_per_m_tokens":0.4231,"head_usd_per_m_tokens":0.251,"cost_reduction_pct":40.68},{"key":"2048x1","point":"seq 2k, batch 1","base_tok_s":3608.5,"head_tok_s":8299.5,"speedup":2.3,"base_usd_per_m_tokens":0.4811,"head_usd_per_m_tokens":0.2092,"cost_reduction_pct":56.52},{"key":"2048x16","point":"seq 2k, batch 16","base_tok_s":4095.7,"head_tok_s":6828.3,"speedup":1.6672,"base_usd_per_m_tokens":0.4239,"head_usd_per_m_tokens":0.2542,"cost_reduction_pct":40.03},{"key":"4096x1","point":"seq 4k, batch 1","base_tok_s":3924.0,"head_tok_s":8571.8,"speedup":2.1844,"base_usd_per_m_tokens":0.4424,"head_usd_per_m_tokens":0.2025,"cost_reduction_pct":54.23},{"key":"4096x8","point":"seq 4k, batch 8","base_tok_s":4054.9,"head_tok_s":6728.5,"speedup":1.6593,"base_usd_per_m_tokens":0.4281,"head_usd_per_m_tokens":0.258,"cost_reduction_pct":39.73},{"key":"8192x1","point":"seq 8k, batch 1","base_tok_s":4071.2,"head_tok_s":8645.3,"speedup":2.1235,"base_usd_per_m_tokens":0.4264,"head_usd_per_m_tokens":0.2008,"cost_reduction_pct":52.91},{"key":"8192x4","point":"seq 8k, batch 4","base_tok_s":4165.8,"head_tok_s":6616.7,"speedup":1.5883,"base_usd_per_m_tokens":0.4167,"head_usd_per_m_tokens":0.2624,"cost_reduction_pct":37.03},{"key":"16384x1","point":"seq 16k, batch 1","base_tok_s":4095.5,"head_tok_s":7207.6,"speedup":1.7599,"base_usd_per_m_tokens":0.4239,"head_usd_per_m_tokens":0.2409,"cost_reduction_pct":43.17},{"key":"16384x2","point":"seq 16k, batch 2","base_tok_s":4111.6,"head_tok_s":6469.8,"speedup":1.5736,"base_usd_per_m_tokens":0.4222,"head_usd_per_m_tokens":0.2683,"cost_reduction_pct":36.45},{"key":"32768x1","point":"seq 32k, batch 1","base_tok_s":3974.2,"head_tok_s":6182.9,"speedup":1.5558,"base_usd_per_m_tokens":0.4368,"head_usd_per_m_tokens":0.2808,"cost_reduction_pct":35.71}]},"cross_host_replication":{"measured_commit":"ba40636d00221263f76f45721177019201f5b433","points_replicated":6,"repeats_per_side":3,"max_speedup_delta_pct":1.34,"pairs":[{"key":"1024x1","point":"seq 1k, batch 1","official_host_speedup":2.5176,"replication_host_speedup":2.5056,"speedup_delta_pct":0.48,"official_head_tok_s":7340.8,"replication_head_tok_s":7316.4},{"key":"1024x32","point":"seq 1k, batch 32","official_host_speedup":1.6859,"replication_host_speedup":1.7062,"speedup_delta_pct":1.21,"official_head_tok_s":6917.4,"replication_head_tok_s":7008.2},{"key":"2048x1","point":"seq 2k, batch 1","official_host_speedup":2.3,"replication_host_speedup":2.2958,"speedup_delta_pct":0.18,"official_head_tok_s":8299.5,"replication_head_tok_s":8425.6},{"key":"2048x16","point":"seq 2k, batch 16","official_host_speedup":1.6672,"replication_host_speedup":1.6895,"speedup_delta_pct":1.34,"official_head_tok_s":6828.3,"replication_head_tok_s":6923.9},{"key":"4096x1","point":"seq 4k, batch 1","official_host_speedup":2.1844,"replication_host_speedup":2.19,"speedup_delta_pct":0.26,"official_head_tok_s":8571.8,"replication_head_tok_s":8673.5},{"key":"4096x8","point":"seq 4k, batch 8","official_host_speedup":1.6593,"replication_host_speedup":1.6698,"speedup_delta_pct":0.63,"official_head_tok_s":6728.5,"replication_head_tok_s":6812.4}]}}}</script>
+<script id="halo-data" type="application/json">{"result":{"row":"muse-glimmer-30b-sft-lora-1gpu","model":{"id":"meta-models/Muse-Glimmer-30B","revision":"1297fd7dfeac4598948a5d15886968435c81c2b7"},"gpu_name":"NVIDIA B200","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","head_commit":"ba40636d00221263f76f45721177019201f5b433","head_modified":false,"kit_modified":false,"repeats":3,"steps":25,"seed":42,"wall_seconds":12519.5,"launch_seconds":12274.7,"launches":98,"verdict":{"gain":1.84776795067046,"points_measured":11,"points_outside_noise":11,"points_fit_on_head_only":[],"failed":[],"pass":true},"points":[{"key":"1024x1","point":"seq 1k, batch 1","base_rate":2915.7894034449732,"head_rate":7340.7767502456645,"base_repeats":[2915.7894034449732,2987.8409216998793,2849.5316178617327],"head_repeats":[7525.250970445085,7340.7767502456645,7206.164846718721],"speedup":2.5175949749912037,"noise_margin":0.09486919986384185,"within_noise":false,"base_gib":61.00523042678833,"head_gib":74.9619870185852,"base_t1":30.93230700492859,"head_t1":30.297006130218506,"base_tw":32.22952961921692,"head_tw":31.118921041488647,"base_gn":2.3125,"head_gn":2.328125,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.7767260956267515,"head":0.77536933703555,"allowed":0.004466481373726322},"step1_loss":{"head":0.9775797128677368,"band":[0.9663548415899277,0.9858771616220474]},"stepped_params":{"base":728,"head":728}},{"key":"1024x32","point":"seq 1k, batch 32","base_rate":4103.058381525631,"head_rate":6917.402908945237,"base_repeats":[4098.196572017728,4116.840413527878,4103.058381525631],"head_repeats":[6917.402908945237,6912.679402833801,6918.1553154016665],"speedup":1.685913839318356,"noise_margin":0.01,"within_noise":false,"base_gib":165.8847155570984,"head_gib":153.4644021987915,"base_t1":38.641539573669434,"head_t1":36.301292419433594,"base_tw":70.46662664413452,"head_tw":55.67284870147705,"base_gn":1.046875,"head_gn":1.15625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8934935389293565,"head":0.8928390054239168,"allowed":0.004467467694646782},"step1_loss":{"head":0.8754711747169495,"band":[0.8664087331295014,0.8839119398593902]},"stepped_params":{"base":728,"head":728}},{"key":"2048x1","point":"seq 2k, batch 1","base_rate":3608.5248395166964,"head_rate":8299.518327809425,"base_repeats":[3589.6156611481233,3609.8532115194866,3608.5248395166964],"head_repeats":[8387.411381519632,8239.970227615464,8299.518327809425],"speedup":2.299975390753029,"noise_margin":0.024830054234782142,"within_noise":false,"base_gib":64.38893556594849,"head_gib":92.31088447570801,"base_t1":30.84145426750183,"head_t1":30.963383674621582,"base_tw":32.993202924728394,"head_tw":32.25332546234131,"base_gn":1.921875,"head_gn":1.9140625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8231528446906142,"head":0.8232194243205919,"allowed":0.004115764223453071},"step1_loss":{"head":1.1921194791793823,"band":[1.1800722420215606,1.2039120852947236]},"stepped_params":{"base":728,"head":728}},{"key":"2048x16","point":"seq 2k, batch 16","base_rate":4095.656747180479,"head_rate":6828.297790242391,"base_repeats":[4095.656747180479,4105.624662345535,4048.9876574667774],"head_repeats":[6833.388191510452,6824.72615687527,6828.297790242391],"speedup":1.667204605206017,"noise_margin":0.01,"within_noise":false,"base_gib":165.88521146774292,"head_gib":153.46490573883057,"base_t1":39.11087417602539,"head_t1":35.76544642448425,"base_tw":71.00210523605347,"head_tw":55.384058713912964,"base_gn":1.5,"head_gn":0.93359375,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.9002656034297413,"head":0.8995720263984469,"allowed":0.004501328017148707},"step1_loss":{"head":0.9052931666374207,"band":[0.8963501679897309,0.9144582521915435]},"stepped_params":{"base":728,"head":728}},{"key":"4096x1","point":"seq 4k, batch 1","base_rate":3924.0233642694407,"head_rate":8571.805788883044,"base_repeats":[3936.5444594785085,3909.9707013781017,3924.0233642694407],"head_repeats":[8571.805788883044,8577.346290008907,8564.50006561852],"speedup":2.184443106770061,"noise_margin":0.01,"within_noise":false,"base_gib":71.1563458442688,"head_gib":99.5346531867981,"base_t1":31.17266845703125,"head_t1":31.08496880531311,"base_tw":35.23001265525818,"head_tw":33.33952450752258,"base_gn":1.2109375,"head_gn":1.265625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8590759403175778,"head":0.8583116125729348,"allowed":0.0042953797015878896},"step1_loss":{"head":1.0686005353927612,"band":[1.0574373865127564,1.0787997579574584]},"stepped_params":{"base":728,"head":728}},{"key":"4096x8","point":"seq 4k, batch 8","base_rate":4054.922602213848,"head_rate":6728.5236232076395,"base_repeats":[4054.922602213848,4058.2466255313334,4021.347660164442],"head_repeats":[6728.59291046115,6728.5236232076395,6716.779691307159],"speedup":1.659346992106359,"noise_margin":0.01,"within_noise":false,"base_gib":165.88620328903198,"head_gib":153.4658989906311,"base_t1":38.36051630973816,"head_t1":35.77615785598755,"base_tw":71.14841675758362,"head_tw":55.7022602558136,"base_gn":0.94921875,"head_gn":1.0625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8774090285102526,"head":0.876841245426072,"allowed":0.004387045142551263},"step1_loss":{"head":0.9225736856460571,"band":[0.9136150807142258,0.9320719510316848]},"stepped_params":{"base":728,"head":728}},{"key":"8192x1","point":"seq 8k, batch 1","base_rate":4071.1798393900817,"head_rate":8645.261371899924,"base_repeats":[4073.372366807289,4071.1798393900817,4061.4872176060794],"head_repeats":[8645.245065773386,8645.261371899924,8656.739663706016],"speedup":2.1235272606368336,"noise_margin":0.01,"within_noise":false,"base_gib":84.69116640090942,"head_gib":140.2088131904602,"base_t1":32.99816632270813,"head_t1":32.50457525253296,"base_tw":40.935914039611816,"head_tw":37.18759250640869,"base_gn":0.94921875,"head_gn":1.015625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8727531747685539,"head":0.8725466372238265,"allowed":0.004363765873842769},"step1_loss":{"head":1.0050128698349,"band":[0.9947818207740784,1.0148784232139587]},"stepped_params":{"base":728,"head":728}},{"key":"8192x4","point":"seq 8k, batch 4","base_rate":4165.770059736343,"head_rate":6616.668395164618,"base_repeats":[4165.770059736343,4165.309667173714,4166.245601373397],"head_repeats":[6616.668395164618,6618.858995433502,6615.600676865909],"speedup":1.5883422033100396,"noise_margin":0.01,"within_noise":false,"base_gib":165.8881869316101,"head_gib":153.46788835525513,"base_t1":39.00478172302246,"head_t1":36.179967641830444,"base_tw":71.51213550567627,"head_tw":56.42725682258606,"base_gn":0.87890625,"head_gn":0.90625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8782031147016419,"head":0.8781403402487437,"allowed":0.0043910155735082095},"step1_loss":{"head":0.8926409482955933,"band":[0.8838284254074097,0.9016835451126098]},"stepped_params":{"base":728,"head":728}},{"key":"16384x1","point":"seq 16k, batch 1","base_rate":4095.540771825409,"head_rate":7207.605310660241,"base_repeats":[4095.540771825409,4099.890313145033,4091.40850415796],"head_repeats":[7199.712338903256,7207.605310660241,7211.603897451269],"speedup":1.7598665749450626,"noise_margin":0.01,"within_noise":false,"base_gib":111.76080751419067,"head_gib":154.731098651886,"base_t1":35.29408383369446,"head_t1":33.63395142555237,"base_tw":51.13604927062988,"head_tw":43.25620174407959,"base_gn":0.97265625,"head_gn":1.2890625,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8858319363660283,"head":0.885899790459209,"allowed":0.004429159681830142},"step1_loss":{"head":0.882696807384491,"band":[0.8737328213453293,0.8913839894533158]},"stepped_params":{"base":728,"head":728}},{"key":"16384x2","point":"seq 16k, batch 2","base_rate":4111.575556867621,"head_rate":6469.817748183567,"base_repeats":[4113.161247504622,4110.890684753711,4111.575556867621],"head_repeats":[6470.719981572465,6469.262527295162,6469.817748183567],"speedup":1.5735616818173124,"noise_margin":0.01,"within_noise":false,"base_gib":165.89215421676636,"head_gib":153.47185516357422,"base_t1":38.77625632286072,"head_t1":35.80684018135071,"base_tw":71.18978977203369,"head_tw":56.490055561065674,"base_gn":0.890625,"head_gn":0.9921875,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8801922152439753,"head":0.8800407358341746,"allowed":0.004400961076219877},"step1_loss":{"head":0.9012116193771362,"band":[0.8922288894653321,0.9102537155151367]},"stepped_params":{"base":728,"head":728}},{"key":"32768x1","point":"seq 32k, batch 1","base_rate":3974.1557410784817,"head_rate":6182.866976835541,"base_repeats":[3976.253502950088,3974.1557410784817,3689.962664854491],"head_repeats":[6182.866976835541,6188.68629552017,6179.7269599689],"speedup":1.5557686662671335,"noise_margin":0.01,"within_noise":false,"base_gib":165.90008974075317,"head_gib":153.4797911643982,"base_t1":39.68986368179321,"head_t1":36.848061323165894,"base_tw":74.45364880561829,"head_tw":58.46998691558838,"base_gn":0.97265625,"head_gn":1.203125,"checks":{"finite_loss":true,"batch_digests":true,"order":true,"data":true,"step1_loss":true,"loss_band":true,"loss_mean":true},"loss_mean":{"base":0.8767708101206355,"head":0.8769464534189967,"allowed":0.004383854050603177},"step1_loss":{"head":0.8995571136474609,"band":[0.8906163024902344,0.9086085510253906]},"stepped_params":{"base":728,"head":728}}]},"replication":{"wall_seconds":6512.1,"launches":56,"head_commit":"ba40636d00221263f76f45721177019201f5b433","pairs":[{"key":"1024x1","point":"seq 1k, batch 1","official_run_speedup":2.5176,"separate_container_speedup":2.5056,"speedup_delta_pct":0.48,"official_head_tok_s":7340.8,"separate_container_head_tok_s":7316.4},{"key":"1024x32","point":"seq 1k, batch 32","official_run_speedup":1.6859,"separate_container_speedup":1.7062,"speedup_delta_pct":1.21,"official_head_tok_s":6917.4,"separate_container_head_tok_s":7008.2},{"key":"2048x1","point":"seq 2k, batch 1","official_run_speedup":2.3,"separate_container_speedup":2.2958,"speedup_delta_pct":0.18,"official_head_tok_s":8299.5,"separate_container_head_tok_s":8425.6},{"key":"2048x16","point":"seq 2k, batch 16","official_run_speedup":1.6672,"separate_container_speedup":1.6895,"speedup_delta_pct":1.34,"official_head_tok_s":6828.3,"separate_container_head_tok_s":6923.9},{"key":"4096x1","point":"seq 4k, batch 1","official_run_speedup":2.1844,"separate_container_speedup":2.19,"speedup_delta_pct":0.26,"official_head_tok_s":8571.8,"separate_container_head_tok_s":8673.5},{"key":"4096x8","point":"seq 4k, batch 8","official_run_speedup":1.6593,"separate_container_speedup":1.6698,"speedup_delta_pct":0.63,"official_head_tok_s":6728.5,"separate_container_head_tok_s":6812.4}],"max_delta_pct":1.34},"wave3":{"measured_commit":"bf947590fc1ccb24cb60ce132957a1b069d6f8a6","staged_branch":"opt-meta-wave3 (c7bb2c19)","raw_gain":1.9191888528763457,"matched_locked_geomean":1.9034,"points":[{"key":"1024x1","point":"seq 1k, batch 1","base_rate":3027.59981068266,"head_rate":7132.226324697981,"speedup":2.3557361509709613,"head_gib":69.27468013763428},{"key":"4096x1","point":"seq 4k, batch 1","base_rate":3964.8534389835204,"head_rate":8508.126364959222,"speedup":2.145886725926614,"head_gib":93.6360878944397},{"key":"16384x1","point":"seq 16k, batch 1","base_rate":4154.863150224714,"head_rate":7727.594785807237,"speedup":1.859891531057838,"head_gib":156.06241750717163},{"key":"4096x8","point":"seq 4k, batch 8","base_rate":4101.555243192464,"head_rate":7008.092766132156,"speedup":1.7086427831890847,"head_gib":154.52997636795044},{"key":"32768x1","point":"seq 32k, batch 1","base_rate":4021.7843002728678,"head_rate":6518.309886829197,"speedup":1.62075074150221,"head_gib":156.42417335510254}]},"parity":{"schema_version":2,"model":"meta-models/Muse-Glimmer-30B","revision":"1297fd7dfeac4598948a5d15886968435c81c2b7","hardware":"1x NVIDIA B200 (183359 MiB)","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","official_manifest_commit":"ba40636d00221263f76f45721177019201f5b433","diagnostic_head_commit":"bf947590fc1ccb24cb60ce132957a1b069d6f8a6","diagnostic_branch_note":"This diagnostic ran on temporary container commit bf947590 (the uncommitted Wave 3 working tree later committed on opt-meta-wave3 at c7bb2c19), NOT on the locked official commit ba40636d. Verbatim diagnostic stdout lines are stored in parity_30b_wave3_diagnostic.log.","open_caveats":["Fresh PEFT initializes lora_B to zero, so step 1 has 364 active nonzero lora_B gradients and 364 zero lora_A gradients.","No FP32 reference anchor was run at 2048x16 or 16384x1 yet.","In the official ba40636d result.json, head step-1 grad_norm is higher than base at 8 of 11 shapes (+3% to +32%).","At 16384x1, disabling fused head CE moved head grad_norm by 0.0026 (1.2756 -> 1.273), ruling out head CE as the primary source, while HALO_FUSED_LORA_LINEAR=0, HALO_MUSE_GLIMMER_KERNELS=0, and unpacked base GEMM ablations remain open until space-1 re-enables.","30B nonzero-B multi-step update parity, uneven accumulation, and multi-GPU paths remain open."],"step1_30b_comparisons":[{"shape":"2048x16","pair":"stock_base_fa4 vs stock_base_fa2","ref_commit":"4a6c0a604202","cand_commit":"4a6c0a604202","ref_loss":0.905404,"cand_loss":0.905305,"loss_abs_diff":9.95e-05,"ref_grad_norm":1.502176,"cand_grad_norm":0.948461,"active_nonzero_tensors":364,"total_stepped_tensors":728,"per_tensor_cosine":{"min":-0.37483,"p5":0.00364,"median":0.99869},"worst_tensor":"base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight","reading":"Switching unmodified stock Halo from FA4 to FA2 moves step-1 grad_norm by 58% (1.5022 -> 0.9485) and crosses the 1.0 clip threshold, corroborating Muse Glimmer's documented bf16 backend sensitivity."},{"shape":"2048x16","pair":"stock_base_fa2 vs wave3_head (bf947590)","ref_commit":"4a6c0a604202","cand_commit":"bf947590","ref_loss":0.905305,"cand_loss":0.905515,"loss_abs_diff":0.000211,"ref_grad_norm":0.948461,"cand_grad_norm":0.931401,"active_nonzero_tensors":364,"total_stepped_tensors":728,"per_tensor_cosine":{"min":0.23726,"p5":0.44197,"median":0.99871},"worst_tensor":"base_model.model.model.language_model.layers.7.self_attn.q_proj.lora_B.default.weight","reading":"Wave 3 head matches unmodified stock FA2 within 1.8% aggregate grad_norm with median cosine 0.99871 and all 364 active tensors positive cosine, though p5 cosine is 0.442 (tail magnitude/update impact open)."},{"shape":"2048x16","pair":"stock_base_fa4 vs wave3_head (bf947590)","ref_commit":"4a6c0a604202","cand_commit":"bf947590","ref_loss":0.905404,"cand_loss":0.905515,"loss_abs_diff":0.000111,"ref_grad_norm":1.502176,"cand_grad_norm":0.931401,"active_nonzero_tensors":364,"total_stepped_tensors":728,"per_tensor_cosine":{"min":-0.3754,"p5":-0.05749,"median":0.99815},"worst_tensor":"base_model.model.model.language_model.layers.11.self_attn.k_proj.lora_B.default.weight","reading":"Mirrors the unmodified FA4 vs FA2 discrepancy; FP32 reference anchor still needed."},{"shape":"16384x1","pair":"stock_base_fa4 vs wave3_head (bf947590)","ref_commit":"4a6c0a604202","cand_commit":"bf947590","ref_loss":0.882558,"cand_loss":0.882909,"loss_abs_diff":0.000351,"ref_grad_norm":0.973626,"cand_grad_norm":1.275576,"active_nonzero_tensors":364,"total_stepped_tensors":728,"per_tensor_cosine":{"min":-0.03342,"p5":0.16564,"median":0.99042},"worst_tensor":"base_model.model.model.language_model.layers.10.self_attn.k_proj.lora_B.default.weight","head_ce_ablation":{"stock_base_fa2_grad_norm_logged":1.008,"head_with_fused_head_ce_grad_norm":1.275576,"head_without_fused_head_ce_grad_norm_logged":1.273,"reading":"Disabling fused head CE moves aggregate grad_norm by 0.0026, ruling out head CE as the main driver. The remaining +27% to +31% gap above stock FA2/FA4 is not yet bisected across fused LoRA, packing, and Muse Glimmer kernels."}}],"gpu_test_suites_verified_on_b200_wave3_bf947590":{"test_muse_glimmer_optimizations.py":"7/7 PASS on bf947590 (staged on opt-meta-wave3; not present on locked ba40636d)","test_family_packing_isolation.py --family muse_glimmer":"7/7 PASS (drift_rel=0.0, versus_alone_rel=0.0, leak_rel=1.473)","test_adamw_bf16.py":"13/13 PASS","cpu_and_conventions_suite":"138 passed, 3,926 subtests passed"}},"ledger":{"schema_version":2,"track":"opt-meta","row":"muse-glimmer-30b-sft-lora-1gpu","historical_modal_app":"halo-opt-ref-bench","standalone_modal_app":"halo-opt-meta-bench","pricing":{"source":"https://modal.com/pricing","verified_date":"2026-12-07","gpu_usd_per_sec":{"B200":0.002081,"H200":0.001386,"H100":0.001192,"NONE":0.0},"gpu_usd_per_hour":{"B200":7.4916,"H200":4.9896,"H100":4.2912},"cpu_core_usd_per_sec":1.31e-05,"memory_gib_usd_per_sec":2.22e-06,"note":"kit_wall_seconds is compare.py process wall time from each result.json, a lower bound on billed Modal container time (excludes image startup and git/data staging). Both GPU-only and 8-CPU/128-GiB container estimates are reported."},"totals_committed_artifacts":{"runs":5,"launches":202,"kit_wall_seconds":24734.9,"launch_seconds":24191.4,"b200_gpu_hours_kit_wall":6.871,"b200_gpu_hours_launch":6.72,"estimated_gpu_usd_kit_wall":51.47,"estimated_container_usd_kit_wall":61.09},"official_manifest_run":{"b200_gpu_hours_kit_wall":3.478,"b200_gpu_hours_launch":3.41,"estimated_gpu_usd_kit_wall":26.05,"estimated_container_usd_kit_wall":30.92},"entries":[{"run_id":"meta_official_r3","category":"official_manifest_run","modal_app":"halo-opt-ref-bench","function":"modal_ref_bench.py::run_b200_remote (compare.py run)","gpu":"B200","gpu_count":1,"cpu_cores":8.0,"memory_gib":128.0,"container_id":"not_recorded","hostname":"not_recorded","gpu_uuid":"not_recorded","started_at_utc":"not_recorded","ended_at_utc":"not_recorded","kit_wall_seconds":12519.5,"launch_seconds":12274.7,"launches":98,"commit":"ba40636d00221263f76f45721177019201f5b433","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,1024x32,2048x1,2048x16,4096x1,4096x8,8192x1,8192x4,16384x1,16384x2,32768x1","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_gpu_usd":26.0531,"estimated_total_usd":30.9227,"source_artifact":"competition/artifacts/opt-meta/result.json","notes":"Official single-container 3-repeat 12-label (11 unique shapes) B200 benchmark on ba40636d (1.8478x geomean, 7/7 checks PASS). Feed for competition/submission.yaml."},{"run_id":"meta_final_r3_separate_container","category":"separate_container_replication","modal_app":"halo-opt-ref-bench","function":"modal_ref_bench.py::run_b200_remote (compare.py run)","gpu":"B200","gpu_count":1,"cpu_cores":8.0,"memory_gib":128.0,"container_id":"not_recorded","hostname":"not_recorded","gpu_uuid":"not_recorded","started_at_utc":"not_recorded","ended_at_utc":"not_recorded","kit_wall_seconds":6512.1,"launch_seconds":6361.4,"launches":56,"commit":"ba40636d00221263f76f45721177019201f5b433","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,1024x32,2048x1,2048x16,4096x1,4096x8","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_gpu_usd":13.5517,"estimated_total_usd":16.0846,"source_artifact":"competition/artifacts/opt-meta/replication_6pt_result.json","notes":"Separate Modal B200 container 3-repeat run on ba40636d covering the six shortest shapes (1024x1 through 4096x8); max speedup delta vs meta_official_r3 is 1.34% (physical host ID was not recorded in the historical runner)."},{"run_id":"meta_wave1_preview5","category":"iterative_preview_wave1","modal_app":"halo-opt-ref-bench","function":"modal_ref_bench.py::run_b200_remote (relaxed_repeats.py preview)","gpu":"B200","gpu_count":1,"cpu_cores":8.0,"memory_gib":128.0,"container_id":"not_recorded","hostname":"not_recorded","gpu_uuid":"not_recorded","started_at_utc":"not_recorded","ended_at_utc":"not_recorded","kit_wall_seconds":2906.1,"launch_seconds":2835.4,"launches":24,"commit":"ab55502a35a6b709d74d4d526cfcf065198f38d6","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,1024x32,4096x1,4096x8,16384x1","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_gpu_usd":6.0476,"estimated_total_usd":7.178,"source_artifact":"competition/artifacts/opt-meta/wave1_preview5_result.json","notes":"Wave 1 (ab55502a) 1-repeat preview on 5 shapes (1024x1, 1024x32, 4096x1, 4096x8, 16384x1; raw 1.7652x); subset differs from official 11-shape sweep."},{"run_id":"meta_wave25_preview5","category":"iterative_preview_wave25","modal_app":"halo-opt-ref-bench","function":"modal_ref_bench.py::run_b200_remote (relaxed_repeats.py preview)","gpu":"B200","gpu_count":1,"cpu_cores":8.0,"memory_gib":128.0,"container_id":"not_recorded","hostname":"not_recorded","gpu_uuid":"not_recorded","started_at_utc":"not_recorded","ended_at_utc":"not_recorded","kit_wall_seconds":1436.6,"launch_seconds":1392.8,"launches":12,"commit":"f41be3bd09ad3b58b6136890df28a9a39c676f11","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,4096x1,8192x1,16384x1,4096x8","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_gpu_usd":2.9896,"estimated_total_usd":3.5483,"source_artifact":"competition/artifacts/opt-meta/wave25_preview5_result.json","notes":"Wave 2.5 (f41be3bd) 1-repeat preview on 5 shapes (1024x1, 4096x1, 8192x1, 16384x1, 4096x8; four batch-1 shapes, raw 2.1008x); not directly comparable to the 11-shape official geomean."},{"run_id":"meta_wave3_preview5","category":"staged_wave3_preview","modal_app":"halo-opt-ref-bench","function":"modal_ref_bench.py::run_b200_remote (relaxed_repeats.py preview)","gpu":"B200","gpu_count":1,"cpu_cores":8.0,"memory_gib":128.0,"container_id":"not_recorded","hostname":"not_recorded","gpu_uuid":"not_recorded","started_at_utc":"not_recorded","ended_at_utc":"not_recorded","kit_wall_seconds":1360.6,"launch_seconds":1327.1,"launches":12,"commit":"bf947590fc1ccb24cb60ce132957a1b069d6f8a6","base_commit":"4a6c0a60420262c1da8de11b32277a0d1bc1581b","row":"muse-glimmer-30b-sft-lora-1gpu","points":"1024x1,4096x1,16384x1,4096x8,32768x1","extra_env":"HALO_ADAPTIVE_SINGLE_GPU_GC=1","estimated_gpu_usd":2.8314,"estimated_total_usd":3.3606,"source_artifact":"competition/artifacts/opt-meta/wave3_preview5_result.json","notes":"Staged Wave 3 1-repeat preview measuring temporary container commit bf947590 (built from the working tree later committed as opt-meta-wave3 c7bb2c19; 5 shapes: 1024x1, 4096x1, 16384x1, 4096x8, 32768x1; raw 1.9192x vs 1.9034x matched-5 on ba40636d). Full 3-repeat sweep of opt-meta-wave3 awaits Modal space-1 re-enablement."}],"token_economics_b200":{"gpu":"B200","gpu_usd_per_sec":0.002081,"gpu_usd_per_hour":7.4916,"container_8cpu_128gib_usd_per_hour":8.8919,"pricing_source":"https://modal.com/pricing","pricing_verified_date":"2026-12-07","geomean_illustrative":{"base_tok_s":3902.0,"head_tok_s":7210.1,"gain":1.8478,"base_usd_per_m_tokens":0.5333,"head_usd_per_m_tokens":0.2886,"cost_reduction_pct":45.88},"per_point":[{"key":"1024x1","point":"seq 1k, batch 1","base_tok_s":2915.8,"head_tok_s":7340.8,"speedup":2.5176,"base_usd_per_m_tokens":0.7137,"head_usd_per_m_tokens":0.2835,"cost_reduction_pct":60.28},{"key":"1024x32","point":"seq 1k, batch 32","base_tok_s":4103.1,"head_tok_s":6917.4,"speedup":1.6859,"base_usd_per_m_tokens":0.5072,"head_usd_per_m_tokens":0.3008,"cost_reduction_pct":40.69},{"key":"2048x1","point":"seq 2k, batch 1","base_tok_s":3608.5,"head_tok_s":8299.5,"speedup":2.3,"base_usd_per_m_tokens":0.5767,"head_usd_per_m_tokens":0.2507,"cost_reduction_pct":56.53},{"key":"2048x16","point":"seq 2k, batch 16","base_tok_s":4095.7,"head_tok_s":6828.3,"speedup":1.6672,"base_usd_per_m_tokens":0.5081,"head_usd_per_m_tokens":0.3048,"cost_reduction_pct":40.01},{"key":"4096x1","point":"seq 4k, batch 1","base_tok_s":3924.0,"head_tok_s":8571.8,"speedup":2.1844,"base_usd_per_m_tokens":0.5303,"head_usd_per_m_tokens":0.2428,"cost_reduction_pct":54.21},{"key":"4096x8","point":"seq 4k, batch 8","base_tok_s":4054.9,"head_tok_s":6728.5,"speedup":1.6593,"base_usd_per_m_tokens":0.5132,"head_usd_per_m_tokens":0.3093,"cost_reduction_pct":39.73},{"key":"8192x1","point":"seq 8k, batch 1","base_tok_s":4071.2,"head_tok_s":8645.3,"speedup":2.1235,"base_usd_per_m_tokens":0.5112,"head_usd_per_m_tokens":0.2407,"cost_reduction_pct":52.91},{"key":"8192x4","point":"seq 8k, batch 4","base_tok_s":4165.8,"head_tok_s":6616.7,"speedup":1.5883,"base_usd_per_m_tokens":0.4995,"head_usd_per_m_tokens":0.3145,"cost_reduction_pct":37.04},{"key":"16384x1","point":"seq 16k, batch 1","base_tok_s":4095.5,"head_tok_s":7207.6,"speedup":1.7599,"base_usd_per_m_tokens":0.5081,"head_usd_per_m_tokens":0.2887,"cost_reduction_pct":43.18},{"key":"16384x2","point":"seq 16k, batch 2","base_tok_s":4111.6,"head_tok_s":6469.8,"speedup":1.5736,"base_usd_per_m_tokens":0.5061,"head_usd_per_m_tokens":0.3216,"cost_reduction_pct":36.46},{"key":"32768x1","point":"seq 32k, batch 1","base_tok_s":3974.2,"head_tok_s":6182.9,"speedup":1.5558,"base_usd_per_m_tokens":0.5236,"head_usd_per_m_tokens":0.3366,"cost_reduction_pct":35.71}]},"separate_container_replication":{"measured_commit":"ba40636d00221263f76f45721177019201f5b433","points_replicated":6,"repeats_per_side":3,"max_speedup_delta_pct":1.34,"scope_note":"Six shortest shapes (1024x1..4096x8) measured in a separate Modal B200 container; physical host UUID was not logged in the historical runner.","pairs":[{"key":"1024x1","point":"seq 1k, batch 1","official_run_speedup":2.5176,"separate_container_speedup":2.5056,"speedup_delta_pct":0.48,"official_head_tok_s":7340.8,"separate_container_head_tok_s":7316.4},{"key":"1024x32","point":"seq 1k, batch 32","official_run_speedup":1.6859,"separate_container_speedup":1.7062,"speedup_delta_pct":1.21,"official_head_tok_s":6917.4,"separate_container_head_tok_s":7008.2},{"key":"2048x1","point":"seq 2k, batch 1","official_run_speedup":2.3,"separate_container_speedup":2.2958,"speedup_delta_pct":0.18,"official_head_tok_s":8299.5,"separate_container_head_tok_s":8425.6},{"key":"2048x16","point":"seq 2k, batch 16","official_run_speedup":1.6672,"separate_container_speedup":1.6895,"speedup_delta_pct":1.34,"official_head_tok_s":6828.3,"separate_container_head_tok_s":6923.9},{"key":"4096x1","point":"seq 4k, batch 1","official_run_speedup":2.1844,"separate_container_speedup":2.19,"speedup_delta_pct":0.26,"official_head_tok_s":8571.8,"separate_container_head_tok_s":8673.5},{"key":"4096x8","point":"seq 4k, batch 8","official_run_speedup":1.6593,"separate_container_speedup":1.6698,"speedup_delta_pct":0.63,"official_head_tok_s":6728.5,"separate_container_head_tok_s":6812.4}]}}}</script>
 <script>
 (function() {
-  const DATA = JSON.parse(document.getElementById("halo-data").textContent);
-  const POINTS = DATA.result.points;
-  const ECON_BY_KEY = Object.fromEntries(DATA.ledger.token_economics_b200.per_point.map(p => [p.key, p]));
+  let DATA = JSON.parse(document.getElementById("halo-data").textContent);
+  let POINTS = DATA.result.points;
+  let ECON_BY_KEY = Object.fromEntries(DATA.ledger.token_economics_b200.per_point.map(p => [p.key, p]));
 
   let activeMetric = "rate";
   let activeFilter = "all";
   let selectedKey = "4096x1";
 
-  // Check if served by FastAPI dashboard
+  // When served by FastAPI, verify live API endpoints and refresh ledger/parity dynamically.
   if (location.protocol.startsWith("http")) {
-    fetch("/api/health").then(r => r.ok ? r.json() : null).then(j => {
-      if (j && j.status === "ok") {
+    Promise.all([
+      fetch("/api/health").then(r => r.ok ? r.json() : null),
+      fetch("/api/ledger").then(r => r.ok ? r.json() : null),
+      fetch("/api/parity").then(r => r.ok ? r.json() : null),
+    ]).then(([health, liveLedger, liveParity]) => {
+      if (health && health.status === "ok") {
         const el = document.getElementById("live-status");
-        el.textContent = "Live FastAPI · /api/health ok";
+        el.textContent = "Live FastAPI · /api/* verified";
         el.classList.add("pass");
+        if (liveLedger && liveLedger.token_economics_b200) {
+          DATA.ledger = liveLedger;
+          ECON_BY_KEY = Object.fromEntries(liveLedger.token_economics_b200.per_point.map(p => [p.key, p]));
+          renderModal();
+          selectPoint(selectedKey);
+        }
+        if (liveParity && liveParity.step1_30b_comparisons) {
+          DATA.parity = liveParity;
+          renderParity();
+        }
       }
     }).catch(() => {});
   }
 
-  // Tabs
   document.querySelectorAll("nav.tabs button").forEach(btn => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("nav.tabs button").forEach(b => b.classList.remove("active"));
@@ -567,7 +438,6 @@
     });
   });
 
-  // Controls
   document.querySelectorAll("#metric-seg button").forEach(btn => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("#metric-seg button").forEach(b => b.classList.remove("active"));
@@ -612,7 +482,7 @@
     if (activeMetric === "speedup") {
       leg.innerHTML = '<span><i class="dot" style="background:#cbd5e1"></i>Baseline (1.00×)</span><span><i class="dot" style="background:#1d4ed8"></i>Optimized Head Speedup</span>';
     } else if (activeMetric === "cost") {
-      leg.innerHTML = '<span><i class="dot" style="background:#94a3b8"></i>Base $/M tokens (lower is better)</span><span><i class="dot" style="background:#047857"></i>Head $/M tokens</span>';
+      leg.innerHTML = '<span><i class="dot" style="background:#94a3b8"></i>Base GPU $/M tokens (lower is better)</span><span><i class="dot" style="background:#047857"></i>Head GPU $/M tokens</span>';
     } else {
       leg.innerHTML = '<span><i class="dot" style="background:#94a3b8"></i>Stock Base (4a6c0a60)</span><span><i class="dot" style="background:#1d4ed8"></i>Optimized Head (ba40636d)</span>';
     }
@@ -686,10 +556,10 @@
       <dt>Time to end of step 1 (base → head)</dt><dd>${p.base_t1.toFixed(1)}s → ${p.head_t1.toFixed(1)}s</dd>
       <dt>Time to timed window (base → head)</dt><dd>${p.base_tw.toFixed(1)}s → ${p.head_tw.toFixed(1)}s</dd>
       <dt>Step-1 loss (head vs allowed band)</dt><dd>${p.step1_loss.head.toFixed(4)} [${p.step1_loss.band[0].toFixed(4)}, ${p.step1_loss.band[1].toFixed(4)}]</dd>
-      <dt>25-step mean loss (base → head)</dt><dd>${p.loss_mean.base.toFixed(4)} → ${p.loss_mean.head.toFixed(4)} (±${p.loss_mean.allowed.toFixed(4)})</dd>
+      <dt>Steps 2–25 mean loss (base → head)</dt><dd>${p.loss_mean.base.toFixed(4)} → ${p.loss_mean.head.toFixed(4)} (±${p.loss_mean.allowed.toFixed(4)})</dd>
       <dt>Step-1 pre-clip grad norm (unjudged)</dt><dd>${p.base_gn.toFixed(3)} → ${p.head_gn.toFixed(3)}</dd>
       <dt>Stepped params with grad (base / head)</dt><dd>${p.stepped_params.base} / ${p.stepped_params.head}</dd>
-      <dt>B200 cost / 1M tokens (base → head)</dt><dd>$${econ.base_usd_per_m_tokens.toFixed(4)} → $${econ.head_usd_per_m_tokens.toFixed(4)} (-${econ.cost_reduction_pct.toFixed(1)}%)</dd>
+      <dt>B200 GPU cost / 1M attended tok</dt><dd>$${econ.base_usd_per_m_tokens.toFixed(4)} → $${econ.head_usd_per_m_tokens.toFixed(4)} (-${econ.cost_reduction_pct.toFixed(1)}%)</dd>
     `;
     document.getElementById("insp-repeats").innerHTML = p.base_repeats.map((br, i) => {
       const hr = p.head_repeats[i];
@@ -699,7 +569,6 @@
     renderPointsTable();
   }
 
-  // Tab 2: Cross-host replication & Wave 3
   function renderReplication() {
     const pairs = DATA.replication.pairs;
     const W = 680, H = 230, padL = 48, padR = 16, padT = 18, padB = 42;
@@ -716,22 +585,22 @@
     const bw = 24;
     pairs.forEach((p, idx) => {
       const cx = padL + slotW * (idx + 0.5);
-      const h1 = (p.official_host_speedup / maxV) * plotH;
-      const h2 = (p.replication_host_speedup / maxV) * plotH;
+      const h1 = (p.official_run_speedup / maxV) * plotH;
+      const h2 = (p.separate_container_speedup / maxV) * plotH;
       svg += `<rect x="${cx - bw - 2}" y="${padT + plotH - h1}" width="${bw}" height="${h1}" fill="#1d4ed8" rx="3"/>`;
       svg += `<rect x="${cx + 2}" y="${padT + plotH - h2}" width="${bw}" height="${h2}" fill="#047857" rx="3"/>`;
       svg += `<text x="${cx}" y="${padT + plotH - Math.max(h1, h2) - 6}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#047857" font-family="ui-monospace,monospace">Δ ${p.speedup_delta_pct.toFixed(2)}%</text>`;
       svg += `<text x="${cx}" y="${padT + plotH + 16}" text-anchor="middle" font-size="10.5" fill="#334155" font-family="ui-monospace,monospace">${p.key}</text>`;
     });
-    document.getElementById("repl-chart").innerHTML = `<div class="legend"><span><i class="dot" style="background:#1d4ed8"></i>Official B200 Host</span><span><i class="dot" style="background:#047857"></i>2nd Independent B200 Host</span></div><svg class="chart" viewBox="0 0 ${W} ${H}">${svg}</svg>`;
+    document.getElementById("repl-chart").innerHTML = `<div class="legend"><span><i class="dot" style="background:#1d4ed8"></i>Official Run</span><span><i class="dot" style="background:#047857"></i>Separate B200 Container</span></div><svg class="chart" viewBox="0 0 ${W} ${H}">${svg}</svg>`;
 
     document.getElementById("repl-tbody").innerHTML = pairs.map(p => `<tr>
       <td><code>${p.key}</code></td>
-      <td class="num">${p.official_host_speedup.toFixed(4)}×</td>
-      <td class="num">${p.replication_host_speedup.toFixed(4)}×</td>
+      <td class="num">${p.official_run_speedup.toFixed(4)}×</td>
+      <td class="num">${p.separate_container_speedup.toFixed(4)}×</td>
       <td class="num" style="color:#047857;font-weight:700">${p.speedup_delta_pct.toFixed(2)}%</td>
       <td class="num">${p.official_head_tok_s.toFixed(1)}</td>
-      <td class="num">${p.replication_head_tok_s.toFixed(1)}</td>
+      <td class="num">${p.separate_container_head_tok_s.toFixed(1)}</td>
     </tr>`).join("");
 
     const offMap = Object.fromEntries(POINTS.map(p => [p.key, p]));
@@ -743,15 +612,14 @@
         <td><code>${p.key}</code></td>
         <td class="num">${off ? off.head_rate.toFixed(1) : '—'} tok/s</td>
         <td class="num" style="font-weight:700">${p.head_rate.toFixed(1)} tok/s</td>
-        <td class="num" style="color:${color};font-weight:700">${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(1)}%</td>
+        <td class="num" style="color:${color};font-weight:700">${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(2)}%</td>
       </tr>`;
     }).join("");
   }
 
-  // Tab 3: Parity & tests
   function renderParity() {
     document.getElementById("parity-tbody").innerHTML = DATA.parity.step1_30b_comparisons.map(c => {
-      const highlight = c.pair.includes("base_fa2 vs optimized_head") ? 'style="background:#ecfdf5"' : '';
+      const highlight = c.pair.includes("base_fa2 vs wave3_head") ? 'style="background:#ecfdf5"' : '';
       return `<tr ${highlight}>
         <td><code>${c.shape}</code></td>
         <td>${c.pair}</td>
@@ -762,7 +630,7 @@
       </tr>`;
     }).join("");
 
-    document.getElementById("test-suites").innerHTML = Object.entries(DATA.parity.gpu_test_suites_verified_on_b200_wave3).map(([k, v]) => `
+    document.getElementById("test-suites").innerHTML = Object.entries(DATA.parity.gpu_test_suites_verified_on_b200_wave3_bf947590).map(([k, v]) => `
       <div style="padding:10px 0;border-bottom:1px solid var(--border);">
         <span class="check-pill">PASS</span> <code style="margin-left:6px;font-weight:600">${k}</code>
         <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">${v}</div>
@@ -770,7 +638,6 @@
     `).join("");
   }
 
-  // Tab 4: Modal Ledger & Cost Calculator
   function renderModal() {
     const sel = document.getElementById("calc-shape");
     const opts = [
@@ -795,39 +662,48 @@
       document.getElementById("calc-save-usd").textContent = "$" + (baseUsd - headUsd).toFixed(2);
       document.getElementById("calc-save-pct").textContent = `-${rec.cost_reduction_pct.toFixed(2)}% · ${(baseH - headH).toFixed(2)} h saved`;
     }
-    sel.addEventListener("change", updateCalc);
-    document.getElementById("calc-tokens").addEventListener("input", updateCalc);
+    sel.onchange = updateCalc;
+    document.getElementById("calc-tokens").oninput = updateCalc;
     updateCalc();
 
     const rows = DATA.ledger.entries.map(e => `<tr>
-      <td><strong>${e.run_id}</strong><div style="font-size:11px;color:#64748b">${e.notes}</div></td>
+      <td><strong>${e.run_id}</strong><div style="font-size:11px;color:#64748b">${e.modal_app} · ${e.function}</div></td>
       <td><code>${e.commit.slice(0, 8)}</code></td>
-      <td class="num">${e.gpu}</td>
       <td class="num">${e.launches}</td>
       <td class="num">${(e.launch_seconds / 3600).toFixed(3)}</td>
-      <td class="num">${(e.wall_seconds / 3600).toFixed(3)}</td>
-      <td class="num">$${e.estimated_usd.toFixed(2)}</td>
+      <td class="num">${(e.kit_wall_seconds / 3600).toFixed(3)}</td>
+      <td class="num">$${e.estimated_gpu_usd.toFixed(2)}</td>
+      <td class="num">$${e.estimated_total_usd.toFixed(2)}</td>
       <td><code>${e.source_artifact.split('/').pop()}</code></td>
     </tr>`);
-    const t = DATA.ledger.totals_provable_recorded_artifacts;
+    const t = DATA.ledger.totals_committed_artifacts;
     rows.push(`<tr style="background:#f8fafc;font-weight:700">
-      <td colspan="3">Artifact-backed total (${t.runs} runs)</td>
+      <td colspan="2">Committed artifact total (${t.runs} runs)</td>
       <td class="num">${t.launches}</td>
       <td class="num">${t.b200_gpu_hours_launch.toFixed(3)}</td>
-      <td class="num">${t.b200_gpu_hours_wall.toFixed(3)}</td>
-      <td class="num">$${t.estimated_gpu_usd_wall.toFixed(2)}</td>
+      <td class="num">${t.b200_gpu_hours_kit_wall.toFixed(3)}</td>
+      <td class="num">$${t.estimated_gpu_usd_kit_wall.toFixed(2)}</td>
+      <td class="num">$${t.estimated_container_usd_kit_wall.toFixed(2)}</td>
       <td><code>modal_ledger.json</code></td>
     </tr>`);
     document.getElementById("ledger-tbody").innerHTML = rows.join("");
 
     document.querySelectorAll(".copy-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
+      btn.onclick = () => {
         const text = document.getElementById(btn.dataset.copy).textContent;
+        if (!navigator.clipboard) {
+          btn.textContent = "Copy unsupported";
+          setTimeout(() => btn.textContent = "Copy", 1400);
+          return;
+        }
         navigator.clipboard.writeText(text).then(() => {
           btn.textContent = "Copied";
           setTimeout(() => btn.textContent = "Copy", 1200);
-        }).catch(() => {});
-      });
+        }).catch(() => {
+          btn.textContent = "Copy failed";
+          setTimeout(() => btn.textContent = "Copy", 1400);
+        });
+      };
     });
   }
 

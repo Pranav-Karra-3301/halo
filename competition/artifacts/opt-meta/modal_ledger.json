@@ -1,52 +1,59 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "track": "opt-meta",
   "row": "muse-glimmer-30b-sft-lora-1gpu",
-  "modal_app": "halo-opt-meta-bench",
-  "generated_at_utc": "2026-12-07T09:22:26.847377+00:00",
+  "historical_modal_app": "halo-opt-ref-bench",
+  "standalone_modal_app": "halo-opt-meta-bench",
   "pricing": {
     "source": "https://modal.com/pricing",
+    "verified_date": "2026-12-07",
     "gpu_usd_per_sec": {
-      "B200": 0.001736,
-      "H200": 0.001261,
-      "H100": 0.001097,
+      "B200": 0.002081,
+      "H200": 0.001386,
+      "H100": 0.001192,
       "NONE": 0.0
     },
     "gpu_usd_per_hour": {
-      "B200": 6.25,
-      "H200": 4.54,
-      "H100": 3.95
+      "B200": 7.4916,
+      "H200": 4.9896,
+      "H100": 4.2912
     },
     "cpu_core_usd_per_sec": 1.31e-05,
-    "memory_gib_usd_per_sec": 2.22e-06
+    "memory_gib_usd_per_sec": 2.22e-06,
+    "note": "kit_wall_seconds is compare.py process wall time from each result.json, a lower bound on billed Modal container time (excludes image startup and git/data staging). Both GPU-only and 8-CPU/128-GiB container estimates are reported."
   },
-  "totals_provable_recorded_artifacts": {
+  "totals_committed_artifacts": {
     "runs": 5,
     "launches": 202,
-    "wall_seconds": 24734.9,
+    "kit_wall_seconds": 24734.9,
     "launch_seconds": 24191.4,
-    "b200_gpu_hours_wall": 6.871,
+    "b200_gpu_hours_kit_wall": 6.871,
     "b200_gpu_hours_launch": 6.72,
-    "estimated_gpu_usd_wall": 42.94
+    "estimated_gpu_usd_kit_wall": 51.47,
+    "estimated_container_usd_kit_wall": 61.09
   },
   "official_manifest_run": {
-    "b200_gpu_hours_wall": 3.478,
+    "b200_gpu_hours_kit_wall": 3.478,
     "b200_gpu_hours_launch": 3.41,
-    "estimated_gpu_usd_wall": 21.73
+    "estimated_gpu_usd_kit_wall": 26.05,
+    "estimated_container_usd_kit_wall": 30.92
   },
   "entries": [
     {
       "run_id": "meta_official_r3",
       "category": "official_manifest_run",
-      "function": "run_bench::row",
+      "modal_app": "halo-opt-ref-bench",
+      "function": "modal_ref_bench.py::run_b200_remote (compare.py run)",
       "gpu": "B200",
       "gpu_count": 1,
-      "cpu_cores": 0.0,
-      "memory_gib": 0.0,
-      "container_id": "modal-recorded-artifact",
-      "started_at_utc": "",
-      "ended_at_utc": "",
-      "wall_seconds": 12519.5,
+      "cpu_cores": 8.0,
+      "memory_gib": 128.0,
+      "container_id": "not_recorded",
+      "hostname": "not_recorded",
+      "gpu_uuid": "not_recorded",
+      "started_at_utc": "not_recorded",
+      "ended_at_utc": "not_recorded",
+      "kit_wall_seconds": 12519.5,
       "launch_seconds": 12274.7,
       "launches": 98,
       "commit": "ba40636d00221263f76f45721177019201f5b433",
@@ -54,22 +61,26 @@
       "row": "muse-glimmer-30b-sft-lora-1gpu",
       "points": "1024x1,1024x32,2048x1,2048x16,4096x1,4096x8,8192x1,8192x4,16384x1,16384x2,32768x1",
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
-      "estimated_usd": 21.7339,
+      "estimated_gpu_usd": 26.0531,
+      "estimated_total_usd": 30.9227,
       "source_artifact": "competition/artifacts/opt-meta/result.json",
-      "notes": "Official single-container 3-repeat 12-label (11 unique shapes) B200 benchmark on ba40636d (1.8478x, 7/7 checks PASS)."
+      "notes": "Official single-container 3-repeat 12-label (11 unique shapes) B200 benchmark on ba40636d (1.8478x geomean, 7/7 checks PASS). Feed for competition/submission.yaml."
     },
     {
-      "run_id": "meta_final_r3_host_replication",
-      "category": "cross_host_replication",
-      "function": "run_bench::row",
+      "run_id": "meta_final_r3_separate_container",
+      "category": "separate_container_replication",
+      "modal_app": "halo-opt-ref-bench",
+      "function": "modal_ref_bench.py::run_b200_remote (compare.py run)",
       "gpu": "B200",
       "gpu_count": 1,
-      "cpu_cores": 0.0,
-      "memory_gib": 0.0,
-      "container_id": "modal-recorded-artifact",
-      "started_at_utc": "",
-      "ended_at_utc": "",
-      "wall_seconds": 6512.1,
+      "cpu_cores": 8.0,
+      "memory_gib": 128.0,
+      "container_id": "not_recorded",
+      "hostname": "not_recorded",
+      "gpu_uuid": "not_recorded",
+      "started_at_utc": "not_recorded",
+      "ended_at_utc": "not_recorded",
+      "kit_wall_seconds": 6512.1,
       "launch_seconds": 6361.4,
       "launches": 56,
       "commit": "ba40636d00221263f76f45721177019201f5b433",
@@ -77,22 +88,26 @@
       "row": "muse-glimmer-30b-sft-lora-1gpu",
       "points": "1024x1,1024x32,2048x1,2048x16,4096x1,4096x8",
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
-      "estimated_usd": 11.305,
+      "estimated_gpu_usd": 13.5517,
+      "estimated_total_usd": 16.0846,
       "source_artifact": "competition/artifacts/opt-meta/replication_6pt_result.json",
-      "notes": "Independent B200 container 3-repeat replication on ba40636d across 6 shapes (1024x1..4096x8); max speedup delta vs official host is 1.34%."
+      "notes": "Separate Modal B200 container 3-repeat run on ba40636d covering the six shortest shapes (1024x1 through 4096x8); max speedup delta vs meta_official_r3 is 1.34% (physical host ID was not recorded in the historical runner)."
     },
     {
       "run_id": "meta_wave1_preview5",
       "category": "iterative_preview_wave1",
-      "function": "run_bench::row",
+      "modal_app": "halo-opt-ref-bench",
+      "function": "modal_ref_bench.py::run_b200_remote (relaxed_repeats.py preview)",
       "gpu": "B200",
       "gpu_count": 1,
-      "cpu_cores": 0.0,
-      "memory_gib": 0.0,
-      "container_id": "modal-recorded-artifact",
-      "started_at_utc": "",
-      "ended_at_utc": "",
-      "wall_seconds": 2906.1,
+      "cpu_cores": 8.0,
+      "memory_gib": 128.0,
+      "container_id": "not_recorded",
+      "hostname": "not_recorded",
+      "gpu_uuid": "not_recorded",
+      "started_at_utc": "not_recorded",
+      "ended_at_utc": "not_recorded",
+      "kit_wall_seconds": 2906.1,
       "launch_seconds": 2835.4,
       "launches": 24,
       "commit": "ab55502a35a6b709d74d4d526cfcf065198f38d6",
@@ -100,22 +115,26 @@
       "row": "muse-glimmer-30b-sft-lora-1gpu",
       "points": "1024x1,1024x32,4096x1,4096x8,16384x1",
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
-      "estimated_usd": 5.045,
+      "estimated_gpu_usd": 6.0476,
+      "estimated_total_usd": 7.178,
       "source_artifact": "competition/artifacts/opt-meta/wave1_preview5_result.json",
-      "notes": "Wave 1 (ab55502a) 5-point 1-repeat preview (raw 1.765x) measuring initial Muse Glimmer Triton fusions and chunked head CE."
+      "notes": "Wave 1 (ab55502a) 1-repeat preview on 5 shapes (1024x1, 1024x32, 4096x1, 4096x8, 16384x1; raw 1.7652x); subset differs from official 11-shape sweep."
     },
     {
       "run_id": "meta_wave25_preview5",
       "category": "iterative_preview_wave25",
-      "function": "run_bench::row",
+      "modal_app": "halo-opt-ref-bench",
+      "function": "modal_ref_bench.py::run_b200_remote (relaxed_repeats.py preview)",
       "gpu": "B200",
       "gpu_count": 1,
-      "cpu_cores": 0.0,
-      "memory_gib": 0.0,
-      "container_id": "modal-recorded-artifact",
-      "started_at_utc": "",
-      "ended_at_utc": "",
-      "wall_seconds": 1436.6,
+      "cpu_cores": 8.0,
+      "memory_gib": 128.0,
+      "container_id": "not_recorded",
+      "hostname": "not_recorded",
+      "gpu_uuid": "not_recorded",
+      "started_at_utc": "not_recorded",
+      "ended_at_utc": "not_recorded",
+      "kit_wall_seconds": 1436.6,
       "launch_seconds": 1392.8,
       "launches": 12,
       "commit": "f41be3bd09ad3b58b6136890df28a9a39c676f11",
@@ -123,22 +142,26 @@
       "row": "muse-glimmer-30b-sft-lora-1gpu",
       "points": "1024x1,4096x1,8192x1,16384x1,4096x8",
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
-      "estimated_usd": 2.4939,
+      "estimated_gpu_usd": 2.9896,
+      "estimated_total_usd": 3.5483,
       "source_artifact": "competition/artifacts/opt-meta/wave25_preview5_result.json",
-      "notes": "Wave 2.5 (f41be3bd) 5-point 1-repeat preview (raw 2.101x) measuring packed QKVG/GU, SWAR dropout, and fused activation+LoRA."
+      "notes": "Wave 2.5 (f41be3bd) 1-repeat preview on 5 shapes (1024x1, 4096x1, 8192x1, 16384x1, 4096x8; four batch-1 shapes, raw 2.1008x); not directly comparable to the 11-shape official geomean."
     },
     {
       "run_id": "meta_wave3_preview5",
       "category": "staged_wave3_preview",
-      "function": "run_bench::row",
+      "modal_app": "halo-opt-ref-bench",
+      "function": "modal_ref_bench.py::run_b200_remote (relaxed_repeats.py preview)",
       "gpu": "B200",
       "gpu_count": 1,
-      "cpu_cores": 0.0,
-      "memory_gib": 0.0,
-      "container_id": "modal-recorded-artifact",
-      "started_at_utc": "",
-      "ended_at_utc": "",
-      "wall_seconds": 1360.6,
+      "cpu_cores": 8.0,
+      "memory_gib": 128.0,
+      "container_id": "not_recorded",
+      "hostname": "not_recorded",
+      "gpu_uuid": "not_recorded",
+      "started_at_utc": "not_recorded",
+      "ended_at_utc": "not_recorded",
+      "kit_wall_seconds": 1360.6,
       "launch_seconds": 1327.1,
       "launches": 12,
       "commit": "bf947590fc1ccb24cb60ce132957a1b069d6f8a6",
@@ -146,21 +169,25 @@
       "row": "muse-glimmer-30b-sft-lora-1gpu",
       "points": "1024x1,4096x1,16384x1,4096x8,32768x1",
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
-      "estimated_usd": 2.362,
+      "estimated_gpu_usd": 2.8314,
+      "estimated_total_usd": 3.3606,
       "source_artifact": "competition/artifacts/opt-meta/wave3_preview5_result.json",
-      "notes": "Staged opt-meta-wave3 (c7bb2c19) 5-point 1-repeat preview (raw 1.919x, 32768x1 1.621x, 16384x1 1.860x); full 3-repeat sweep awaits Modal space-1 re-enablement."
+      "notes": "Staged Wave 3 1-repeat preview measuring temporary container commit bf947590 (built from the working tree later committed as opt-meta-wave3 c7bb2c19; 5 shapes: 1024x1, 4096x1, 16384x1, 4096x8, 32768x1; raw 1.9192x vs 1.9034x matched-5 on ba40636d). Full 3-repeat sweep of opt-meta-wave3 awaits Modal space-1 re-enablement."
     }
   ],
   "token_economics_b200": {
     "gpu": "B200",
-    "gpu_usd_per_hour": 6.25,
+    "gpu_usd_per_sec": 0.002081,
+    "gpu_usd_per_hour": 7.4916,
+    "container_8cpu_128gib_usd_per_hour": 8.8919,
     "pricing_source": "https://modal.com/pricing",
+    "pricing_verified_date": "2026-12-07",
     "geomean_illustrative": {
       "base_tok_s": 3902.0,
       "head_tok_s": 7210.1,
       "gain": 1.8478,
-      "base_usd_per_m_tokens": 0.4449,
-      "head_usd_per_m_tokens": 0.2408,
+      "base_usd_per_m_tokens": 0.5333,
+      "head_usd_per_m_tokens": 0.2886,
       "cost_reduction_pct": 45.88
     },
     "per_point": [
@@ -170,8 +197,8 @@
         "base_tok_s": 2915.8,
         "head_tok_s": 7340.8,
         "speedup": 2.5176,
-        "base_usd_per_m_tokens": 0.5954,
-        "head_usd_per_m_tokens": 0.2365,
+        "base_usd_per_m_tokens": 0.7137,
+        "head_usd_per_m_tokens": 0.2835,
         "cost_reduction_pct": 60.28
       },
       {
@@ -180,9 +207,9 @@
         "base_tok_s": 4103.1,
         "head_tok_s": 6917.4,
         "speedup": 1.6859,
-        "base_usd_per_m_tokens": 0.4231,
-        "head_usd_per_m_tokens": 0.251,
-        "cost_reduction_pct": 40.68
+        "base_usd_per_m_tokens": 0.5072,
+        "head_usd_per_m_tokens": 0.3008,
+        "cost_reduction_pct": 40.69
       },
       {
         "key": "2048x1",
@@ -190,9 +217,9 @@
         "base_tok_s": 3608.5,
         "head_tok_s": 8299.5,
         "speedup": 2.3,
-        "base_usd_per_m_tokens": 0.4811,
-        "head_usd_per_m_tokens": 0.2092,
-        "cost_reduction_pct": 56.52
+        "base_usd_per_m_tokens": 0.5767,
+        "head_usd_per_m_tokens": 0.2507,
+        "cost_reduction_pct": 56.53
       },
       {
         "key": "2048x16",
@@ -200,9 +227,9 @@
         "base_tok_s": 4095.7,
         "head_tok_s": 6828.3,
         "speedup": 1.6672,
-        "base_usd_per_m_tokens": 0.4239,
-        "head_usd_per_m_tokens": 0.2542,
-        "cost_reduction_pct": 40.03
+        "base_usd_per_m_tokens": 0.5081,
+        "head_usd_per_m_tokens": 0.3048,
+        "cost_reduction_pct": 40.01
       },
       {
         "key": "4096x1",
@@ -210,9 +237,9 @@
         "base_tok_s": 3924.0,
         "head_tok_s": 8571.8,
         "speedup": 2.1844,
-        "base_usd_per_m_tokens": 0.4424,
-        "head_usd_per_m_tokens": 0.2025,
-        "cost_reduction_pct": 54.23
+        "base_usd_per_m_tokens": 0.5303,
+        "head_usd_per_m_tokens": 0.2428,
+        "cost_reduction_pct": 54.21
       },
       {
         "key": "4096x8",
@@ -220,8 +247,8 @@
         "base_tok_s": 4054.9,
         "head_tok_s": 6728.5,
         "speedup": 1.6593,
-        "base_usd_per_m_tokens": 0.4281,
-        "head_usd_per_m_tokens": 0.258,
+        "base_usd_per_m_tokens": 0.5132,
+        "head_usd_per_m_tokens": 0.3093,
         "cost_reduction_pct": 39.73
       },
       {
@@ -230,8 +257,8 @@
         "base_tok_s": 4071.2,
         "head_tok_s": 8645.3,
         "speedup": 2.1235,
-        "base_usd_per_m_tokens": 0.4264,
-        "head_usd_per_m_tokens": 0.2008,
+        "base_usd_per_m_tokens": 0.5112,
+        "head_usd_per_m_tokens": 0.2407,
         "cost_reduction_pct": 52.91
       },
       {
@@ -240,9 +267,9 @@
         "base_tok_s": 4165.8,
         "head_tok_s": 6616.7,
         "speedup": 1.5883,
-        "base_usd_per_m_tokens": 0.4167,
-        "head_usd_per_m_tokens": 0.2624,
-        "cost_reduction_pct": 37.03
+        "base_usd_per_m_tokens": 0.4995,
+        "head_usd_per_m_tokens": 0.3145,
+        "cost_reduction_pct": 37.04
       },
       {
         "key": "16384x1",
@@ -250,9 +277,9 @@
         "base_tok_s": 4095.5,
         "head_tok_s": 7207.6,
         "speedup": 1.7599,
-        "base_usd_per_m_tokens": 0.4239,
-        "head_usd_per_m_tokens": 0.2409,
-        "cost_reduction_pct": 43.17
+        "base_usd_per_m_tokens": 0.5081,
+        "head_usd_per_m_tokens": 0.2887,
+        "cost_reduction_pct": 43.18
       },
       {
         "key": "16384x2",
@@ -260,9 +287,9 @@
         "base_tok_s": 4111.6,
         "head_tok_s": 6469.8,
         "speedup": 1.5736,
-        "base_usd_per_m_tokens": 0.4222,
-        "head_usd_per_m_tokens": 0.2683,
-        "cost_reduction_pct": 36.45
+        "base_usd_per_m_tokens": 0.5061,
+        "head_usd_per_m_tokens": 0.3216,
+        "cost_reduction_pct": 36.46
       },
       {
         "key": "32768x1",
@@ -270,71 +297,72 @@
         "base_tok_s": 3974.2,
         "head_tok_s": 6182.9,
         "speedup": 1.5558,
-        "base_usd_per_m_tokens": 0.4368,
-        "head_usd_per_m_tokens": 0.2808,
+        "base_usd_per_m_tokens": 0.5236,
+        "head_usd_per_m_tokens": 0.3366,
         "cost_reduction_pct": 35.71
       }
     ]
   },
-  "cross_host_replication": {
+  "separate_container_replication": {
     "measured_commit": "ba40636d00221263f76f45721177019201f5b433",
     "points_replicated": 6,
     "repeats_per_side": 3,
     "max_speedup_delta_pct": 1.34,
+    "scope_note": "Six shortest shapes (1024x1..4096x8) measured in a separate Modal B200 container; physical host UUID was not logged in the historical runner.",
     "pairs": [
       {
         "key": "1024x1",
         "point": "seq 1k, batch 1",
-        "official_host_speedup": 2.5176,
-        "replication_host_speedup": 2.5056,
+        "official_run_speedup": 2.5176,
+        "separate_container_speedup": 2.5056,
         "speedup_delta_pct": 0.48,
         "official_head_tok_s": 7340.8,
-        "replication_head_tok_s": 7316.4
+        "separate_container_head_tok_s": 7316.4
       },
       {
         "key": "1024x32",
         "point": "seq 1k, batch 32",
-        "official_host_speedup": 1.6859,
-        "replication_host_speedup": 1.7062,
+        "official_run_speedup": 1.6859,
+        "separate_container_speedup": 1.7062,
         "speedup_delta_pct": 1.21,
         "official_head_tok_s": 6917.4,
-        "replication_head_tok_s": 7008.2
+        "separate_container_head_tok_s": 7008.2
       },
       {
         "key": "2048x1",
         "point": "seq 2k, batch 1",
-        "official_host_speedup": 2.3,
-        "replication_host_speedup": 2.2958,
+        "official_run_speedup": 2.3,
+        "separate_container_speedup": 2.2958,
         "speedup_delta_pct": 0.18,
         "official_head_tok_s": 8299.5,
-        "replication_head_tok_s": 8425.6
+        "separate_container_head_tok_s": 8425.6
       },
       {
         "key": "2048x16",
         "point": "seq 2k, batch 16",
-        "official_host_speedup": 1.6672,
-        "replication_host_speedup": 1.6895,
+        "official_run_speedup": 1.6672,
+        "separate_container_speedup": 1.6895,
         "speedup_delta_pct": 1.34,
         "official_head_tok_s": 6828.3,
-        "replication_head_tok_s": 6923.9
+        "separate_container_head_tok_s": 6923.9
       },
       {
         "key": "4096x1",
         "point": "seq 4k, batch 1",
-        "official_host_speedup": 2.1844,
-        "replication_host_speedup": 2.19,
+        "official_run_speedup": 2.1844,
+        "separate_container_speedup": 2.19,
         "speedup_delta_pct": 0.26,
         "official_head_tok_s": 8571.8,
-        "replication_head_tok_s": 8673.5
+        "separate_container_head_tok_s": 8673.5
       },
       {
         "key": "4096x8",
         "point": "seq 4k, batch 8",
-        "official_host_speedup": 1.6593,
-        "replication_host_speedup": 1.6698,
+        "official_run_speedup": 1.6593,
+        "separate_container_speedup": 1.6698,
         "speedup_delta_pct": 0.63,
         "official_head_tok_s": 6728.5,
-        "replication_head_tok_s": 6812.4
+        "separate_container_head_tok_s": 6812.4
       }
     ]
   }

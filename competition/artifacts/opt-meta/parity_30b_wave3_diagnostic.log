@@ -1,0 +1,14 @@
+# Verbatim stdout excerpt from 1x NVIDIA B200 30B step-1 gradient diagnostic (modal_ref_bench.py, bf947590)
+# Base commit: 4a6c0a60420262c1da8de11b32277a0d1bc1581b | Candidate commit: bf947590 (Wave 3 working tree)
+# Row: muse-glimmer-30b-sft-lora-1gpu | Model: meta-models/Muse-Glimmer-30B (1297fd7dfeac4598948a5d15886968435c81c2b7)
+
+NVIDIA B200, 183359 MiB, 620.70.06
+DONE base: loss=0.882558 gnorm=0.973626 n_grads=728 fa4_hits=0 static_plan=[True]
+DONE head: loss=0.882909 gnorm=1.275576 n_grads=728 fa4_hits=0 static_plan=[True, True, True]
+PARITY 16384x1 (base_fa4 vs head): loss 0.882558->0.882909 (diff=3.51e-04) | gnorm 0.9736->1.2756 | nonzero=364/728 cos(min=-0.03342, p5=0.16564, med=0.99042) worst=base_model.model.model.language_model.layers.10.self_attn.k_proj.lora_B.default.weight | fa4_hits=0 static_plan=[True, True, True]
+DONE base: loss=0.905404 gnorm=1.502176 n_grads=728 fa4_hits=0 static_plan=[True]
+DONE head: loss=0.905515 gnorm=0.931401 n_grads=728 fa4_hits=104 static_plan=[True]
+DONE base_fa2: loss=0.905305 gnorm=0.948461 n_grads=728 fa4_hits=0 static_plan=[True]
+PARITY 2048x16 (base_fa4 vs head): loss 0.905404->0.905515 (diff=1.11e-04) | gnorm 1.5022->0.9314 | nonzero=364/728 cos(min=-0.37540, p5=-0.05749, med=0.99815) worst=base_model.model.model.language_model.layers.11.self_attn.k_proj.lora_B.default.weight | fa4_hits=104 static_plan=[True]
+PARITY 2048x16 (base_fa4 vs base_fa2): loss 0.905404->0.905305 (diff=9.95e-05) | gnorm 1.5022->0.9485 | nonzero=364/728 cos(min=-0.37483, p5=0.00364, med=0.99869) worst=base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight | fa4_hits=0 static_plan=[True]
+PARITY 2048x16 (base_fa2 vs head): loss 0.905305->0.905515 (diff=2.11e-04) | gnorm 0.9485->0.9314 | nonzero=364/728 cos(min=0.23726, p5=0.44197, med=0.99871) worst=base_model.model.model.language_model.layers.7.self_attn.q_proj.lora_B.default.weight | fa4_hits=104 static_plan=[True]
