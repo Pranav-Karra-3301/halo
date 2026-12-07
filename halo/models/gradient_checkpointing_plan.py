@@ -18,6 +18,7 @@ CHECKPOINTING_OFF = 0
 # Device share a prediction may fill. Dropless EP routing moves the hot rank's receive count from step to
 # step, so an EP group plans with more headroom than its measured step showed.
 DENSE_BUDGET_FRACTION = 0.85
+SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.90
 EP_BUDGET_FRACTION = 0.75
 # Cap bounded-row activation extrapolation so a short measured step never over-extrapolates quadratic workspace.
 MAX_BOUNDED_ROW_SCALE_RATIO = 4.0
@@ -155,6 +156,12 @@ def plan_budget_bytes(step: StepMemory, total_device_bytes: int, ep_group_size: 
     since the device holds what the allocator reserves, fragmentation included."""
     fraction = EP_BUDGET_FRACTION if ep_group_size > 1 else DENSE_BUDGET_FRACTION
     device_share = int(total_device_bytes * fraction) - step.non_torch_bytes
+    return device_share * step.peak // max(step.reserved_peak, step.peak)
+
+
+def adaptive_single_gpu_budget_bytes(step: StepMemory, total_device_bytes: int) -> int:
+    """Single-GPU dense budget for :class:`AdaptiveSingleGpuCheckpointingCallback` (no cross-rank routing skew)."""
+    device_share = int(total_device_bytes * SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION) - step.non_torch_bytes
     return device_share * step.peak // max(step.reserved_peak, step.peak)
 
 

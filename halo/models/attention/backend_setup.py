@@ -182,9 +182,13 @@ def ensure_cudnn_sdpa_off_on_affected_hopper() -> bool:
     return True
 
 
+ALL_ATTENDED_MEMO_ATTR = "_halo_all_attended"
+
+
 def patch_transformers_packed_sequence_probe() -> None:
-    """Skip the packed-sequence probe for a ``flash_attention_mask`` model, as it reads a device flag back at the start
-    of each forward and the flash path finds the documents in ``position_ids`` itself. Other backends keep it."""
+    """Skip the packed-sequence probe and redundant all-ones GPU syncs for a ``flash_attention_mask`` model.
+    The flash path finds documents in ``position_ids`` itself, and an all-attended 2D mask stamped on CPU (or cached
+    after the first mask build) reduces directly to ``None`` without triggering a CUDA-to-host sync."""
     fn = masking_utils._preprocess_mask_arguments
     if getattr(fn, "_halo_packed_probe_skip", False):
         return
@@ -196,6 +200,21 @@ def patch_transformers_packed_sequence_probe() -> None:
         # An implementation outside the global table exits before the probe, and indexing it would raise.
         if impl in interfaces._global_mapping and interfaces[impl] is masking_utils.flash_attention_mask:
             position_ids = None
+            if (
+                cache is None
+                and isinstance(attention_mask, torch.Tensor)
+                and attention_mask.ndim == 2
+                and attention_mask.shape[1] == inputs_embeds.shape[1]
+            ):
+                memo = getattr(attention_mask, ALL_ATTENDED_MEMO_ATTR, None)
+                if memo is not None and memo[0] == attention_mask._version:
+                    if memo[1]:
+                        attention_mask = None
+                elif not attention_mask.is_inference():
+                    all_attended = bool(attention_mask.all())
+                    setattr(attention_mask, ALL_ATTENDED_MEMO_ATTR, (attention_mask._version, all_attended))
+                    if all_attended:
+                        attention_mask = None
         return fn(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx, encoder_hidden_states)
 
     expected, found = inspect.signature(preprocess).parameters, inspect.signature(fn).parameters

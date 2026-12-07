@@ -1,5 +1,5 @@
 """Zero-host-sync chunked Triton linear cross-entropy with optional hidden scale, logit scale, tanh softcap,
-vocabulary cut, bias and top-1 accuracy. Computes loss and in-place logit gradients per token chunk."""
+vocabulary cut, bias, top-1 accuracy, and active-row compaction for completion-only SFT."""
 
 from __future__ import annotations
 
@@ -143,6 +143,7 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
         weight: torch.Tensor,
         bias: torch.Tensor | None,
         targets: torch.Tensor,
+        valid_indices: torch.Tensor | None,
         hidden_scale: float | None,
         logit_scale: float | None,
         softcap: float | None,
@@ -153,25 +154,35 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
         device = hidden.device
         dtype = hidden.dtype
 
-        if n_rows == 0:
-            zero = torch.zeros((), device=device, dtype=torch.float32)
+        n_active = n_rows if valid_indices is None else int(valid_indices.numel())
+        if n_rows == 0 or n_active == 0:
+            loss_zero = torch.zeros((), device=device, dtype=torch.float32)
+            acc_zero = torch.zeros((), device=device, dtype=torch.float32)
             ctx.save_for_backward(
-                torch.empty_like(hidden) if ctx.needs_input_grad[0] else None,
+                torch.zeros_like(hidden) if ctx.needs_input_grad[0] else None,
                 torch.zeros_like(weight) if ctx.needs_input_grad[1] else None,
                 torch.zeros_like(bias) if (bias is not None and ctx.needs_input_grad[2]) else None,
             )
-            return zero, zero
+            ctx.mark_non_differentiable(acc_zero)
+            return loss_zero, acc_zero
 
         need_dhidden = ctx.needs_input_grad[0]
         need_dweight = ctx.needs_input_grad[1]
         need_dbias = bias is not None and ctx.needs_input_grad[2]
         need_any_grad = need_dhidden or need_dweight or need_dbias
 
-        dhidden = torch.empty((n_rows, hidden_dim), device=device, dtype=dtype) if need_dhidden else None
+        if need_dhidden:
+            dhidden = (
+                torch.zeros((n_rows, hidden_dim), device=device, dtype=dtype)
+                if valid_indices is not None
+                else torch.empty((n_rows, hidden_dim), device=device, dtype=dtype)
+            )
+        else:
+            dhidden = None
         dweight = torch.zeros_like(weight, dtype=torch.float32) if need_dweight else None
         dbias = torch.zeros_like(bias, dtype=torch.float32) if need_dbias else None
 
-        chunk_rows = resolve_head_chunk_rows(n_rows, vocab_size)
+        chunk_rows = resolve_head_chunk_rows(n_active, vocab_size)
         block_v, num_warps = _choose_block_v(vocab_size)
         has_logit_scale = logit_scale is not None
         has_softcap = softcap is not None
@@ -182,16 +193,36 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
         correct_total = torch.zeros((), device=device, dtype=torch.float32)
         row_losses = torch.empty((chunk_rows,), device=device, dtype=torch.float32)
         row_correct = torch.empty((chunk_rows,), device=device, dtype=torch.float32) if compute_accuracy else row_losses
+        logits_buf = (
+            torch.empty((chunk_rows, vocab_size), device=device, dtype=dtype) if bias is None else None
+        )
+        dhidden_chunk = (
+            torch.empty((chunk_rows, hidden_dim), device=device, dtype=dtype)
+            if (need_dhidden and valid_indices is not None)
+            else None
+        )
+        weight_t = weight.t()
 
-        for start in range(0, n_rows, chunk_rows):
-            end = min(start + chunk_rows, n_rows)
+        for start in range(0, n_active, chunk_rows):
+            end = min(start + chunk_rows, n_active)
             rows_c = end - start
-            h_c = hidden[start:end]
+            if valid_indices is not None:
+                idx_c = valid_indices[start:end]
+                h_c = hidden.index_select(0, idx_c)
+                t_c = targets.index_select(0, idx_c)
+            else:
+                idx_c = None
+                h_c = hidden[start:end]
+                t_c = targets[start:end]
             if hidden_scale is not None:
                 h_c = h_c * hidden_scale
-            t_c = targets[start:end]
 
-            logits_c = F.linear(h_c, weight, bias)
+            if logits_buf is not None:
+                logits_c = logits_buf[:rows_c]
+                torch.mm(h_c, weight_t, out=logits_c)
+            else:
+                logits_c = F.linear(h_c, weight, bias)
+
             _softcap_ce_fwd_bwd_kernel[(rows_c,)](
                 logits_c,
                 t_c,
@@ -215,15 +246,24 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
                 correct_total = correct_total + row_correct[:rows_c].sum()
 
             if need_dhidden:
-                torch.mm(logits_c, weight, out=dhidden[start:end])
-                if hidden_scale is not None:
-                    dhidden[start:end].mul_(hidden_scale)
+                if idx_c is not None:
+                    d_c = dhidden_chunk[:rows_c]
+                    torch.mm(logits_c, weight, out=d_c)
+                    if hidden_scale is not None:
+                        d_c.mul_(hidden_scale)
+                    dhidden.index_copy_(0, idx_c, d_c)
+                else:
+                    torch.mm(logits_c, weight, out=dhidden[start:end])
+                    if hidden_scale is not None:
+                        dhidden[start:end].mul_(hidden_scale)
             if need_dweight:
                 dweight.add_(torch.mm(logits_c.t(), h_c).float())
             if need_dbias:
                 dbias.add_(logits_c.sum(dim=0, dtype=torch.float32))
-            del logits_c
+            if logits_buf is None:
+                del logits_c
 
+        del logits_buf, dhidden_chunk
         dweight_out = dweight.to(weight.dtype) if dweight is not None else None
         dbias_out = dbias.to(bias.dtype) if dbias is not None else None
         ctx.save_for_backward(dhidden, dweight_out, dbias_out)
@@ -240,7 +280,7 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
             dweight = (dweight.float() * scale).to(dweight.dtype)
         if dbias is not None:
             dbias = (dbias.float() * scale).to(dbias.dtype)
-        return dhidden, dweight, dbias, None, None, None, None, None
+        return dhidden, dweight, dbias, None, None, None, None, None, None
 
 
 def fused_chunked_head_ce_sum(
@@ -249,6 +289,7 @@ def fused_chunked_head_ce_sum(
     bias: torch.Tensor | None,
     targets: torch.Tensor,
     *,
+    valid_indices: torch.Tensor | None = None,
     hidden_scale: float | None = None,
     logit_scale: float | None = None,
     softcap: float | None = None,
@@ -268,11 +309,14 @@ def fused_chunked_head_ce_sum(
         hidden = hidden.contiguous()
     if not targets.is_contiguous():
         targets = targets.contiguous()
+    if valid_indices is not None and not valid_indices.is_contiguous():
+        valid_indices = valid_indices.contiguous()
     return _FusedChunkedHeadCE.apply(
         hidden,
         weight,
         bias,
         targets,
+        valid_indices,
         hidden_scale,
         logit_scale,
         softcap,

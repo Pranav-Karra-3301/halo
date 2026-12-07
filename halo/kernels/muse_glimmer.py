@@ -703,10 +703,12 @@ def _qk_norm_rope_fwd_kernel(
     scale = qk_scale if is_q else 1.0
 
     half_offs = tl.arange(0, HALF_DIM)
+    out_stride_tok = n_heads * HEAD_DIM
     for r in tl.static_range(ROWS):
         tok = tok0 + r
         if tok < n_tokens:
             base = tok * stride_tok + local_head * HEAD_DIM
+            out_base = tok * out_stride_tok + local_head * HEAD_DIM
             x0 = tl.load(in_ptr + base + half_offs).to(tl.float32)
             x1 = tl.load(in_ptr + base + HALF_DIM + half_offs).to(tl.float32)
 
@@ -735,8 +737,8 @@ def _qk_norm_rope_fwd_kernel(
             else:
                 y0 = s0.to(out_ty)
                 y1 = s1.to(out_ty)
-            tl.store(out_ptr + base + half_offs, y0)
-            tl.store(out_ptr + base + HALF_DIM + half_offs, y1)
+            tl.store(out_ptr + out_base + half_offs, y0)
+            tl.store(out_ptr + out_base + HALF_DIM + half_offs, y1)
 
 
 @triton.jit(do_not_specialize=["n_tokens", "seq_len", "qk_scale"])
@@ -785,10 +787,12 @@ def _qk_norm_rope_bwd_kernel(
     scale = qk_scale if is_q else 1.0
 
     half_offs = tl.arange(0, HALF_DIM)
+    dx_stride_tok = n_heads * HEAD_DIM
     for r in tl.static_range(ROWS):
         tok = tok0 + r
         if tok < n_tokens:
             in_base = tok * stride_in_tok + local_head * HEAD_DIM
+            dx_base = tok * dx_stride_tok + local_head * HEAD_DIM
             dy_base = tok * stride_dy_tok + local_head * stride_dy_head
             x0 = tl.load(in_ptr + in_base + half_offs).to(tl.float32)
             x1 = tl.load(in_ptr + in_base + HALF_DIM + half_offs).to(tl.float32)
@@ -814,8 +818,16 @@ def _qk_norm_rope_bwd_kernel(
             coeff = rstd * rstd * dot
             dx0 = rstd * (dn0 - x0 * coeff)
             dx1 = rstd * (dn1 - x1 * coeff)
-            tl.store(dx_ptr + in_base + half_offs, dx0.to(dx_ptr.dtype.element_ty))
-            tl.store(dx_ptr + in_base + HALF_DIM + half_offs, dx1.to(dx_ptr.dtype.element_ty))
+            tl.store(dx_ptr + dx_base + half_offs, dx0.to(dx_ptr.dtype.element_ty))
+            tl.store(dx_ptr + dx_base + HALF_DIM + half_offs, dx1.to(dx_ptr.dtype.element_ty))
+
+
+def _as_row_strided_2d(tensor: torch.Tensor) -> torch.Tensor:
+    """View ``[B, S, W]`` as ``[B*S, W]`` with unit inner stride and uniform row stride without copying packed slices."""
+    bsz, seq_len, width = tensor.shape
+    if tensor.stride(-1) == 1 and (bsz <= 1 or tensor.stride(0) == seq_len * tensor.stride(1)):
+        return tensor.as_strided((bsz * seq_len, width), (tensor.stride(1), 1))
+    return tensor.contiguous().view(bsz * seq_len, width)
 
 
 def _ensure_bshd_grad(grad_bhsd: torch.Tensor) -> torch.Tensor:
@@ -846,8 +858,8 @@ class _FusedQKNormRoPEFn(torch.autograd.Function):
         n_kv_heads = k_width // head_dim
         n_tokens = bsz * seq_len
 
-        q2d = q_raw.contiguous().view(n_tokens, q_width)
-        k2d = k_raw.contiguous().view(n_tokens, k_width)
+        q2d = _as_row_strided_2d(q_raw)
+        k2d = _as_row_strided_2d(k_raw)
         q_out = torch.empty((bsz, seq_len, n_q_heads, head_dim), device=q_raw.device, dtype=q_raw.dtype)
         k_out = torch.empty((bsz, seq_len, n_kv_heads, head_dim), device=k_raw.device, dtype=k_raw.dtype)
         rstd_q = torch.empty((n_tokens, n_q_heads), device=q_raw.device, dtype=torch.float32)
@@ -912,8 +924,8 @@ class _FusedQKNormRoPEFn(torch.autograd.Function):
 
         dq_out = _ensure_bshd_grad(dq_bhsd)
         dk_out = _ensure_bshd_grad(dk_bhsd)
-        dq_in = torch.empty_like(q2d)
-        dk_in = torch.empty_like(k2d)
+        dq_in = torch.empty((n_tokens, n_q_heads * head_dim), device=q2d.device, dtype=q2d.dtype)
+        dk_in = torch.empty((n_tokens, n_kv_heads * head_dim), device=k2d.device, dtype=k2d.dtype)
 
         rows = 4
         if n_tokens > 0:
@@ -1002,37 +1014,173 @@ def _mul_sigmoid_bwd_kernel(x_ptr, gate_ptr, dout_ptr, dx_ptr, dgate_ptr, n_elem
     tl.store(dgate_ptr + offsets, dgate.to(dgate_ptr.dtype.element_ty), mask=mask)
 
 
+@triton.jit(do_not_specialize=["n_rows"])
+def _mul_sigmoid_2d_fwd_kernel(
+    x_ptr,
+    gate_ptr,
+    out_ptr,
+    n_rows,
+    width: tl.constexpr,
+    stride_x,
+    stride_g,
+    BLOCK_M: tl.constexpr,
+    ROWS: tl.constexpr,
+):
+    row0 = tl.program_id(0).to(tl.int64) * ROWS
+    cols = tl.program_id(1) * BLOCK_M + tl.arange(0, BLOCK_M)
+    col_mask = cols < width
+    for r in tl.static_range(ROWS):
+        row = row0 + r
+        mask = col_mask & (row < n_rows)
+        x = tl.load(x_ptr + row * stride_x + cols, mask=mask, other=0.0).to(tl.float32)
+        g = tl.load(gate_ptr + row * stride_g + cols, mask=mask, other=0.0).to(tl.float32)
+        out = x * tl.sigmoid(g)
+        tl.store(out_ptr + row * width + cols, out.to(out_ptr.dtype.element_ty), mask=mask)
+
+
+@triton.jit(do_not_specialize=["n_rows"])
+def _mul_sigmoid_2d_bwd_kernel(
+    x_ptr,
+    gate_ptr,
+    dout_ptr,
+    dx_ptr,
+    dgate_ptr,
+    n_rows,
+    width: tl.constexpr,
+    stride_x,
+    stride_g,
+    stride_dout,
+    BLOCK_M: tl.constexpr,
+    ROWS: tl.constexpr,
+):
+    row0 = tl.program_id(0).to(tl.int64) * ROWS
+    cols = tl.program_id(1) * BLOCK_M + tl.arange(0, BLOCK_M)
+    col_mask = cols < width
+    for r in tl.static_range(ROWS):
+        row = row0 + r
+        mask = col_mask & (row < n_rows)
+        x = tl.load(x_ptr + row * stride_x + cols, mask=mask, other=0.0).to(tl.float32)
+        g = tl.load(gate_ptr + row * stride_g + cols, mask=mask, other=0.0).to(tl.float32)
+        dout = tl.load(dout_ptr + row * stride_dout + cols, mask=mask, other=0.0).to(tl.float32)
+        s = tl.sigmoid(g)
+        dx = dout * s
+        dgate = dout * x * s * (1.0 - s)
+        tl.store(dx_ptr + row * width + cols, dx.to(dx_ptr.dtype.element_ty), mask=mask)
+        tl.store(dgate_ptr + row * width + cols, dgate.to(dgate_ptr.dtype.element_ty), mask=mask)
+
+
 class _FusedMulSigmoidFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
         orig_shape = x.shape
-        x_flat = x.contiguous().view(-1)
-        g_flat = gate.contiguous().view(-1)
-        n_elements = x_flat.numel()
-        out = torch.empty_like(x_flat)
-        if n_elements > 0:
-            block = 1024
-            _mul_sigmoid_fwd_kernel[(triton.cdiv(n_elements, block),)](
-                x_flat, g_flat, out, n_elements, BLOCK_SIZE=block, num_warps=4
+        if x.is_contiguous() and gate.is_contiguous():
+            x_flat = x.view(-1)
+            g_flat = gate.view(-1)
+            n_elements = x_flat.numel()
+            out = torch.empty_like(x_flat)
+            if n_elements > 0:
+                block = 1024
+                _mul_sigmoid_fwd_kernel[(triton.cdiv(n_elements, block),)](
+                    x_flat, g_flat, out, n_elements, BLOCK_SIZE=block, num_warps=4
+                )
+            ctx.save_for_backward(x_flat, g_flat)
+            ctx.meta = (orig_shape, True)
+            return out.view(orig_shape)
+
+        x2d = _as_row_strided_2d(x) if x.ndim == 3 else x.contiguous().view(-1, orig_shape[-1])
+        g2d = _as_row_strided_2d(gate) if gate.ndim == 3 else gate.contiguous().view(-1, orig_shape[-1])
+        n_rows, width = x2d.shape
+        out2d = torch.empty((n_rows, width), device=x.device, dtype=x.dtype)
+        if n_rows > 0:
+            block_m, rows = 512, 8
+            grid = (triton.cdiv(n_rows, rows), triton.cdiv(width, block_m))
+            _mul_sigmoid_2d_fwd_kernel[grid](
+                x2d,
+                g2d,
+                out2d,
+                n_rows,
+                width,
+                x2d.stride(0),
+                g2d.stride(0),
+                BLOCK_M=block_m,
+                ROWS=rows,
+                num_warps=4,
             )
-        ctx.save_for_backward(x_flat, g_flat)
-        ctx.orig_shape = orig_shape
-        return out.view(orig_shape)
+        ctx.save_for_backward(x2d, g2d)
+        ctx.meta = (orig_shape, False)
+        return out2d.view(orig_shape)
 
     @staticmethod
     def backward(ctx, dout: torch.Tensor):
-        x_flat, g_flat = ctx.saved_tensors
-        dout_flat = dout.contiguous().view(-1)
-        n_elements = x_flat.numel()
-        dx = torch.empty_like(x_flat)
-        dgate = torch.empty_like(g_flat)
-        if n_elements > 0:
-            block = 1024
-            _mul_sigmoid_bwd_kernel[(triton.cdiv(n_elements, block),)](
-                x_flat, g_flat, dout_flat, dx, dgate, n_elements, BLOCK_SIZE=block, num_warps=4
+        saved_x, saved_g = ctx.saved_tensors
+        orig_shape, is_flat = ctx.meta
+        if is_flat:
+            dout_flat = dout.contiguous().view(-1)
+            n_elements = saved_x.numel()
+            dx = torch.empty_like(saved_x)
+            dgate = torch.empty_like(saved_g)
+            if n_elements > 0:
+                block = 1024
+                _mul_sigmoid_bwd_kernel[(triton.cdiv(n_elements, block),)](
+                    saved_x, saved_g, dout_flat, dx, dgate, n_elements, BLOCK_SIZE=block, num_warps=4
+                )
+            return dx.view(orig_shape), dgate.view(orig_shape)
+
+        n_rows, width = saved_x.shape
+        dout2d = dout.contiguous().view(n_rows, width)
+        dx2d = torch.empty((n_rows, width), device=saved_x.device, dtype=saved_x.dtype)
+        dgate2d = torch.empty((n_rows, width), device=saved_g.device, dtype=saved_g.dtype)
+        if n_rows > 0:
+            block_m, rows = 512, 8
+            grid = (triton.cdiv(n_rows, rows), triton.cdiv(width, block_m))
+            _mul_sigmoid_2d_bwd_kernel[grid](
+                saved_x,
+                saved_g,
+                dout2d,
+                dx2d,
+                dgate2d,
+                n_rows,
+                width,
+                saved_x.stride(0),
+                saved_g.stride(0),
+                dout2d.stride(0),
+                BLOCK_M=block_m,
+                ROWS=rows,
+                num_warps=4,
             )
-        return dx.view(ctx.orig_shape), dgate.view(ctx.orig_shape)
+        return dx2d.view(orig_shape), dgate2d.view(orig_shape)
 
 
 def fused_mul_sigmoid(x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
     return _FusedMulSigmoidFn.apply(x, gate)
+
+
+class _SplitPackedQkvgFn(torch.autograd.Function):
+    """Unpacks ``[B, S, dq+dk+dv+dg]`` with zero-copy row-strided views for ``q``, ``k``, ``gate`` and contiguous
+    ``v`` for FA4; backward packs ``(dq, dk, dv, dg)`` in one ``torch.cat`` so the base dgrad stays one GEMM."""
+
+    @staticmethod
+    def forward(
+        ctx, qkvg: torch.Tensor, dq: int, dk: int, dv: int
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        ctx.meta = (qkvg.shape[:-1], (dq, dk, dv, qkvg.shape[-1] - dq - dk - dv), qkvg.device, qkvg.dtype)
+        q = qkvg[..., :dq]
+        k = qkvg[..., dq : dq + dk]
+        v = qkvg[..., dq + dk : dq + dk + dv].contiguous()
+        gate = qkvg[..., dq + dk + dv :]
+        return q, k, v, gate
+
+    @staticmethod
+    def backward(ctx, dq_t: torch.Tensor | None, dk_t: torch.Tensor | None, dv_t: torch.Tensor | None, dg_t: torch.Tensor | None):
+        lead, widths, device, dtype = ctx.meta
+        grads = [
+            g if g is not None else torch.zeros((*lead, w), device=device, dtype=dtype)
+            for g, w in zip((dq_t, dk_t, dv_t, dg_t), widths, strict=True)
+        ]
+        return torch.cat(grads, dim=-1), None, None, None
+
+
+def split_packed_qkvg(
+    qkvg: torch.Tensor, dq: int, dk: int, dv: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return _SplitPackedQkvgFn.apply(qkvg, dq, dk, dv)

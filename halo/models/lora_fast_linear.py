@@ -11,7 +11,14 @@ import torch
 import torch.nn as nn
 from peft.tuners.lora.layer import Linear as PeftLoraLinear
 
-from halo.kernels.lora_linear import fused_lora_linear, fused_lora_linear_enabled
+from halo.kernels.lora_linear import (
+    add_bool_dropout_,
+    add_packed_dropout_,
+    apply_packed_dropout,
+    fused_lora_linear,
+    fused_lora_linear_enabled,
+    pack_bool_mask,
+)
 from halo.runtime.ranks import is_global_main_process
 
 logger = logging.getLogger(__name__)
@@ -34,10 +41,12 @@ def _has_hooks(module: nn.Module) -> bool:
     )
 
 
-def _eligible_fast_lora_args(
-    module: PeftLoraLinear, x: torch.Tensor, args: tuple, kwargs: dict
+def extract_fast_lora_params(
+    module: PeftLoraLinear, x: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor, float, float] | None:
-    if args or kwargs or not x.is_cuda or x.dtype not in _FAST_DTYPES:
+    """Return ``(base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p)`` if ``module`` is eligible for fused CUDA
+    LoRA execution on ``x``, else ``None``."""
+    if not x.is_cuda or x.dtype not in _FAST_DTYPES:
         return None
     if module.disable_adapters or module.merged:
         return None
@@ -92,7 +101,7 @@ def _eligible_fast_lora_args(
 
 
 def _warm_lora_dropout_kernels(device: torch.device, dtype: torch.dtype) -> None:
-    """Pre-compile the pack/unpack dropout kernels once at install time without advancing the global RNG state."""
+    """Pre-compile every LoRA dropout Triton kernel once at install time without advancing the global RNG state."""
     with torch.random.fork_rng(devices=[device]), torch.inference_mode(False), torch.enable_grad():
         x = torch.randn((16, 64), device=device, dtype=dtype, requires_grad=True)
         w = torch.randn((32, 64), device=device, dtype=dtype)
@@ -100,6 +109,15 @@ def _warm_lora_dropout_kernels(device: torch.device, dtype: torch.dtype) -> None
         b = torch.randn((32, 8), device=device, dtype=dtype, requires_grad=True)
         out = fused_lora_linear(x, w, None, a, b, 2.0, 0.05, True)
         out.sum().backward()
+
+        # Also compile the bit-packed and in-place additive dropout Triton kernels used above _DIRECT_DROPOUT_MAX_TOKENS.
+        src = torch.randn((16, 64), device=device, dtype=dtype)
+        dst = torch.randn((16, 64), device=device, dtype=dtype)
+        mask = torch.ones((16, 64), device=device, dtype=torch.bool)
+        packed = pack_bool_mask(mask)
+        apply_packed_dropout(src, packed, 1.0 / 0.95)
+        add_packed_dropout_(dst, src, packed, 1.0 / 0.95)
+        add_bool_dropout_(dst, src, mask, 1.0 / 0.95)
 
 
 def install_fused_lora_linear(model: nn.Module) -> int:
@@ -126,7 +144,7 @@ def install_fused_lora_linear(model: nn.Module) -> int:
 
         @functools.wraps(stock_forward)
         def _fast_forward(x: torch.Tensor, *args: Any, _self: PeftLoraLinear = module, **kwargs: Any) -> torch.Tensor:
-            fast = _eligible_fast_lora_args(_self, x, args, kwargs)
+            fast = None if (args or kwargs) else extract_fast_lora_params(_self, x)
             if fast is None:
                 return stock_forward(_self, x, *args, **kwargs)
             base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p = fast

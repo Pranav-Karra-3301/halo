@@ -22,7 +22,9 @@ from halo.distributed.context_parallel.sequence_chunks import cp_local_targets, 
 from halo.kernels.head_cross_entropy import fused_chunked_head_ce_sum, fused_head_ce_enabled
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, shift_labels_left
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
+from halo.models.attention.backend_setup import ALL_ATTENDED_MEMO_ATTR
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
+from halo.models.families.muse_glimmer import install_packed_muse_glimmer_projections
 from halo.models.head_transform import resolve_head_transform
 from halo.models.introspection.module_tree import hidden_state_backbone
 from halo.models.introspection.unwrapping import base_transformers_model, find_peft_model
@@ -42,6 +44,7 @@ logger = logging.getLogger(__name__)
 _CTOR_POSITIONS = resolve_ctor_positions(SFTTrainer, "model", "args", "data_collator", "train_dataset")
 _MULTIMODAL_INPUT_KEYS = ("pixel_values", "pixel_values_videos", "mm_encoder_outputs", "image_grid_thw", "video_grid_thw")
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
+_VALID_TOKEN_IDX_ATTR = "_halo_valid_token_idx"
 
 
 def _hand_trl_a_row_stand_in(ctor_args: tuple, kwargs: dict) -> tuple[tuple, dict, torch.utils.data.Dataset | None]:
@@ -165,8 +168,44 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         self._adaptive_gc_callback = None
         if not self._fsdp_wrapped and not self.parallelism_config.is_tp_mode:
             install_fused_lora_linear(self.model)
+            install_packed_muse_glimmer_projections(self.model)
         self._install_single_gpu_deferred_clip()
         self._install_adaptive_single_gpu_gc()
+
+    def _prepare_inputs(self, inputs):
+        all_attended: bool | None = None
+        valid_idx_cpu: torch.Tensor | None = None
+        shifted_len = 0
+        if isinstance(inputs, dict):
+            mask = inputs.get("attention_mask")
+            if isinstance(mask, torch.Tensor) and mask.device.type == "cpu" and mask.ndim == 2:
+                all_attended = bool(mask.all())
+            cpu_labels = inputs.get("labels")
+            if (
+                isinstance(cpu_labels, torch.Tensor)
+                and cpu_labels.device.type == "cpu"
+                and cpu_labels.ndim == 2
+                and cpu_labels.shape[1] >= 2
+            ):
+                shifted = cpu_labels[0, 1:] if cpu_labels.shape[0] == 1 else shift_labels_left(cpu_labels).reshape(-1)
+                shifted_len = int(shifted.numel())
+                valid_idx_cpu = torch.nonzero(shifted != LABEL_IGNORE_INDEX, as_tuple=False).reshape(-1)
+        prepared = super()._prepare_inputs(inputs)
+        if isinstance(prepared, dict):
+            if all_attended is not None:
+                cuda_mask = prepared.get("attention_mask")
+                if isinstance(cuda_mask, torch.Tensor) and cuda_mask.is_cuda and not cuda_mask.is_inference():
+                    setattr(cuda_mask, ALL_ATTENDED_MEMO_ATTR, (cuda_mask._version, all_attended))
+            if valid_idx_cpu is not None:
+                cuda_labels = prepared.get("labels")
+                if isinstance(cuda_labels, torch.Tensor) and cuda_labels.is_cuda and not cuda_labels.is_inference():
+                    valid_idx_cuda = valid_idx_cpu.to(device=cuda_labels.device, non_blocking=True)
+                    setattr(
+                        cuda_labels,
+                        _VALID_TOKEN_IDX_ATTR,
+                        (cuda_labels._version, valid_idx_cuda, int(valid_idx_cpu.numel()), shifted_len),
+                    )
+        return prepared
 
     def _install_adaptive_single_gpu_gc(self) -> None:
         if any(isinstance(cb, GradientCheckpointingPlanCallback) for cb in self.callback_handler.callbacks):
@@ -305,11 +344,19 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             else:
                 flat_hidden = hidden.reshape(-1, hidden.shape[-1])
                 flat_targets = shift_labels_left(labels).reshape(-1)
+            memo = getattr(labels, _VALID_TOKEN_IDX_ATTR, None)
+            valid_indices: torch.Tensor | None = None
+            n_valid_known: int | None = None
+            if memo is not None and memo[0] == labels._version and memo[3] == flat_targets.numel():
+                n_valid_known = memo[2]
+                if n_valid_known < flat_targets.numel():
+                    valid_indices = memo[1]
             loss_sum, correct_sum = fused_chunked_head_ce_sum(
                 flat_hidden,
                 head.weight,
                 head.bias,
                 flat_targets,
+                valid_indices=valid_indices,
                 hidden_scale=transform.hidden_scale,
                 logit_scale=transform.logit_scale,
                 softcap=transform.softcap,
@@ -317,7 +364,9 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 frozen_head=not head.weight.requires_grad,
                 compute_accuracy=True,
             )
-            valid_tokens = (flat_targets != LABEL_IGNORE_INDEX).sum().to(torch.float32)
+            valid_tokens = (
+                None if n_valid_known is not None else (flat_targets != LABEL_IGNORE_INDEX).sum().to(torch.float32)
+            )
             if getattr(self, "model_accepts_loss_kwargs", False) and num_items_in_batch is not None:
                 denom = (
                     num_items_in_batch.to(device=loss_sum.device, dtype=torch.float32)
@@ -331,11 +380,16 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                     else:
                         hf_loss_scale = self.accelerator.num_processes // self.get_tp_size()
                     loss = loss * hf_loss_scale
+            elif n_valid_known is not None:
+                loss = loss_sum / float(n_valid_known) if n_valid_known > 0 else loss_sum * 0.0
             else:
                 loss = torch.where(valid_tokens > 0, loss_sum / valid_tokens.clamp(min=1.0), loss_sum * 0.0)
-            token_accuracy = torch.where(
-                valid_tokens > 0, correct_sum / valid_tokens.clamp(min=1.0), correct_sum.new_zeros(())
-            )
+            if n_valid_known is not None:
+                token_accuracy = correct_sum / float(n_valid_known) if n_valid_known > 0 else correct_sum.new_zeros(())
+            else:
+                token_accuracy = torch.where(
+                    valid_tokens > 0, correct_sum / valid_tokens.clamp(min=1.0), correct_sum.new_zeros(())
+                )
         fused_outputs = SimpleNamespace(
             loss=loss,
             logits=None,

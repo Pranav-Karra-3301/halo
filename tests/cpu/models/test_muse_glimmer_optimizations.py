@@ -9,10 +9,12 @@ import pytest
 import torch
 import torch.nn as nn
 from peft import LoraConfig, get_peft_model
+from transformers import masking_utils
 
 from halo.callbacks.gradient_checkpointing_plan import AdaptiveSingleGpuCheckpointingCallback
 from halo.kernels.head_cross_entropy import DEFAULT_HEAD_CHUNK_ROWS, resolve_head_chunk_rows
-from halo.models.families.muse_glimmer import apply_muse_glimmer_patches
+from halo.models.attention.backend_setup import ALL_ATTENDED_MEMO_ATTR, patch_transformers_packed_sequence_probe
+from halo.models.families.muse_glimmer import apply_muse_glimmer_patches, install_packed_muse_glimmer_projections
 from halo.models.gradient_checkpointing_plan import (
     StepMemory,
     apply_prefix_checkpointing_policy,
@@ -104,6 +106,8 @@ def test_muse_glimmer_patches_and_fused_lora_fall_back_bitwise_on_cpu():
     peft_cand.load_state_dict(peft_base.state_dict())
     assert install_fused_lora_linear(peft_cand) > 0
     assert install_fused_lora_linear(peft_cand) > 0  # idempotent
+    # Packed base weights are CUDA-only; CPU call stays a no-op.
+    assert install_packed_muse_glimmer_projections(peft_cand) == 0
 
     ids = torch.randint(0, base.config.text_config.vocab_size, (2, 12), generator=torch.Generator().manual_seed(7))
     loss_ref = peft_base(input_ids=ids, labels=ids, use_cache=False).loss
@@ -137,6 +141,30 @@ def test_adamw_bf16_cpu_step_with_cached_param_indices():
     layer(x).sum().backward()
     opt.step()
     assert not torch.equal(layer.weight.detach(), before)
+    assert opt._static_plan is None
+
+
+def test_flash_attention_mask_all_attended_memo():
+    patch_transformers_packed_sequence_probe()
+    cfg = SimpleNamespace(_attn_implementation="flash_attention_4")
+    embeds = torch.zeros((2, 8, 16))
+    patched = masking_utils._preprocess_mask_arguments
+
+    all_ones = torch.ones((2, 8), dtype=torch.long)
+    setattr(all_ones, ALL_ATTENDED_MEMO_ATTR, (all_ones._version, True))
+    res_all_ones = patched(cfg, embeds, all_ones, None, torch.arange(8).unsqueeze(0), 0)
+    assert res_all_ones[1] is None  # attention_mask reduced to None
+
+    padded = torch.ones((2, 8), dtype=torch.long)
+    padded[1, -1] = 0
+    setattr(padded, ALL_ATTENDED_MEMO_ATTR, (padded._version, False))
+    res_padded = patched(cfg, embeds, padded, None, torch.arange(8).unsqueeze(0), 0)
+    assert res_padded[1] is not None  # padded mask preserved
+
+    # Mutating a previously all-ones mask invalidates its memo via _version.
+    all_ones[0, -1] = 0
+    res_mutated = patched(cfg, embeds, all_ones, None, torch.arange(8).unsqueeze(0), 0)
+    assert res_mutated[1] is not None
 
 
 if __name__ == "__main__":

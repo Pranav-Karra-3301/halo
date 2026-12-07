@@ -28,6 +28,7 @@ from halo.models.gradient_checkpointing_plan import (
     GradientCheckpointingPlan,
     PlanContext,
     StepMemory,
+    adaptive_single_gpu_budget_bytes,
     apply_checkpointing_policy,
     apply_prefix_checkpointing_policy,
     candidate_policies,
@@ -467,7 +468,7 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
         if scaled is None:
             self.checkpointed_layers = self.num_layers
             return
-        budget = plan_budget_bytes(scaled, self.total_device_bytes, ep_group_size=1)
+        budget = adaptive_single_gpu_budget_bytes(scaled, self.total_device_bytes)
         checkpointed, predicted = resolve_prefix_checkpoint_count(scaled, self.num_layers, budget)
         self.checkpointed_layers = checkpointed
         if checkpointed < self.num_layers:
