@@ -16,7 +16,11 @@ from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS, eager_mask,
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from halo.kernels.attention_residual import warm_attention_residual_kernels
-from halo.kernels.attention_sink import apply_attention_sink_and_transpose, warm_attention_sink_kernels
+from halo.kernels.attention_sink import scale_attention_sinks_and_transpose, warm_attention_sink_kernels
+from halo.kernels.frozen_head_loss import warm_frozen_head_loss_kernels
+from halo.kernels.inkling2_gates import warm_inkling2_gate_kernels
+from halo.kernels.l2_clip import warm_l2_clip_kernels
+from halo.kernels.short_convolution import warm_short_convolution_kernels
 from halo.models.introspection.config_access import text_config
 
 logger = logging.getLogger(__name__)
@@ -36,9 +40,18 @@ _ATTENTION_CLASSES = (
     inkling2_loop_modeling.Inkling2LoopFullAttention,
 )
 
-# Backward tiles of the 16-bit head_dim-128 kernels: the defaults, with a score_mod reading a captured tensor, exceed
-# SM100's 227 KiB of shared memory per block. fp32 inputs keep the defaults, whose fp32 accumulation these tiles drop.
-_KERNEL_OPTIONS = {"BLOCK_M1": 32, "BLOCK_N1": 64, "BLOCK_M2": 64, "BLOCK_N2": 32}
+# Forward and backward tiles of the 16-bit head_dim-128 kernels: BLOCK_M=64, BLOCK_N=128 with num_stages=2 raises
+# SM occupancy without exceeding SM100's 227 KiB shared memory per block, while keeping the 32x64 / 64x32 backward
+# tiles that fit captured-bias gradients. fp32 inputs keep the defaults, whose fp32 accumulation these tiles drop.
+_KERNEL_OPTIONS = {
+    "BLOCK_M": 64,
+    "BLOCK_N": 128,
+    "BLOCK_M1": 32,
+    "BLOCK_N1": 64,
+    "BLOCK_M2": 64,
+    "BLOCK_N2": 32,
+    "num_stages": 2,
+}
 
 # FlexAttention's block-sparsity tile.
 _TILE = 128
@@ -46,12 +59,18 @@ _TILE = 128
 # shorter row is padded to this length.
 _MIN_ROW_LENGTH = _TILE + 1
 
+
+def _flex_attention_batched(*args, **kwargs):
+    """Distinct Python code object so Dynamo tracks batched ``B > 1`` graphs in their own cache budget."""
+    return flex_attention(*args, **kwargs)
+
+
 # Every call has one shape family per attention signature (heads, widths, relative extent and scaling of the layer; all
 # inputs requiring grad or none), so it compiles twice per signature, a training and a forward-only graph, both at
-# warm-up. Dynamic, so each micro-batch's length reuses the graph. ``_compiled_flex_batched`` is a separate compiled
-# graph for unpadded ``B > 1`` batches so Dynamo never mixes specialized ``B == 1`` guards with symbolic batch guards.
+# warm-up. Dynamic, so each micro-batch's length reuses the graph. ``_compiled_flex_batched`` wraps a distinct helper so
+# unpadded ``B > 1`` calls never share Dynamo's cache limit with ``B == 1`` calls.
 _compiled_flex = torch.compile(flex_attention, dynamic=True)
-_compiled_flex_batched = torch.compile(flex_attention, dynamic=True)
+_compiled_flex_batched = torch.compile(_flex_attention_batched, dynamic=True)
 # Compiled, the mask function fuses into the block reduction, so no dense ``[q_len, kv_len]`` mask is built.
 _compiled_block_mask = torch.compile(create_block_mask, dynamic=True)
 
@@ -306,7 +325,7 @@ def inkling2_relative_flex_attention(
         out = out[:, :, :length]
         lse = lse[:, :, :length]
     # A query with no key in reach has lse -inf, so a zero share: it attends to the sink alone, as on the eager path.
-    return apply_attention_sink_and_transpose(out, lse, sinks), None
+    return scale_attention_sinks_and_transpose(out, lse, sinks), None
 
 
 def register_inkling2_relative_flex() -> str:
@@ -360,9 +379,9 @@ def warm_inkling2_relative_flex_kernels(
                 zeros(1, call.kv_heads, seq, call.head_dim),
                 None,
                 call.scaling,
-                # Laid out as the relative-logits patch emits it: the compiled graph guards on the strides.
+                # Laid out as the relative-logits and sink_proj patches emit them: the compiled graph guards on strides.
                 position_bias=zeros(1, seq, call.heads, call.extent).transpose(1, 2),
-                sinks=zeros(1, call.heads, seq, 1),
+                sinks=zeros(1, seq, call.heads, 1).transpose(1, 2),
                 position_ids=position_ids,
             )
             if records_grad:
@@ -386,7 +405,7 @@ def warm_inkling2_relative_flex_kernels(
                         None,
                         call.scaling,
                         position_bias=wzeros(warm_batch, warm_seq, call.heads, call.extent).transpose(1, 2),
-                        sinks=wzeros(warm_batch, call.heads, warm_seq, 1),
+                        sinks=wzeros(warm_batch, warm_seq, call.heads, 1).transpose(1, 2),
                         position_ids=warm_pos,
                     )
                     if records_grad:
@@ -395,7 +414,19 @@ def warm_inkling2_relative_flex_kernels(
         cfg = text_config(getattr(model, "config", None))
         hidden = getattr(cfg, "hidden_size", None)
         if isinstance(hidden, int) and hidden > 0:
-            warm_attention_residual_kernels(device, dtype, hidden)
+            num_layers = getattr(cfg, "num_hidden_layers", 0)
+            block_layers = getattr(cfg, "n_layers_per_attn_res_block", 0)
+            max_blocks = max(10, (num_layers // block_layers) + 1) if (num_layers and block_layers) else 16
+            warm_attention_residual_kernels(device, dtype, hidden, max_blocks=max_blocks)
+            warm_inkling2_gate_kernels(device, dtype, hidden)
+            d_rel = getattr(cfg, "d_rel", 16)
+            for call in sorted(calls, key=str):
+                warm_short_convolution_kernels(device, dtype, hidden, call.kv_heads, call.head_dim)
+                warm_l2_clip_kernels(device, dtype, call.head_dim, d_rel, call.heads, call.kv_heads)
+            vocab = getattr(cfg, "unpadded_vocab_size", getattr(cfg, "vocab_size", 0))
+            softcap = getattr(cfg, "final_logit_softcapping", None)
+            if isinstance(vocab, int) and vocab >= 4096:
+                warm_frozen_head_loss_kernels(device, dtype, hidden, vocab, softcap)
     logger.info(
         f"Compiled the {INKLING2_RELATIVE_FLEX} FlexAttention kernels of {len(calls)} call(s) (training and "
         "forward-only)"

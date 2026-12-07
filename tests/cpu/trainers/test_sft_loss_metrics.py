@@ -14,7 +14,7 @@ from trl.trainer.utils import entropy_from_logits
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
 from halo.trainers.metrics import world_metrics
 from halo.trainers.metrics.world_metrics import WorldMetrics
-from halo.trainers.sft import DistributedSFTTrainer
+from halo.trainers.sft import DistributedSFTTrainer, _SftFusedHead
 from tests.common.world_metrics import fake_world, rank_states
 
 CP_SIZE = 2
@@ -266,6 +266,117 @@ def test_accumulator_resets_after_a_drain():
 
     _drain_in_lockstep(ranks)
     assert ranks[0]._total_train_tokens == first
+
+
+class _FakeBackbone(torch.nn.Module):
+    def __init__(self, hidden_dim: int):
+        super().__init__()
+        self.proj = torch.nn.Linear(hidden_dim, hidden_dim, bias=False)
+
+    def forward(self, input_ids=None, attention_mask=None, use_cache=False):
+        hidden = self.proj(torch.ones(*input_ids.shape, self.proj.in_features, dtype=torch.float32))
+        return types.SimpleNamespace(last_hidden_state=hidden)
+
+
+class _FakeLM(torch.nn.Module):
+    def __init__(self, hidden_dim: int = 8, vocab: int = 16):
+        super().__init__()
+        self.model = _FakeBackbone(hidden_dim)
+        self.lm_head = torch.nn.Linear(hidden_dim, vocab, bias=False)
+        self.lm_head.weight.requires_grad_(False)
+        self.config = types.SimpleNamespace(_halo_liger_applied={"rms_norm": True, "cross_entropy": True})
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+    def forward(self, **kwargs):
+        raise AssertionError("unfused model.forward should not run when frozen-head FLCE dispatches")
+
+
+def test_frozen_head_flce_dispatches_and_scales_num_items_in_batch():
+    """Frozen-head SFT FLCE computes mean or num_items_in_batch-normalized loss without calling unfused forward."""
+    model = _FakeLM()
+    rank = _rank(cp=False)
+    rank.model = model
+    rank.args = types.SimpleNamespace(
+        use_liger_kernel=True,
+        loss_type="nll",
+        average_tokens_across_devices=True,
+        n_gpu=1,
+    )
+    rank.accelerator = types.SimpleNamespace(unwrap_model=lambda m: m, num_processes=2)
+    rank.get_tp_size = lambda: 1
+    seen: list[str] = []
+
+    def fake_fused_loss(hidden, targets, *, frozen_head=False, reduction="sum", use_chunked_ce=False):
+        assert frozen_head is True
+        assert use_chunked_ce is True
+        seen.append(reduction)
+        loss = (hidden.sum() * 0.0) + (12.0 if reduction == "sum" else 2.0)
+        preds = torch.where(targets == LABEL_IGNORE_INDEX, -1, targets)
+        return loss, preds
+
+    entry = _SftFusedHead(
+        base=model,
+        backbone=model.model,
+        head=model.lm_head,
+        fused_loss=fake_fused_loss,
+        backbone_params=frozenset({"input_ids", "attention_mask", "use_cache"}),
+        takes_var_kwargs=False,
+    )
+    inputs = {"input_ids": torch.ones(2, 4, dtype=torch.long), "attention_mask": torch.ones(2, 4, dtype=torch.long)}
+    labels = torch.tensor([[1, 2, 3, LABEL_IGNORE_INDEX], [4, 5, LABEL_IGNORE_INDEX, 6]])
+
+    rank.model_accepts_loss_kwargs = False
+    loss_mean, out_mean = rank._compute_fused_head_loss(model, entry, inputs, labels, num_items_in_batch=6)
+    assert seen[-1] == "mean" and loss_mean.item() == pytest.approx(2.0)
+    assert out_mean.logits is None and out_mean.token_accuracy.item() == pytest.approx(1.0)
+
+    rank.model_accepts_loss_kwargs = True
+    loss_sum, _ = rank._compute_fused_head_loss(model, entry, inputs, labels, num_items_in_batch=torch.tensor(6))
+    assert seen[-1] == "sum" and loss_sum.item() == pytest.approx(12.0 / 6 * 2)
+
+    loss_zero, _ = rank._compute_fused_head_loss(model, entry, inputs, labels, num_items_in_batch=torch.tensor(0))
+    assert torch.isfinite(loss_zero)
+
+
+def test_frozen_head_flce_skips_ineligible_cases():
+    """Eligibility rejects logits-reading losses, trainable/sharded heads, aux loss, multimodal and non-CUDA inputs."""
+    model = _FakeLM()
+    rank = _rank(cp=False)
+    rank.model = model
+    rank.args = types.SimpleNamespace(use_liger_kernel=True, loss_type="nll")
+    inputs = {"input_ids": torch.ones(1, 4, dtype=torch.long)}
+    labels = torch.ones(1, 4, dtype=torch.long)
+
+    # CPU tensors are skipped (FLCE Triton path is CUDA-only).
+    assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+
+    # Probe skips trainable head weights and explicit fused_linear_cross_entropy=False.
+    model.lm_head.weight.requires_grad_(True)
+    assert rank._probe_sft_fused_head(model, model) is None
+    model.lm_head.weight.requires_grad_(False)
+    model.config._halo_liger_applied = {"fused_linear_cross_entropy": False}
+    assert rank._probe_sft_fused_head(model, model) is None
+
+    # Eligibility skips LOSS_READS_LOGITS, aux_loss_enabled, and multimodal pixel_values.
+    rank.LOSS_READS_LOGITS = True
+    assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+    rank.LOSS_READS_LOGITS = False
+    rank.aux_loss_enabled = True
+    assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+    rank.aux_loss_enabled = False
+    assert rank._resolve_eligible_fused_head(model, {**inputs, "pixel_values": torch.zeros(1)}, labels, None) is None
+
+    # Eligibility skips fp16 AMP runs and hooked output heads.
+    rank.args.fp16 = True
+    assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+    rank.args.fp16 = False
+    hook_handle = model.lm_head.register_forward_hook(lambda _m, _i, o: o)
+    try:
+        assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+    finally:
+        hook_handle.remove()
 
 
 if __name__ == "__main__":

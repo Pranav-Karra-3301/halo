@@ -15,6 +15,7 @@ from liger_kernel.transformers.model.loss_utils import LigerForCausalLMLoss, unp
 from liger_kernel.transformers.model.output_classes import LigerMoeCausalLMOutputWithPast
 from transformers.loss import loss_utils
 
+from halo.kernels.frozen_head_loss import frozen_head_chunked_ce
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, chunked_token_sum, cross_entropy_sum, logit_chunk_rows
 from halo.models.head_transform import HeadTransform, resolve_head_transform, resolve_head_transform_spec
 from halo.models.introspection.config_access import get_config_field
@@ -243,6 +244,7 @@ def fused_head_ce_sum(
     *,
     frozen_head: bool = False,
     reduction: str = "sum",
+    use_chunked_ce: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """The fp32 cross-entropy over the rows of ``hidden`` under ``transform.project(head, hidden)`` (summed by
     default, or reduced per ``reduction``), and each supervised row's argmax (``-1`` when ignored), through Liger's
@@ -256,6 +258,23 @@ def fused_head_ce_sum(
     fused_hidden = transform.scale_hidden(hidden)
     if transform.logit_scale is not None:
         fused_hidden = fused_hidden * transform.logit_scale
+    if (
+        use_chunked_ce
+        and frozen_head
+        and fused_hidden.is_cuda
+        and fused_hidden.dtype in (torch.bfloat16, torch.float32)
+        and weight.dtype == fused_hidden.dtype
+        and reduction in ("mean", "sum")
+    ):
+        return frozen_head_chunked_ce(
+            fused_hidden,
+            weight,
+            targets,
+            bias,
+            softcap=transform.softcap,
+            reduction=reduction,
+            ignore_index=LABEL_IGNORE_INDEX,
+        )
     result = liger_fused_linear_cross_entropy(
         fused_hidden,
         weight,

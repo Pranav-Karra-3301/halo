@@ -7,7 +7,19 @@ import triton
 import triton.language as tl
 
 
-@triton.jit(do_not_specialize=["n_bq", "seq_len"])
+@triton.jit(
+    do_not_specialize=[
+        "n_bq",
+        "seq_len",
+        "heads",
+        "stride_lb",
+        "stride_lh",
+        "stride_lq",
+        "stride_sb",
+        "stride_sh",
+        "stride_sq",
+    ]
+)
 def _attention_sink_transpose_fwd_kernel(
     out_ptr,
     lse_ptr,
@@ -48,7 +60,19 @@ def _attention_sink_transpose_fwd_kernel(
         tl.store(y_ptr + y_base + offs_d, x * share, mask=d_mask)
 
 
-@triton.jit(do_not_specialize=["n_bq", "seq_len"])
+@triton.jit(
+    do_not_specialize=[
+        "n_bq",
+        "seq_len",
+        "heads",
+        "stride_lb",
+        "stride_lh",
+        "stride_lq",
+        "stride_sb",
+        "stride_sh",
+        "stride_sq",
+    ]
+)
 def _attention_sink_transpose_bwd_kernel(
     dy_ptr,
     out_ptr,
@@ -187,9 +211,7 @@ class _FusedAttentionSinkTranspose(torch.autograd.Function):
         )
 
 
-def apply_attention_sink_and_transpose(
-    out: torch.Tensor, lse: torch.Tensor, sinks: torch.Tensor
-) -> torch.Tensor:
+def scale_attention_sinks_and_transpose(out: torch.Tensor, lse: torch.Tensor, sinks: torch.Tensor) -> torch.Tensor:
     """Scale ``out`` ``[B, H, Q, D]`` by ``sigmoid(lse - sinks)`` in fp32, cast back to ``out.dtype``, and return
     contiguous ``[B, Q, H, D]``."""
     if out.is_cuda:
@@ -207,5 +229,5 @@ def warm_attention_sink_kernels(device: torch.device, dtype: torch.dtype, head_d
         out = torch.zeros((1, 2, 4, head_dim), device=device, dtype=dtype, requires_grad=True)
         lse = torch.zeros((1, 2, 4), device=device, dtype=torch.float32, requires_grad=True)
         sinks = torch.zeros((1, 4, 2, 1), device=device, dtype=dtype, requires_grad=True).transpose(1, 2)
-        y = apply_attention_sink_and_transpose(out, lse, sinks)
+        y = scale_attention_sinks_and_transpose(out, lse, sinks)
         torch.autograd.grad(y.sum(), (out, lse, sinks))

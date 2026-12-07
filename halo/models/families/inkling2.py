@@ -1,6 +1,6 @@
 """Inkling 2's patched forwards, on its classes and on Inkling-2-Mini's copies of them: the router and Mini's message
 gates at the run dtype, the compact relative logits ``inkling2_relative_flex`` reads, short convolutions whose taps
-stop at the start of each packed document, and the block and message attention residuals as plain matmuls."""
+stop at the start of each packed document, and fused Triton kernels for attention residuals, L2 clips and gates."""
 
 from __future__ import annotations
 
@@ -14,6 +14,15 @@ import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 import transformers.models.inkling2_loop.modeling_inkling2_loop as inkling2_loop_modeling
 
 from halo.kernels.attention_residual import fused_attention_residual
+from halo.kernels.inkling2_gates import (
+    fused_add_cast,
+    fused_dual_rms_norm_cat,
+    fused_message_mix,
+    fused_rms_norm_cast,
+    fused_sigmoid_mul,
+)
+from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
+from halo.kernels.short_convolution import fused_dynamic_short_conv_k4, fused_static_short_conv_k4
 from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
@@ -32,6 +41,7 @@ UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD = inkling2_loop_modeling.Inkling2Loo
 # whether a row restarts.
 _CROSSING_TAPS_ATTR = "_inkling2_crossing_taps"
 _RESTARTS_ATTR = "_inkling2_restarts"
+_LOG_SCALE_TAU_ATTR = "_inkling2_log_scale_tau"
 
 
 def _router_forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -52,31 +62,107 @@ def _unweighted_rms_norm_forward(self, hidden_states: torch.Tensor) -> torch.Ten
 
 
 def _block_attention_residual_forward(self, block_states, partial_block_states):
-    """Each position's queries attend over its block states through the fused Triton residual kernel, avoiding the
-    fp32 ``torch.cat`` stack, eager RMSNorm and ``magma_sgemmEx_kernel`` batched matmuls."""
+    """Each position's queries attend over its finished blocks and partial block through the fused Triton residual
+    kernel, saving only input aliases and compact softmax statistics for backward."""
     hidden_size = partial_block_states.shape[-1]
     queries = self.query.view(-1, hidden_size)
-    return fused_attention_residual(block_states, partial_block_states, queries, getattr(self.norm, "eps", 1e-6)).unbind(
-        -2
-    )
+    return fused_attention_residual(
+        block_states, partial_block_states, queries, getattr(self.norm, "eps", 1e-6)
+    ).unbind(-2)
 
 
 def _gate_projection(linear: nn.Module, inputs: torch.Tensor) -> torch.Tensor:
     """``linear`` through its own call, which FSDP2's unshard hooks and a PEFT adapter wrap, on input at its weight's
     dtype: fp32 where the run keeps the pin (fp32 masters), the run dtype where it casts it, which upstream's fp32
     input would not meet."""
-    return linear(inputs.to(linear.weight.dtype)).float()
+    return linear(inputs.to(linear.weight.dtype))
 
 
 def _message_gate_forward(self, hidden_states: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
-    """Inkling-2-Mini's ``(1 - forget) * hidden + gain * message``. Upstream runs the two gate projections on fp32
-    inputs against the weights it pins to fp32, which the run dtype casts."""
-    hidden_states, message = hidden_states.float(), message.float()
-    gate_hidden_states = torch.cat([self.norm(hidden_states), self.norm(message)], dim=-1)
-    gate_hidden_states = self.down_proj(gate_hidden_states.to(self.down_proj.weight.dtype)).float()
-    forget_gate = torch.tanh(_gate_projection(self.forget_gate_proj, gate_hidden_states))
-    message_gate = torch.tanh(_gate_projection(self.message_gate_proj, gate_hidden_states))
-    return (1 - forget_gate) * hidden_states + message_gate * message
+    """Inkling-2-Mini's ``(1 - forget) * hidden + gain * message`` via fused dual RMSNorm+cat and tanh-mix kernels
+    while keeping all three linear projections on their modules for FSDP2 and PEFT hooks."""
+    gate_hidden_states = fused_dual_rms_norm_cat(hidden_states, message, self.norm.eps, self.down_proj.weight.dtype)
+    gate_hidden_states = self.down_proj(gate_hidden_states)
+    forget_logits = _gate_projection(self.forget_gate_proj, gate_hidden_states)
+    message_logits = _gate_projection(self.message_gate_proj, gate_hidden_states)
+    return fused_message_mix(hidden_states, message, forget_logits, message_logits)
+
+
+def _norm_cast(norm_mod: nn.Module, hidden_states: torch.Tensor, out_dtype: torch.dtype) -> torch.Tensor:
+    """Fused weighted RMSNorm + cast to ``out_dtype`` on CUDA, skipping dW when frozen; falls back on hooks/DTensor."""
+    weight = getattr(norm_mod, "weight", None)
+    eps = getattr(norm_mod, "variance_epsilon", getattr(norm_mod, "eps", None))
+    if (
+        hidden_states.is_cuda
+        and isinstance(weight, torch.Tensor)
+        and not hasattr(weight, "_local_tensor")
+        and not hasattr(norm_mod, "_hf_hook")
+        and eps is not None
+        and not norm_mod._forward_hooks
+        and not norm_mod._forward_pre_hooks
+        and not norm_mod._backward_hooks
+        and not norm_mod._backward_pre_hooks
+    ):
+        return fused_rms_norm_cast(hidden_states, weight, eps, out_dtype)
+    return norm_mod(hidden_states).to(out_dtype)
+
+
+def _gated_output_projection_forward(self, attn_output: torch.Tensor, hidden_states: torch.Tensor) -> torch.Tensor:
+    """``self.linear((attn_output.float() * sigmoid(self.gate_proj(hidden_states).float())).to(dtype))``."""
+    return self.linear(fused_sigmoid_mul(attn_output, self.gate_proj(hidden_states)))
+
+
+def _cached_log_scale_tau(position_ids: torch.Tensor, alpha: float, n_floor: float) -> torch.Tensor:
+    """Cache the fp32 positional log-scale vector on ``position_ids`` so all full-attention layers share one compute."""
+    cache = getattr(position_ids, _LOG_SCALE_TAU_ATTR, None)
+    if cache is None:
+        cache = {}
+        setattr(position_ids, _LOG_SCALE_TAU_ATTR, cache)
+    key = (alpha, n_floor)
+    tau = cache.get(key)
+    if tau is None:
+        with torch.no_grad():
+            tau = (1.0 + alpha * torch.log(((position_ids + 1).float() / n_floor).clamp(min=1.0))).contiguous()
+        cache[key] = tau
+    return tau
+
+
+def _l2_clip_forward(upstream):
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        if hidden_states.is_cuda and hidden_states.ndim == 4 and hidden_states.shape[-1] <= 256:
+            return fused_l2_clip(hidden_states, self.threshold)
+        return upstream(self, hidden_states)
+
+    return forward
+
+
+def _scaled_l2_clip_forward(upstream):
+    def forward(self, hidden_states: torch.Tensor, position_ids: torch.Tensor | None = None) -> torch.Tensor:
+        if hidden_states.is_cuda and hidden_states.ndim == 4 and hidden_states.shape[-1] <= 256:
+            return fused_l2_clip(hidden_states, self.threshold, scale=self.scale)
+        return upstream(self, hidden_states, position_ids)
+
+    return forward
+
+
+def _log_scaled_l2_clip_forward(upstream):
+    def forward(self, hidden_states: torch.Tensor, position_ids: torch.Tensor) -> torch.Tensor:
+        if (
+            hidden_states.is_cuda
+            and hidden_states.ndim == 4
+            and hidden_states.shape[-1] <= 256
+            and position_ids is not None
+            and position_ids.ndim == 2
+            and position_ids.shape[0] in (1, hidden_states.shape[0])
+            and position_ids.shape[1] == hidden_states.shape[1]
+        ):
+            tau = _cached_log_scale_tau(
+                position_ids, self.log_scale.log_scaling_alpha, self.log_scale.log_scaling_n_floor
+            )
+            return fused_l2_clip(hidden_states, self.l2_clip.threshold, scale=self.scale, tau=tau)
+        return upstream(self, hidden_states, position_ids)
+
+    return forward
 
 
 def _message_attention_residual_forward(self, block_states, partial_block_states, loop_layer_idx):
@@ -123,10 +209,86 @@ def _relative_position_bias_forward(upstream):
     return forward
 
 
+_L2_CLIP_CLASSES = (inkling2_modeling.Inkling2L2Clip, inkling2_loop_modeling.Inkling2LoopL2Clip)
+_SCALED_L2_CLIP_CLASSES = (
+    inkling2_modeling.Inkling2ScaledL2Clip,
+    inkling2_loop_modeling.Inkling2LoopScaledL2Clip,
+)
+_LOG_SCALED_L2_CLIP_CLASSES = (
+    inkling2_modeling.Inkling2LogScaledL2Clip,
+    inkling2_loop_modeling.Inkling2LoopLogScaledL2Clip,
+)
+_UNWEIGHTED_RMS_NORM_CLASSES = (
+    inkling2_modeling.Inkling2UnweightedRMSNorm,
+    inkling2_loop_modeling.Inkling2LoopUnweightedRMSNorm,
+)
+
+
+def _query_projection_forward(self, hidden_states: torch.Tensor, position_ids: torch.Tensor) -> torch.Tensor:
+    """Project queries and fuse L2Clip (+ optional log-scale) with the ``[B, L, H, D] -> [B, H, L, D]`` transpose."""
+    states = self.linear(hidden_states)
+    states = states.view(*states.shape[:-1], -1, self.head_dim)
+    norm = self.norm
+    if (
+        states.is_cuda
+        and states.ndim == 4
+        and self.head_dim <= 256
+        and not hasattr(norm, "_hf_hook")
+        and not hasattr(getattr(norm, "scale", None), "_local_tensor")
+        and not norm._forward_hooks
+        and not norm._forward_pre_hooks
+        and not norm._backward_hooks
+        and not norm._backward_pre_hooks
+    ):
+        if isinstance(norm, _SCALED_L2_CLIP_CLASSES):
+            return fused_l2_clip(states, norm.threshold, scale=norm.scale, transpose_out=True)
+        if (
+            isinstance(norm, _LOG_SCALED_L2_CLIP_CLASSES)
+            and position_ids is not None
+            and position_ids.ndim == 2
+            and position_ids.shape[0] in (1, states.shape[0])
+            and position_ids.shape[1] == states.shape[1]
+        ):
+            tau = _cached_log_scale_tau(
+                position_ids, norm.log_scale.log_scaling_alpha, norm.log_scale.log_scaling_n_floor
+            )
+            return fused_l2_clip(states, norm.l2_clip.threshold, scale=norm.scale, tau=tau, transpose_out=True)
+    return norm(states, position_ids).transpose(1, 2)
+
+
+def _key_value_projection_forward(upstream):
+    """Project keys/values through linear + short-conv and fuse K's L2Clip or V's RMSNorm with the BHLD transpose."""
+
+    @takes_legacy_cache_names
+    def forward(self, hidden_states: torch.Tensor, cache=None, conv_mask=None, cache_offset: int = 0, **kwargs):
+        if not hidden_states.is_cuda:
+            return upstream(self, hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs)
+        states = self.linear(hidden_states)
+        states = self.sconv(
+            states, hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs
+        )
+        states = states.view(*states.shape[:-1], -1, self.head_dim)
+        norm = self.norm
+        if (
+            states.ndim == 4
+            and self.head_dim <= 256
+            and not hasattr(norm, "_hf_hook")
+            and not norm._forward_hooks
+            and not norm._forward_pre_hooks
+        ):
+            if isinstance(norm, _L2_CLIP_CLASSES):
+                return fused_l2_clip(states, norm.threshold, transpose_out=True)
+            if isinstance(norm, _UNWEIGHTED_RMS_NORM_CLASSES):
+                return fused_unweighted_rms_norm_bhld(states, norm.eps)
+        return norm(states).transpose(1, 2)
+
+    return forward
+
+
 def _decoder_layer_forward(upstream):
     """Sets what the layer's patched modules read for this call: whether the relative logits stay compact, and on each
-    short convolution the ``position_ids`` of a full-sequence forward (None under a KV cache). Set per layer call, so
-    a gradient-checkpoint recompute, which calls the layer again, sets it too, as does each pass of a looped layer."""
+    short convolution the ``position_ids`` of a full-sequence forward (None under a KV cache). On uncached CUDA calls,
+    fuses the weighted RMSNorm + bf16 casts and mixed-precision residual adds while calling every submodule intact."""
 
     @takes_legacy_cache_names
     @functools.wraps(upstream)
@@ -135,7 +297,8 @@ def _decoder_layer_forward(upstream):
         attention.relative_position_bias.emits_compact_logits = (
             attention.config._attn_implementation == INKLING2_RELATIVE_FLEX
         )
-        positions = kwargs.get("position_ids") if kwargs.get("cache") is None else None
+        cache = kwargs.get("cache")
+        positions = kwargs.get("position_ids") if cache is None else None
         convolutions = (
             attention.k_proj.sconv,
             attention.v_proj.sconv,
@@ -145,7 +308,112 @@ def _decoder_layer_forward(upstream):
         for convolution in convolutions:
             convolution.document_positions = positions
         try:
-            return upstream(self, *args, **kwargs)
+            is_loop = hasattr(self, "q_message_gate")
+            max_pos_args = 3 if is_loop else 2
+            hidden_states = args[0] if len(args) > 0 else kwargs.get("hidden_states")
+            block_states = args[1] if len(args) > 1 else kwargs.get("block_states")
+            if (
+                len(args) > max_pos_args
+                or hidden_states is None
+                or block_states is None
+                or not hidden_states.is_cuda
+                or cache is not None
+                or kwargs.get("output_attentions", False)
+            ):
+                return upstream(self, *args, **kwargs)
+
+            is_full = hasattr(self, "q_input_layernorm")
+            messages = (args[2] if len(args) > 2 else kwargs.get("messages")) if is_loop else None
+            attention_mask = kwargs.get("attention_mask")
+            relative_distance = kwargs.get("relative_distance")
+            conv_mask = kwargs.get("conv_mask")
+            cache_offset = kwargs.get("cache_offset", 0)
+            extra_kwargs = {
+                k: v
+                for k, v in kwargs.items()
+                if k
+                not in (
+                    "hidden_states",
+                    "block_states",
+                    "messages",
+                    "attention_mask",
+                    "relative_distance",
+                    "conv_mask",
+                    "cache",
+                    "cache_offset",
+                )
+            }
+            conv_kwargs = {"cache": None, "conv_mask": conv_mask, **extra_kwargs}
+            if is_loop:
+                conv_kwargs["cache_offset"] = cache_offset
+
+            dtype = hidden_states.dtype
+            block_residual = hidden_states
+
+            if is_full:
+                if self.attention_input is None:
+                    q_h = k_h = v_h = hidden_states
+                else:
+                    q_h, k_h, v_h = self.attention_input(block_states, hidden_states)
+                if messages is not None:
+                    q_m, k_m, v_m, mlp_message = messages.unbind(-2)
+                    q_h = self.q_message_gate(q_h, q_m)
+                    k_h = self.k_message_gate(k_h, k_m)
+                    v_h = self.v_message_gate(v_h, v_m)
+                attn_kwargs = {
+                    "hidden_states": _norm_cast(self.q_input_layernorm, q_h, dtype),
+                    "key_hidden_states": _norm_cast(self.k_input_layernorm, k_h, dtype),
+                    "value_hidden_states": _norm_cast(self.v_input_layernorm, v_h, dtype),
+                    "attention_mask": attention_mask,
+                    "relative_distance": relative_distance,
+                    **conv_kwargs,
+                }
+            else:
+                if self.attention_input is not None:
+                    hidden_states = self.attention_input(block_states, hidden_states)[0]
+                if messages is None:
+                    normed = _norm_cast(self.input_layernorm, hidden_states, dtype)
+                    attn_kwargs = {
+                        "hidden_states": normed,
+                        "attention_mask": attention_mask,
+                        "relative_distance": relative_distance,
+                        **conv_kwargs,
+                    }
+                    if is_loop:
+                        attn_kwargs["key_hidden_states"] = normed
+                        attn_kwargs["value_hidden_states"] = normed
+                else:
+                    q_m, k_m, v_m, mlp_message = messages.unbind(-2)
+                    attn_kwargs = {
+                        "hidden_states": _norm_cast(
+                            self.input_layernorm, self.q_message_gate(hidden_states, q_m), dtype
+                        ),
+                        "key_hidden_states": _norm_cast(
+                            self.input_layernorm, self.k_message_gate(hidden_states, k_m), dtype
+                        ),
+                        "value_hidden_states": _norm_cast(
+                            self.input_layernorm, self.v_message_gate(hidden_states, v_m), dtype
+                        ),
+                        "attention_mask": attention_mask,
+                        "relative_distance": relative_distance,
+                        **conv_kwargs,
+                    }
+
+            hidden_states, _ = self.self_attn(**attn_kwargs)
+            hidden_states = self.post_attention_convolution(hidden_states, **conv_kwargs)
+
+            if self.is_block_boundary:
+                residual = hidden_states = hidden_states.float()
+                block_states = torch.cat([block_states, block_residual.unsqueeze(-2)], dim=-2)
+            else:
+                residual = hidden_states = fused_add_cast(block_residual, hidden_states, torch.float32)
+
+            hidden_states = self.mlp_input(block_states, hidden_states)[0]
+            if messages is not None:
+                hidden_states = self.mlp_message_gate(hidden_states, mlp_message)
+            hidden_states = self.mlp(_norm_cast(self.post_attention_layernorm, hidden_states, dtype))
+            hidden_states = self.post_mlp_convolution(hidden_states, **conv_kwargs)
+            return fused_add_cast(residual, hidden_states, dtype)
         finally:
             for convolution in convolutions:
                 convolution.document_positions = None
@@ -201,13 +469,27 @@ def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tupl
 
 
 def _short_convolution_forward(upstream):
-    """On a packed row, the upstream convolution less the taps that reach into the previous document; a row holding
-    one document runs the upstream forward."""
+    """On a packed row, the upstream convolution less the taps that reach into the previous document; an uncached,
+    unmasked K=4 CUDA row with fp32 conv weights runs the fused token-major Triton kernel directly."""
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input=None, cache=None, conv_mask=None, cache_offset=0, **kwargs):
         taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if not taps:
+            if (
+                hidden_states.is_cuda
+                and cache is None
+                and conv_mask is None
+                and kwargs.get("seq_idx") is None
+                and self.conv_kernel_size == 4
+                and self.conv1d.bias is None
+                and self.conv1d.weight.ndim == 3
+                and self.conv1d.weight.shape[1] == 1
+                and self.conv1d.weight.shape[2] == 4
+                and self.conv1d.groups == hidden_states.shape[-1]
+                and not hasattr(self.conv1d, "_hf_hook")
+            ):
+                return fused_static_short_conv_k4(hidden_states, self.conv1d.weight.squeeze(1))
             return upstream(
                 self,
                 hidden_states,
@@ -234,12 +516,24 @@ def _short_convolution_forward(upstream):
 
 def _dynamic_short_convolution_forward(upstream):
     """On a packed row, the upstream convolution with each tap's weight zeroed where it reaches into the previous
-    document; a row holding one document runs the upstream forward."""
+    document; an uncached, unmasked K=4 CUDA row runs the fused Triton kernel directly."""
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input, cache=None, conv_mask=None, cache_offset=0, **kwargs):
         taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if not taps:
+            if (
+                hidden_states.is_cuda
+                and cache is None
+                and conv_mask is None
+                and kwargs.get("seq_idx") is None
+                and self.conv_kernel_size == 4
+                and hidden_states.shape[-1] % self.num_heads == 0
+                and (hidden_states.shape[-1] // self.num_heads) <= 256
+            ):
+                batch_size, seq_len, _ = hidden_states.shape
+                dyn_weights = self.weight_proj(dynamic_input).view(batch_size, seq_len, self.num_heads, 4)
+                return fused_dynamic_short_conv_k4(hidden_states, self.static_weight, dyn_weights, self.num_heads)
             return upstream(
                 self,
                 hidden_states,
@@ -312,9 +606,35 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
         ("self", "hidden_states"),
         "_unweighted_rms_norm_forward",
     )
+    verify_upstream_parameters(
+        cls("GatedOutputProjection").forward,
+        ("self", "attn_output", "hidden_states"),
+        "_gated_output_projection_forward",
+    )
+    verify_upstream_parameters(cls("L2Clip").forward, ("self", "hidden_states"), "_l2_clip_forward")
+    verify_upstream_parameters(
+        cls("ScaledL2Clip").forward, ("self", "hidden_states", "position_ids"), "_scaled_l2_clip_forward"
+    )
+    verify_upstream_parameters(
+        cls("LogScaledL2Clip").forward, ("self", "hidden_states", "position_ids"), "_log_scaled_l2_clip_forward"
+    )
+    verify_upstream_parameters(
+        cls("QueryProjection").forward, ("self", "hidden_states", "position_ids"), "_query_projection_forward"
+    )
+    verify_upstream_parameters(
+        cls("KeyValueProjection").forward,
+        ("self", "hidden_states", "cache", "conv_mask", "cache_offset", "kwargs"),
+        "_key_value_projection_forward",
+    )
     patch_layer_forward(router, _router_forward)
     modeling.get_relative_distance = _relative_distance_forward(upstream["relative_distance"])
     patch_layer_forward(cls("UnweightedRMSNorm"), _unweighted_rms_norm_forward)
+    patch_layer_forward(cls("GatedOutputProjection"), _gated_output_projection_forward)
+    patch_layer_forward(cls("L2Clip"), _l2_clip_forward(cls("L2Clip").forward))
+    patch_layer_forward(cls("ScaledL2Clip"), _scaled_l2_clip_forward(cls("ScaledL2Clip").forward))
+    patch_layer_forward(cls("LogScaledL2Clip"), _log_scaled_l2_clip_forward(cls("LogScaledL2Clip").forward))
+    patch_layer_forward(cls("QueryProjection"), _query_projection_forward)
+    patch_layer_forward(cls("KeyValueProjection"), _key_value_projection_forward(cls("KeyValueProjection").forward))
     patch_layer_forward(cls("BlockAttentionResidual"), _block_attention_residual_forward)
     patch_layer_forward(
         cls("RelativePositionBias"), _relative_position_bias_forward(upstream["relative_position_bias"])

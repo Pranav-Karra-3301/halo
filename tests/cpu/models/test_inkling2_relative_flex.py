@@ -13,6 +13,14 @@ import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 from torch.nn.attention import flex_attention as flex_attention_module
 from torch.nn.attention.flex_attention import create_block_mask, create_mask, flex_attention
 
+from halo.kernels.attention_sink import scale_attention_sinks_and_transpose
+from halo.kernels.inkling2_gates import (
+    fused_add_cast,
+    fused_dual_rms_norm_cat,
+    fused_message_mix,
+    fused_rms_norm_cast,
+    fused_sigmoid_mul,
+)
 from halo.model_loading.parallel import whole_model
 from halo.models.attention import inkling2_relative_flex as kernel
 from halo.models.attention import selection
@@ -23,7 +31,11 @@ from halo.models.attention.inkling2_relative_flex import (
     warm_inkling2_relative_flex_kernels,
 )
 from halo.models.attention.selection import _TOOLKIT_ATTENTION_REGISTRARS, resolve_attn_implementation
-from halo.models.families.inkling2 import UPSTREAM_GET_RELATIVE_DISTANCE, apply_inkling2_patches
+from halo.models.families.inkling2 import (
+    UPSTREAM_GET_RELATIVE_DISTANCE,
+    _decoder_layer_forward,
+    apply_inkling2_patches,
+)
 from halo.models.introspection.loops import layer_passes
 from halo.models.moe.family_specs import MOE_FAMILY_SPECS, find_moe_family_spec
 from tests.common.composite_rows import composite_model_and_rows
@@ -427,6 +439,87 @@ def test_a_pin_the_kernel_replaces_is_named_in_a_warning(monkeypatch, caplog):
         _resolve(monkeypatch, None, cuda=True)
         _resolve(monkeypatch, "eager", cuda=True)
         assert "ignoring attn_implementation" not in caplog.text
+
+
+@pytest.mark.parametrize("window", [None, 300], ids=["full", "window"])
+def test_shared_block_mask_matches_dense_and_caches_on_position_ids(window):
+    position_ids = torch.arange(_MASK_LENGTH).unsqueeze(0)
+    mask = kernel._shared_block_mask(position_ids, window, _MASK_LENGTH)
+    assert kernel._shared_block_mask(position_ids, window, _MASK_LENGTH) is mask
+    per_score = create_mask(mask.mask_mod, 1, 1, _MASK_LENGTH, _MASK_LENGTH, device="cpu")[0, 0]
+    reference = _dense_reference(position_ids, None, window, 1, _MASK_LENGTH)[0]
+    assert torch.equal(per_score, reference)
+
+
+def test_inkling2_kernel_cpu_fallbacks_match_eager():
+    """CPU fallbacks for attention sink, gate kernels, RMSNorm+cast and residual adds match eager fwd+bwd."""
+    g = torch.Generator().manual_seed(7)
+    out = torch.randn(2, 4, 16, 8, generator=g, requires_grad=True)
+    lse = torch.randn(2, 4, 16, generator=g)
+    lse[0, 0, 0] = float("-inf")
+    lse.requires_grad_(True)
+    sinks = torch.randn(2, 4, 16, 1, generator=g, requires_grad=True)
+    y = scale_attention_sinks_and_transpose(out, lse, sinks)
+    assert y.shape == (2, 16, 4, 8) and y[0, 0, 0].abs().max().item() == 0.0
+    share = torch.where(lse == float("-inf"), 0.0, torch.sigmoid(lse - sinks.squeeze(-1)))
+    expected_y = (out.float() * share.unsqueeze(-1)).to(out.dtype).transpose(1, 2)
+    torch.testing.assert_close(y, expected_y)
+    y.sum().backward()
+    assert torch.isfinite(out.grad).all() and torch.isfinite(lse.grad).all() and torch.isfinite(sinks.grad).all()
+
+    h = torch.randn(2, 12, 32, generator=g)
+    m = torch.randn(2, 12, 32, generator=g)
+    fl = torch.randn(2, 12, 32, generator=g)
+    ml = torch.randn(2, 12, 32, generator=g)
+    w = torch.randn(32, generator=g) + 1.0
+    torch.testing.assert_close(fused_sigmoid_mul(h, fl), h * torch.sigmoid(fl))
+    nh = h * torch.rsqrt(h.square().mean(-1, keepdim=True) + 1e-6)
+    nm = m * torch.rsqrt(m.square().mean(-1, keepdim=True) + 1e-6)
+    torch.testing.assert_close(fused_dual_rms_norm_cat(h, m, 1e-6, torch.float32), torch.cat([nh, nm], dim=-1))
+    torch.testing.assert_close(fused_message_mix(h, m, fl, ml), (1.0 - torch.tanh(fl)) * h + torch.tanh(ml) * m)
+    torch.testing.assert_close(fused_rms_norm_cast(h, w, 1e-6, torch.float32), w * nh)
+    torch.testing.assert_close(fused_add_cast(h, m, torch.float32), h + m)
+
+
+def test_decoder_layer_forward_delegates_extra_positional_args():
+    """Extra positional arguments (e.g. positional attention_mask or cache) delegate straight to upstream."""
+    seen: list[tuple] = []
+
+    def upstream(self, *args, **kwargs):
+        seen.append((args, kwargs))
+        return "upstream"
+
+    wrapped = _decoder_layer_forward(upstream)
+
+    def conv():
+        return type("_Conv", (), {"document_positions": None})()
+
+    fake_attn = type(
+        "_Attn",
+        (),
+        {
+            "config": type("_Cfg", (), {"_attn_implementation": INKLING2_RELATIVE_FLEX})(),
+            "relative_position_bias": type("_Bias", (), {"emits_compact_logits": False})(),
+            "k_proj": type("_KV", (), {"sconv": conv()})(),
+            "v_proj": type("_KV", (), {"sconv": conv()})(),
+        },
+    )()
+    fake_layer = type(
+        "_Layer",
+        (),
+        {
+            "self_attn": fake_attn,
+            "post_attention_convolution": conv(),
+            "post_mlp_convolution": conv(),
+        },
+    )()
+    fake_cuda = type("_FakeCudaTensor", (), {"is_cuda": True})()
+    assert wrapped(fake_layer, fake_cuda, fake_cuda, "pos_mask") == "upstream"
+    assert len(seen) == 1 and seen[0][0] == (fake_cuda, fake_cuda, "pos_mask")
+    # Loop layer accepts 3 positional args (hidden, block_states, messages) and delegates on 4th.
+    fake_layer.q_message_gate = object()
+    assert wrapped(fake_layer, fake_cuda, fake_cuda, "messages", "pos_mask") == "upstream"
+    assert len(seen) == 2 and seen[1][0] == (fake_cuda, fake_cuda, "messages", "pos_mask")
 
 
 if __name__ == "__main__":

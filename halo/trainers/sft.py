@@ -202,7 +202,9 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             tree_plan = inputs.get(TREE_ATTENTION_KEY)
             if fused_head is not None:
                 with expert_load_token_weights(None if tree_plan is None else tree_plan["leaf_count"]):
-                    loss, outputs = self._compute_fused_head_loss(model, fused_head, inputs, labels, num_items_in_batch)
+                    loss, outputs = self._compute_fused_head_loss(
+                        model, fused_head, inputs, labels, num_items_in_batch
+                    )
             else:
                 self._add_trl_forward_inputs(inputs, prediction_loss_only)
                 with expert_load_token_weights(None if tree_plan is None else tree_plan["leaf_count"]):
@@ -302,8 +304,20 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             inputs_embeds is not None and not inputs_embeds.is_cuda
         ):
             return None
+        if getattr(self.args, "fp16", False):
+            return None
         entry = self._resolve_sft_fused_head(model)
-        if entry is None or entry.head.weight.requires_grad:
+        if (
+            entry is None
+            or type(entry.head) is not torch.nn.Linear
+            or entry.head.weight.requires_grad
+            or hasattr(entry.head.weight, "_local_tensor")
+            or hasattr(entry.head, "_hf_hook")
+            or entry.head._forward_hooks
+            or entry.head._forward_pre_hooks
+            or entry.head._backward_hooks
+            or entry.head._backward_pre_hooks
+        ):
             return None
         if not entry.takes_var_kwargs:
             backbone_keys = {k for k in inputs if k not in _FUSED_HEAD_NON_BACKBONE_KEYS}
@@ -336,12 +350,13 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 shift_labels,
                 frozen_head=True,
                 reduction="sum" if use_num_items else "mean",
+                use_chunked_ce=True,
             )
             if use_num_items:
                 denom = (
-                    num_items_in_batch.to(loss.device)
+                    num_items_in_batch.to(loss.device).clamp(min=1)
                     if isinstance(num_items_in_batch, torch.Tensor)
-                    else num_items_in_batch
+                    else max(num_items_in_batch, 1)
                 )
                 loss = loss / denom
                 if getattr(self.args, "average_tokens_across_devices", False):
