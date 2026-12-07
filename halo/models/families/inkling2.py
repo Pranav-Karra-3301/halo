@@ -13,6 +13,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 import transformers.models.inkling2_loop.modeling_inkling2_loop as inkling2_loop_modeling
+from transformers.modeling_layers import GradientCheckpointingLayer
 
 from halo.kernels.attention_residual import fused_attention_residual
 from halo.kernels.inkling2_gates import (
@@ -37,14 +38,14 @@ UPSTREAM_GET_RELATIVE_DISTANCE = inkling2_modeling.get_relative_distance
 UPSTREAM_BLOCK_ATTENTION_RESIDUAL_FORWARD = inkling2_modeling.Inkling2BlockAttentionResidual.forward
 UPSTREAM_LOOP_GET_RELATIVE_DISTANCE = inkling2_loop_modeling.get_relative_distance
 UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual.forward
-_upstream_decoder_layer_forwards: dict[type, object] = {}
+_decoder_layer_classes: set[type] = set()
 _upstream_patched_forwards: dict[type, object] = {}
 _applied_patched_forwards: dict[type, object] = {}
 
 
 def upstream_decoder_layer_forward(layer_cls: type):
     """Return the saved upstream ``forward`` for a patched Inkling 2 decoder layer class, if recorded."""
-    return _upstream_decoder_layer_forwards.get(layer_cls)
+    return _upstream_patched_forwards.get(layer_cls) if layer_cls in _decoder_layer_classes else None
 
 
 def _reference_message_gate_forward(self, hidden_states: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
@@ -57,18 +58,27 @@ def _reference_message_gate_forward(self, hidden_states: torch.Tensor, message: 
     return (1 - forget_gate) * hidden_states + message_gate * message
 
 
-def _record_and_patch(target_cls: type, new_forward, *, reference_forward=None) -> None:
+def _record_and_patch(
+    target_cls: type, new_forward, *, reference_forward=None, is_decoder_layer: bool = False
+) -> None:
     """Record the pre-patch (or dtype-safe pure-PyTorch reference) ``forward`` before patching ``target_cls``."""
-    raw_current = getattr(target_cls.forward, "__wrapped__", target_cls.forward)
+    raw_current = (
+        getattr(target_cls.forward, "__wrapped__", target_cls.forward)
+        if issubclass(target_cls, GradientCheckpointingLayer)
+        else target_cls.forward
+    )
     _upstream_patched_forwards.setdefault(target_cls, raw_current if reference_forward is None else reference_forward)
     _applied_patched_forwards[target_cls] = new_forward
+    if is_decoder_layer:
+        _decoder_layer_classes.add(target_cls)
     patch_layer_forward(target_cls, new_forward)
 
 
 @contextlib.contextmanager
 def unpatched_inkling2_forwards():
     """Temporarily restore every optimization-patched Inkling 2 class ``forward`` to its pure-PyTorch upstream or
-    base-Halo reference so parity tests compare against an independent unpatched decoder stack."""
+    base-Halo reference (leaving base Halo's bf16-safe router and ``get_relative_distance`` intact) so parity tests
+    compare against an independent unpatched decoder stack."""
     try:
         for cls, ref_fwd in _upstream_patched_forwards.items():
             patch_layer_forward(cls, ref_fwd)
@@ -592,7 +602,7 @@ def _short_convolution_forward(upstream):
         kernel_size = self.conv_kernel_size
         residual = hidden_states.float()
         context = inkling2_modeling.apply_mask_to_padding_states(residual, conv_mask)
-        # Pre-mask every tap crossing a document start in fp32 before accumulation (avoids post-conv bf16 cancellation).
+        # Select valid prior-doc taps with torch.where so forward outputs isolate prior-doc Inf values without 0*Inf=NaN.
         positions = self.document_positions[0]
         weight = self.conv1d.weight.squeeze(1).float()
         out = torch.zeros_like(residual)
@@ -781,8 +791,11 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
             _LOOP_DECODER_LAYER_PARAMETERS if is_loop else _DECODER_LAYER_PARAMETERS,
             f"_decoder_layer_forward({prefix}{name})",
         )
-        _upstream_decoder_layer_forwards[layer] = layer.forward
-        _record_and_patch(layer, _decoder_layer_forward(layer.forward, is_full=is_full, is_loop=is_loop))
+        _record_and_patch(
+            layer,
+            _decoder_layer_forward(layer.forward, is_full=is_full, is_loop=is_loop),
+            is_decoder_layer=True,
+        )
 
 
 def apply_inkling2_patches() -> None:

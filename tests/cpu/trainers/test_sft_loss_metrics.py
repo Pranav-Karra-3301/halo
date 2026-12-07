@@ -481,6 +481,33 @@ def test_frozen_head_flce_skips_ineligible_cases():
         finally:
             hook_handle.remove()
 
+        # User liger_kernel_config={"fused_linear_cross_entropy": False} disables frozen-head CE even when the
+        # model's Liger applier filters that key out of LIGER_APPLIED_CONFIG_ATTR (e.g. Inkling 2).
+        rank._sft_fused_head_cache.clear()
+        rank.args.liger_kernel_config = {"fused_linear_cross_entropy": False}
+        assert rank._resolve_sft_fused_head(model) is None
+        rank.args.liger_kernel_config = None
+        assert rank._resolve_sft_fused_head(model) is not None
+
+        # Single-rank trainer init warms Inkling 2 CUDA kernels directly; world_size > 1 leaves warm-up to the barrier.
+        warmed: list[tuple[torch.dtype, torch.device]] = []
+        fake_param = types.SimpleNamespace(dtype=torch.bfloat16, device=torch.device("cuda:0"))
+        rank.model = types.SimpleNamespace(parameters=lambda: iter([fake_param]))
+        with (
+            mock.patch("halo.trainers.sft.torch.cuda.is_available", return_value=True),
+            mock.patch(
+                "halo.trainers.sft.warm_inkling2_relative_flex_kernels",
+                side_effect=lambda _m, *, dtype, device: warmed.append((dtype, device)),
+            ),
+        ):
+            with mock.patch("halo.trainers.sft.get_global_world_size", return_value=1):
+                rank._warm_single_rank_inkling_kernels()
+            assert warmed == [(torch.bfloat16, torch.device("cuda:0"))]
+            warmed.clear()
+            with mock.patch("halo.trainers.sft.get_global_world_size", return_value=2):
+                rank._warm_single_rank_inkling_kernels()
+            assert warmed == []
+
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

@@ -6,6 +6,7 @@ the tiny Inkling-2-Mini, whose looped layers run three times, does both at 48 to
 one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster and in less memory than eager; and
 at 2,048 tokens its bf16 gradients are no further from the fp64 eager attention's than the bf16 eager attention's."""
 
+import os
 import time
 from unittest import mock
 
@@ -13,6 +14,7 @@ import torch
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 
 from halo.models.attention import inkling2_relative_flex as flex_kernel
+from halo.models.attention import selection as attn_selection
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
     inkling2_relative_flex_attention,
@@ -344,23 +346,25 @@ def check_batched_bf16_and_near_far_parity() -> None:
                 rel = (got.float() - ref.float()).norm().item() / (ref.float().norm().item() + 1e-8)
                 assert rel < 2e-2, f"batched vs rowwise {name} (window={window}) rel_l2={rel:.4f}"
 
-        # Independent fp32 eager oracle on row 0 across boundary lengths E-1, E, E+1 and L=1408 (Near+Far FA4).
-        for edge_len in (extent - 1, extent, extent + 1, length):
+        # Independent fp32 eager oracle across boundary lengths E-1, E, E+1 (batch 1 & 2) and L=1408 (Near+Far FA4).
+        for batch_sz, edge_len in ((1, extent - 1), (1, extent), (1, extent + 1), (2, extent + 1), (1, length)):
             before = fa4_calls
             q_e, k_e, v_e, r_e, s_e = (
-                t[:1, :, :edge_len].float().clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0)
+                t[:batch_sz, :, :edge_len].float().clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0)
             )
             out_e = _eager_attention(q_e, k_e, v_e, r_e, s_e)
-            (out_e * go[:1, :edge_len].float()).sum().backward()
-            q_f, k_f, v_f, r_f, s_f = (t[:1, :, :edge_len].clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0))
+            (out_e * go[:batch_sz, :edge_len].float()).sum().backward()
+            q_f, k_f, v_f, r_f, s_f = (
+                t[:batch_sz, :, :edge_len].clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0)
+            )
             out_f, _ = inkling2_relative_flex_attention(
                 layer, q_f, k_f, v_f, None, scaling=head_dim**-0.5, position_bias=r_f, sinks=s_f
             )
-            (out_f * go[:1, :edge_len]).sum().backward()
+            (out_f * go[:batch_sz, :edge_len]).sum().backward()
             if edge_len <= extent:
-                assert fa4_calls == before, f"L={edge_len} <= extent must veto FA4"
+                assert fa4_calls == before, f"B={batch_sz} L={edge_len} <= extent must veto FA4"
             elif is_sm100:
-                assert fa4_calls > before, f"L={edge_len} > extent must take Near+Far FA4 on SM100+"
+                assert fa4_calls > before, f"B={batch_sz} L={edge_len} > extent must take Near+Far FA4 on SM100+"
             for name, got, ref in (
                 ("out", out_f, out_e),
                 ("dq", q_f.grad, q_e.grad),
@@ -370,7 +374,7 @@ def check_batched_bf16_and_near_far_parity() -> None:
                 ("ds", s_f.grad, s_e.grad),
             ):
                 rel = (got.float() - ref.float()).norm().item() / (ref.float().norm().item() + 1e-8)
-                assert rel < 2e-2, f"eager oracle L={edge_len} {name} rel_l2={rel:.4f}"
+                assert rel < 2e-2, f"eager oracle B={batch_sz} L={edge_len} {name} rel_l2={rel:.4f}"
 
         # head_dim=256 and deterministic mode must veto FA4 and route safely to FlexAttention.
         before = fa4_calls
@@ -388,7 +392,7 @@ def check_batched_bf16_and_near_far_parity() -> None:
         assert fa4_calls == before, "head_dim=256 must veto FA4"
         assert all(torch.isfinite(t.grad).all() for t in (q256, k256, v256, r256, s256))
 
-        with mock.patch.object(flex_kernel, "flash_attention_deterministic", return_value=True):
+        with mock.patch.dict(os.environ, {attn_selection.FLASH_ATTENTION_DETERMINISTIC_ENV: "1"}):
             before = fa4_calls
             with torch.no_grad():
                 inkling2_relative_flex_attention(
@@ -470,12 +474,20 @@ def check_batched_bf16_and_near_far_parity() -> None:
     with torch.inference_mode():
         eager_bf = mini(input_ids=ids_bf, attention_mask=pad_bf, use_cache=False).logits
         eager_pre = mini(input_ids=ids_bf[:1, :-1], use_cache=True)
-        eager_dec = mini(input_ids=ids_bf[:1, -1:], past_key_values=eager_pre.past_key_values, use_cache=True).logits
+        assert eager_pre.past_key_values is not None, "eager prefill must return a live KV cache"
+        assert eager_pre.past_key_values.get_seq_length() == LENGTH - 1
+        eager_dec_out = mini(input_ids=ids_bf[:1, -1:], past_key_values=eager_pre.past_key_values, use_cache=True)
+        assert eager_dec_out.past_key_values is not None and eager_dec_out.past_key_values.get_seq_length() == LENGTH
+        eager_dec = eager_dec_out.logits
     _use(mini, INKLING2_RELATIVE_FLEX)
     with torch.inference_mode():
         flex_bf = mini(input_ids=ids_bf, attention_mask=pad_bf, use_cache=False).logits
         flex_pre = mini(input_ids=ids_bf[:1, :-1], use_cache=True)
-        flex_dec = mini(input_ids=ids_bf[:1, -1:], past_key_values=flex_pre.past_key_values, use_cache=True).logits
+        assert flex_pre.past_key_values is not None, "flex prefill must return a live KV cache"
+        assert flex_pre.past_key_values.get_seq_length() == LENGTH - 1
+        flex_dec_out = mini(input_ids=ids_bf[:1, -1:], past_key_values=flex_pre.past_key_values, use_cache=True)
+        assert flex_dec_out.past_key_values is not None and flex_dec_out.past_key_values.get_seq_length() == LENGTH
+        flex_dec = flex_dec_out.logits
     real_bf = pad_bf.bool()
     torch.testing.assert_close(flex_bf[real_bf], eager_bf[real_bf], rtol=3e-2, atol=3e-2)
     torch.testing.assert_close(flex_dec, eager_dec, rtol=3e-2, atol=3e-2)

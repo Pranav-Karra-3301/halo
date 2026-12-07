@@ -1,14 +1,11 @@
-"""A derivation from a tensor, kept for every later reader of the same contents: the layers of one forward, and a
-reentrant checkpoint's recompute, whose detached input copies share the tensor's storage and version counter."""
+"""Tensor-keyed derivations reused across layers and reentrant activation-checkpoint recomputes: :class:`TensorMemo`
+for single-tensor lookups and :func:`cached_on_tensor` for keyed attributes invalidated on mutation or inference mode."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TypeVar
 
 import torch
-
-_V = TypeVar("_V")
 
 
 def tensor_version(tensor: torch.Tensor) -> int | None:
@@ -19,14 +16,14 @@ def tensor_version(tensor: torch.Tensor) -> int | None:
     return tensor._version
 
 
-def cached_on_tensor(
+def cached_on_tensor[T](
     tensor: torch.Tensor,
     attr: str,
     key: object,
-    compute: Callable[[], _V],
+    compute: Callable[[], T],
     *,
     extra_tensors: tuple[torch.Tensor | None, ...] = (),
-) -> _V:
+) -> T:
     """Cache ``compute()`` on ``tensor`` under ``attr`` keyed by ``key`` and every input tensor's ``_version``,
     bypassing both reads and writes whenever any input is an inference tensor or inference mode is active."""
     version = tensor_version(tensor)
@@ -37,10 +34,10 @@ def cached_on_tensor(
         if extra is None:
             extra_versions.append(None)
         else:
-            ev = tensor_version(extra)
-            if ev is None:
+            extra_version = tensor_version(extra)
+            if extra_version is None:
                 return compute()
-            extra_versions.append(ev)
+            extra_versions.append(extra_version)
     cached = getattr(tensor, attr, None)
     if cached is None or cached[0] != version:
         cache: dict = {}

@@ -351,10 +351,21 @@ def check_attention_sink_and_frozen_head_ce() -> None:
     bad_loss, _ = frozen_head_chunked_ce(h_ign[:2].detach(), w0, bad_t, softcap=30.0)
     assert torch.isnan(bad_loss), f"expected NaN on out-of-range target, got {bad_loss.item()}"
 
-    # Invalid dtype (fp16) and shape mismatch raise ValueError.
+    # Non-target NaN logit must propagate NaN through loss, entropy, and dHidden (matching F.cross_entropy).
+    h_nan = torch.ones((1, 1), device=DEV, dtype=torch.float32, requires_grad=True)
+    w_nan = torch.tensor([[1.0], [float("nan")], [2.0]], device=DEV, dtype=torch.float32)
+    t_nan = torch.zeros((1,), device=DEV, dtype=torch.long)
+    loss_nan, _, ent_nan = frozen_head_chunked_ce(h_nan, w_nan, t_nan, softcap=None, return_entropy=True)
+    loss_nan.backward()
+    assert torch.isnan(loss_nan) and torch.isnan(ent_nan) and torch.isnan(h_nan.grad).all(), (
+        f"non-target NaN must propagate: loss={loss_nan.item()}, ent={ent_nan.item()}"
+    )
+
+    # Invalid dtype (fp16), non-integer targets (float), and shape mismatch raise ValueError.
     for bad_call in (
         lambda: frozen_head_chunked_ce(h_ign[:2].half(), w0.half(), bad_t[:2]),
         lambda: frozen_head_chunked_ce(h_ign[:2], w0, bad_t[:1]),
+        lambda: frozen_head_chunked_ce(h_ign[:1], w0, torch.tensor([1.5], device=DEV, dtype=torch.float32)),
     ):
         try:
             bad_call()
@@ -543,7 +554,17 @@ def check_inkling2_fused_layer_kernels() -> None:
         (x_ref * (thr / (ref_n + 1e-6)).clamp(max=1.0)).sum().backward()
         torch.testing.assert_close(x_edge.grad, x_ref.grad, rtol=1e-5, atol=1e-5)
 
-    # Pre-masked packed static & dynamic conv fallbacks must isolate huge and Inf prior-document values (no NaN).
+    # Native bf16 static-conv cancellation witness: fused fp32 accumulation matches exact fp64 math (0.0008735657)
+    # within 1 bf16 ULP, whereas double-rounded bf16 F.conv1d rounds the intermediate sum before adding x to 0.0.
+    x_can = torch.tensor([[[0.0], [0.0], [1.0], [1.0]]], device=DEV, dtype=torch.bfloat16)
+    w_can = torch.tensor([[0.0, 0.0, 1.0 / 512.0, -1.0]], device=DEV, dtype=torch.bfloat16)
+    y_can_fused = fused_static_short_conv_k4(x_can, w_can)[0, 3, 0].float()
+    y_can_fp64 = (1.0 / 512.0) / math.sqrt(5.0)
+    assert abs(y_can_fused.item() - y_can_fp64) < 1e-5, (
+        f"fused static conv cancellation={y_can_fused.item()} vs exact fp64={y_can_fp64}"
+    )
+
+    # Pre-masked packed static & dynamic conv fallbacks isolate prior-document Inf values in forward outputs (no NaN).
     apply_inkling2_patches()
     tiny_model = tiny_family_model(TINY_MOE_FAMILIES["inkling2_loop_text"]).to(DEV, dtype=torch.bfloat16)
     excite_messages(tiny_model)
@@ -589,29 +610,31 @@ def check_patched_decoder_layers_match_upstream() -> None:
     apply_inkling2_patches()
     g = torch.Generator(device=DEV).manual_seed(37)
     specs = (
-        ("inkling2_text", {}, 2),
-        # Override layer_types so the tiny loop model instantiates all 4 classes (sliding/full × non-loop/loop).
+        ("inkling2_text", {}, {"Inkling2SlidingDecoderLayer", "Inkling2FullDecoderLayer"}),
+        # Pinned Transformers 5.24 Inkling2Loop uses "hybrid_sliding" and "hybrid" so all 4 classes instantiate.
         (
             "inkling2_loop_text",
             {
                 "num_hidden_layers": 6,
-                "layer_types": [
-                    "sliding_attention",
-                    "full_attention",
-                    "sliding_attention",
-                    "full_attention",
-                    "sliding_attention",
-                    "full_attention",
-                ],
+                "layer_types": ["hybrid_sliding", "hybrid", "hybrid_sliding", "hybrid", "hybrid_sliding", "hybrid"],
                 "loop_config": {"core_start": 2, "core_end": 4, "num_passes": 2},
             },
-            4,
+            {
+                "Inkling2LoopSlidingDecoderLayer",
+                "Inkling2LoopFullDecoderLayer",
+                "Inkling2LoopSlidingLoopDecoderLayer",
+                "Inkling2LoopFullLoopDecoderLayer",
+            },
         ),
     )
-    for family, overrides, expected_classes in specs:
+    for family, overrides, expected_class_names in specs:
         m = tiny_family_model(TINY_MOE_FAMILIES[family], overrides=overrides).to(DEV, dtype=torch.bfloat16)
         excite_messages(m)
         m.config._attn_implementation = "eager"
+        instantiated = {type(layer).__name__ for layer in m.model.layers}
+        assert instantiated == expected_class_names, (
+            f"expected exact decoder classes {sorted(expected_class_names)} for {family}, got {sorted(instantiated)}"
+        )
         pos = torch.arange(24, device=DEV).unsqueeze(0)
         rel = torch.arange(24, device=DEV)[:, None] - torch.arange(24, device=DEV)[None, :]
         seen_classes = set()
@@ -664,8 +687,8 @@ def check_patched_decoder_layers_match_upstream() -> None:
                     u_grads[pname].float().norm().item() + 1e-6
                 )
                 assert rel_g < 5e-2, f"{cls.__name__} param {pname} grad rel_l2={rel_g:.4f}"
-        assert len(seen_classes) == expected_classes, (
-            f"expected {expected_classes} decoder classes for {family}, got {sorted(c.__name__ for c in seen_classes)}"
+        assert {c.__name__ for c in seen_classes} == expected_class_names, (
+            f"expected {sorted(expected_class_names)} for {family}, got {sorted(c.__name__ for c in seen_classes)}"
         )
 
 

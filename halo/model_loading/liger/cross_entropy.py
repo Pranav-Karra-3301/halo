@@ -15,7 +15,7 @@ from liger_kernel.transformers.model.loss_utils import LigerForCausalLMLoss, unp
 from liger_kernel.transformers.model.output_classes import LigerMoeCausalLMOutputWithPast
 from transformers.loss import loss_utils
 
-from halo.kernels.frozen_head_loss import frozen_head_chunked_ce
+from halo.kernels.frozen_head_loss import frozen_head_chunked_ce, supports_frozen_head_ce_operands
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, chunked_token_sum, cross_entropy_sum, logit_chunk_rows
 from halo.models.head_transform import HeadTransform, resolve_head_transform, resolve_head_transform_spec
 from halo.models.introspection.config_access import get_config_field
@@ -259,18 +259,7 @@ def fused_head_ce_sum(
     fused_hidden = transform.scale_hidden(hidden)
     if transform.logit_scale is not None:
         fused_hidden = fused_hidden * transform.logit_scale
-    if (
-        use_chunked_ce
-        and frozen_head
-        and fused_hidden.is_cuda
-        and fused_hidden.dtype in (torch.bfloat16, torch.float32)
-        and weight.dtype == fused_hidden.dtype
-        and not (
-            torch.is_autocast_enabled("cuda")
-            and torch.get_autocast_dtype("cuda") not in (torch.bfloat16, torch.float32)
-        )
-        and reduction in ("mean", "sum")
-    ):
+    if use_chunked_ce and frozen_head and supports_frozen_head_ce_operands(fused_hidden, weight, targets, reduction):
         return frozen_head_chunked_ce(
             fused_hidden,
             weight,

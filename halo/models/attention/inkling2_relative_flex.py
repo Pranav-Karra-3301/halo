@@ -6,6 +6,7 @@ longer than ``rel_extent`` split the near window on FlexAttention and the bias-f
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import NamedTuple
 
 import torch
@@ -25,7 +26,7 @@ from halo.kernels.frozen_head_loss import warm_frozen_head_loss_kernels
 from halo.kernels.inkling2_gates import warm_inkling2_gate_kernels
 from halo.kernels.l2_clip import warm_l2_clip_kernels
 from halo.kernels.short_convolution import warm_short_convolution_kernels
-from halo.models.attention.fa4_entry_points import flash_attention_deterministic, load_fa4_func
+from halo.models.attention.fa4_entry_points import load_fa4_func
 from halo.models.attention.layout import positions_restart
 from halo.models.attention.tensor_memo import cached_on_tensor
 from halo.models.introspection.config_access import text_config
@@ -74,6 +75,16 @@ _MIN_ROW_LENGTH = _TILE + 1
 _FA4_HEAD_DIMS = (64, 128)
 
 
+# Installed by ``halo.models.attention.selection`` (owner of ``FLASH_ATTENTION_DETERMINISTIC``); fails safe when unset.
+_fa4_deterministic_predicate: Callable[[], bool] | None = None
+
+
+def configure_fa4_determinism_check(predicate: Callable[[], bool]) -> None:
+    """Register the canonical flash-attention determinism reader for Near+Far FA4 gating."""
+    global _fa4_deterministic_predicate
+    _fa4_deterministic_predicate = predicate
+
+
 def _fa4_far_supported(device: torch.device, dtype: torch.dtype, head_dim: int) -> bool:
     """True when the Blackwell FA4 far pass is safe: SM100+, 16-bit, head_dim in (64, 128), and non-deterministic."""
     if device.type != "cuda" or dtype not in (torch.bfloat16, torch.float16) or head_dim not in _FA4_HEAD_DIMS:
@@ -82,7 +93,7 @@ def _fa4_far_supported(device: torch.device, dtype: torch.dtype, head_dim: int) 
         return False
     if torch.are_deterministic_algorithms_enabled():
         return False
-    return not flash_attention_deterministic()
+    return _fa4_deterministic_predicate is not None and not _fa4_deterministic_predicate()
 
 
 def _flex_attention_batched(*args, **kwargs):

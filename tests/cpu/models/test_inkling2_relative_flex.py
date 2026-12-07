@@ -635,7 +635,7 @@ def test_fa4_far_supported_gates(monkeypatch):
     cuda_dev = torch.device("cuda", 0)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (10, 0))
     monkeypatch.setattr(torch, "are_deterministic_algorithms_enabled", lambda: False)
-    monkeypatch.setattr(kernel, "flash_attention_deterministic", lambda: False)
+    monkeypatch.delenv(selection.FLASH_ATTENTION_DETERMINISTIC_ENV, raising=False)
     assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is True
     assert kernel._fa4_far_supported(cuda_dev, torch.float16, 64) is True
     assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 256) is False
@@ -651,7 +651,12 @@ def test_fa4_far_supported_gates(monkeypatch):
     assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is False
     monkeypatch.setattr(torch, "are_deterministic_algorithms_enabled", lambda: False)
 
-    monkeypatch.setattr(kernel, "flash_attention_deterministic", lambda: True)
+    monkeypatch.setenv(selection.FLASH_ATTENTION_DETERMINISTIC_ENV, "1")
+    assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is False
+    monkeypatch.delenv(selection.FLASH_ATTENTION_DETERMINISTIC_ENV, raising=False)
+
+    # Unconfigured determinism predicate fails safe (vetoes FA4).
+    monkeypatch.setattr(kernel, "_fa4_deterministic_predicate", None)
     assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is False
 
 
