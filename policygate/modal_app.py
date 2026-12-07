@@ -843,13 +843,13 @@ def train_sft_v4_remote(
     os.chdir("/workspace")
 
     t_all = time.time()
-    if variant == "calibrated":
+    if variant in ("calibrated", "calibrated_drp"):
         from policygate.v4.build_calibration_replay_v4 import build_calibrated_sft_v4
 
-        halo_jsonl = Path("/mnt/halo/data") / f"{run_name}_calibrated_halo.jsonl"
+        halo_jsonl = Path("/mnt/halo/data") / f"{run_name}_{variant}_halo.jsonl"
         if halo_jsonl.exists():
             halo_jsonl.rename(halo_jsonl.with_name(f"{halo_jsonl.stem}_bak_{int(time.time())}.jsonl"))
-        cal_summary = build_calibrated_sft_v4(halo_jsonl, seed=42)
+        cal_summary = build_calibrated_sft_v4(halo_jsonl, seed=42, include_drp=(variant == "calibrated_drp"))
         stats = cal_summary
         n_rows = int(cal_summary["n_total"])
     else:

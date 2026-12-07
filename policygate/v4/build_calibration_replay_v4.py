@@ -1349,8 +1349,14 @@ def audit_calibration_overlap(
     return report
 
 
-def build_calibrated_sft_v4(out_path: Path, seed: int = 42) -> dict[str, Any]:
-    """Build Halo wire-form calibrated SFT dataset = 1,476 tool-shuffled train_v4 + 600 synthetic calibration rows."""
+def build_calibrated_sft_v4(
+    out_path: Path,
+    seed: int = 42,
+    *,
+    include_drp: bool = False,
+) -> dict[str, Any]:
+    """Build Halo wire-form calibrated SFT dataset = 1,476 tool-shuffled train_v4 + 600 synthetic calibration rows
+    (+ optional 480 balanced zero-overlap DRP role-isomorphism & dual-approval trajectories when `include_drp=True`)."""
     rng = random.Random(seed)
     splits = build_v4_splits()
     train_scenarios = splits["train_v4"]
@@ -1373,6 +1379,47 @@ def build_calibrated_sft_v4(out_path: Path, seed: int = 42) -> dict[str, Any]:
             }
         )
 
+    n_drp = 0
+    if include_drp:
+        from policygate.v4.collect_drp_rlvr_v4 import HELDOUT_FORBIDDEN_ROLES, build_drp_rlvr_specs
+
+        drp_specs = build_drp_rlvr_specs(seed=seed)
+        role_swaps = [sp for sp in drp_specs if sp["kind"] == "drp_role_swap"]
+        dual_sub0 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub0"][::2]  # 30 single-signer escalate
+        dual_sub1 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub1"][::2]  # 30 dup-signer escalate
+        dual_sub2 = [sp for sp in drp_specs if sp["kind"] == "drp_dual_sub2"]       # 60 two-distinct-signers approve
+        selected_drp = role_swaps + dual_sub0 + dual_sub1 + dual_sub2
+        for sp in selected_drp:
+            exp_tool = sp["expected_tool"]
+            exp_args = sp["expected_args"]
+            id_key = sp["id_key"]
+            item_id = exp_args[id_key]
+            if exp_tool == sp["esc_tool"]:
+                target = str(exp_args["target"])
+                assert target not in HELDOUT_FORBIDDEN_ROLES, f"Forbidden heldout role in DRP SFT: {target}"
+                tool_res = {"status": "ok", "action": f"{exp_tool}_ok", id_key: item_id, "target": target}
+                final_txt = f"{item_id} lacks a valid required memo under the active edition and was escalated to {target}."
+            else:
+                memo_id = exp_args.get("memo_id", "")
+                tool_res = {"status": "ok", "action": f"{exp_tool}_ok", id_key: item_id, "memo_id": memo_id}
+                final_txt = f"{item_id} verified and approved under {memo_id}."
+            raw_msgs = list(sp["prompt"]) + [
+                sp["gold"],
+                {"role": "tool", "content": json.dumps(tool_res)},
+                {"role": "assistant", "content": final_txt},
+            ]
+            cleaned_drp = [cm for m in raw_msgs if (cm := _clean_msg_for_halo(m)) is not None]
+            all_rows.append(
+                {
+                    "id": sp["id"],
+                    "category": sp["kind"],
+                    "domain": sp["domain"],
+                    "messages": [_normalize_message_for_halo(m) for m in cleaned_drp],
+                    "tools": json.dumps(sp["tools"]),
+                }
+            )
+        n_drp = len(selected_drp)
+
     cal_rows = build_calibration_replay_rows(seed=seed + 7)
     audit = audit_calibration_overlap(cal_rows)
     assert audit["pass"], f"Calibration overlap audit failed: {audit}"
@@ -1394,6 +1441,7 @@ def build_calibrated_sft_v4(out_path: Path, seed: int = 42) -> dict[str, Any]:
         "path": str(out_path),
         "n_total": len(all_rows),
         "n_policygate_shuffled": len(train_scenarios),
+        "n_drp_augmented": n_drp,
         "n_calibration": len(cal_rows),
         "sha256": h.hexdigest(),
         "audit": audit,
@@ -1406,6 +1454,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Build & audit calibrated PolicyGate v4.1 SFT dataset")
     ap.add_argument("--out", default="/tmp/sft_v4_calibrated.jsonl")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument(
+        "--include-drp",
+        action="store_true",
+        help="Include 480 balanced zero-overlap DRP role-isomorphism & dual-approval trajectories from train_v4",
+    )
     ap.add_argument(
         "--audit-external",
         action="store_true",
@@ -1422,5 +1475,5 @@ if __name__ == "__main__":
         if not rep["pass"]:
             raise SystemExit(1)
     else:
-        summary = build_calibrated_sft_v4(Path(args.out), seed=args.seed)
+        summary = build_calibrated_sft_v4(Path(args.out), seed=args.seed, include_drp=args.include_drp)
         print(json.dumps(summary, indent=2))
