@@ -538,10 +538,8 @@ def test_frozen_head_flce_skips_ineligible_cases():
             assert t._sft_flce_explicitly_disabled is expected_disabled
 
         # Reusing the same originally omitted training_args object after _init_distributed_config injects a synthetic
-        # fused_linear_cross_entropy=False must keep fused CE eligible, whereas assigning a new explicit False dict
-        # on that same object still opts out.
-        reused_args = types.SimpleNamespace(liger_kernel_config=None)
-
+        # fused_linear_cross_entropy=False must keep fused CE eligible, whereas either mutating the synthesized dict
+        # in place or replacing it with an explicit False dict opts out and stays opted out on further reuse.
         def _fake_init_dist(kw, **_):
             cfg = kw["args"]
             merged = dict(getattr(cfg, "liger_kernel_config", None) or {})
@@ -549,22 +547,31 @@ def test_frozen_head_flce_skips_ineligible_cases():
             cfg.liger_kernel_config = merged
             return kw
 
-        for step in range(4):
-            if step == 2:
-                reused_args.liger_kernel_config = {"fused_linear_cross_entropy": False}
-            t_reuse = object.__new__(DistributedSFTTrainer)
-            t_reuse.parallelism_config = types.SimpleNamespace(is_cp_mode=False)
-            t_reuse.model = model
-            with (
-                mock.patch("halo.trainers.sft._replace_chunked_nll_loss_type"),
-                mock.patch.object(DistributedSFTTrainer, "_init_distributed_config", side_effect=_fake_init_dist),
-                mock.patch("halo.trainers.sft.SFTTrainer.__init__", return_value=None),
-                mock.patch("halo.trainers.sft.reject_cp_packed_collator"),
-                mock.patch("halo.trainers.sft.reject_multi_document_collator"),
-                mock.patch.object(DistributedSFTTrainer, "_configure_distributed_modes"),
-            ):
-                DistributedSFTTrainer.__init__(t_reuse, model=model, args=reused_args)
-            assert t_reuse._sft_flce_explicitly_disabled is (step >= 2)
+        for mutate_kind in ("replace", "setitem", "update", "ior"):
+            reused_args = types.SimpleNamespace(liger_kernel_config=None)
+            for step in range(4):
+                if step == 2:
+                    if mutate_kind == "replace":
+                        reused_args.liger_kernel_config = {"fused_linear_cross_entropy": False}
+                    elif mutate_kind == "setitem":
+                        reused_args.liger_kernel_config["fused_linear_cross_entropy"] = False
+                    elif mutate_kind == "update":
+                        reused_args.liger_kernel_config.update({"fused_linear_cross_entropy": False})
+                    else:
+                        reused_args.liger_kernel_config |= {"fused_linear_cross_entropy": False}
+                t_reuse = object.__new__(DistributedSFTTrainer)
+                t_reuse.parallelism_config = types.SimpleNamespace(is_cp_mode=False)
+                t_reuse.model = model
+                with (
+                    mock.patch("halo.trainers.sft._replace_chunked_nll_loss_type"),
+                    mock.patch.object(DistributedSFTTrainer, "_init_distributed_config", side_effect=_fake_init_dist),
+                    mock.patch("halo.trainers.sft.SFTTrainer.__init__", return_value=None),
+                    mock.patch("halo.trainers.sft.reject_cp_packed_collator"),
+                    mock.patch("halo.trainers.sft.reject_multi_document_collator"),
+                    mock.patch.object(DistributedSFTTrainer, "_configure_distributed_modes"),
+                ):
+                    DistributedSFTTrainer.__init__(t_reuse, model=model, args=reused_args)
+                assert t_reuse._sft_flce_explicitly_disabled is (step >= 2), f"{mutate_kind} step {step}"
 
         # Non-long targets must raise RuntimeError before either frozen-head CE or Liger FLCE runs.
         for bad_dtype in (torch.float32, torch.int32):

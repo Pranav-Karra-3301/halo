@@ -2,6 +2,7 @@
 metrics, folded across the world once per log."""
 
 import contextlib
+import copy
 import inspect
 import logging
 from collections.abc import Callable, Mapping
@@ -51,6 +52,47 @@ _FUSED_HEAD_DISQUALIFYING_INPUTS = (
     "output_attentions",
 )
 _FUSED_HEAD_NON_BACKBONE_KEYS = frozenset({"labels", "num_items_in_batch", "return_loss"})
+
+
+class _SynthesizedLigerConfig(dict):
+    """Dict synthesized by ``DistributedTrainerMixin`` with a default ``fused_linear_cross_entropy=False``; clears its
+    marker if a caller explicitly writes ``fused_linear_cross_entropy`` in place before reusing ``training_args``."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._synthetic_flce_false = True
+
+    def __setitem__(self, key, value):
+        if key == "fused_linear_cross_entropy":
+            self._synthetic_flce_false = False
+        super().__setitem__(key, value)
+
+    def update(self, *args, **kwargs):
+        other = dict(*args, **kwargs)
+        if "fused_linear_cross_entropy" in other:
+            self._synthetic_flce_false = False
+        super().update(other)
+
+    def __ior__(self, other):
+        other_dict = dict(other)
+        if "fused_linear_cross_entropy" in other_dict:
+            self._synthetic_flce_false = False
+        return super().__ior__(other_dict)
+
+    def setdefault(self, key, default=None):
+        if key == "fused_linear_cross_entropy":
+            self._synthetic_flce_false = False
+        return super().setdefault(key, default)
+
+    def __copy__(self):
+        cloned = _SynthesizedLigerConfig(self)
+        cloned._synthetic_flce_false = self._synthetic_flce_false
+        return cloned
+
+    def __deepcopy__(self, memo):
+        cloned = _SynthesizedLigerConfig(copy.deepcopy(dict(self), memo))
+        cloned._synthetic_flce_false = self._synthetic_flce_false
+        return cloned
 
 
 @dataclass(frozen=True)
@@ -171,27 +213,22 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
     def __init__(self, *args, **kwargs):
         ctor_cfg = get_ctor_config(args, kwargs, _CTOR_POSITIONS)
         raw_liger = getattr(ctor_cfg, "liger_kernel_config", None)
-        synth_liger = getattr(ctor_cfg, "_sft_synthesized_liger_config", None)
         explicit_flce_off = (
             isinstance(raw_liger, Mapping)
-            and raw_liger is not synth_liger
+            and not getattr(raw_liger, "_synthetic_flce_false", False)
             and raw_liger.get("fused_linear_cross_entropy") is False
         )
         _replace_chunked_nll_loss_type(ctor_cfg)
         kwargs = self._init_distributed_config(kwargs, ctor_args=args, ctor_positions=_CTOR_POSITIONS)
-        if ctor_cfg is not None:
+        if ctor_cfg is not None and not explicit_flce_off:
             post_liger = getattr(ctor_cfg, "liger_kernel_config", None)
-            if explicit_flce_off:
-                if synth_liger is not None:
-                    with contextlib.suppress(AttributeError, TypeError):
-                        ctor_cfg._sft_synthesized_liger_config = None
-            elif (
+            if (
                 post_liger is not raw_liger
                 and isinstance(post_liger, Mapping)
                 and post_liger.get("fused_linear_cross_entropy") is False
             ):
                 with contextlib.suppress(AttributeError, TypeError):
-                    ctor_cfg._sft_synthesized_liger_config = post_liger
+                    ctor_cfg.liger_kernel_config = _SynthesizedLigerConfig(post_liger)
         collator = get_ctor_arg(args, kwargs, "data_collator", _CTOR_POSITIONS)
         reject_cp_packed_collator(collator, is_cp_mode=self.parallelism_config.is_cp_mode)
         args, kwargs, rows = _hand_trl_a_row_stand_in(args, kwargs)
