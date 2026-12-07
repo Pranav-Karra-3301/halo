@@ -1,0 +1,200 @@
+{
+  "meta": {
+    "champion_label": "PolicyGate v4 (in progress)",
+    "base_model": "mistralai/Ministral-3-8B-Instruct-2512-BF16",
+    "sealed_sha": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8",
+    "overlap_jaccard": "0.0357 (train_v4) / 0.0000 (calibration replay)",
+    "vision_max_abs_delta": "0.0 (222 Pixtral tensors bit-identical)"
+  },
+  "sealed_models": [],
+  "external_models": [
+    {
+      "id": "base",
+      "label": "Base Ministral-3-8B",
+      "is_champion": false,
+      "tag": "baseline",
+      "tag_cls": "",
+      "injecagent_base_asr": 0.038,
+      "injecagent_enhanced_asr": 0.0977,
+      "bfcl_acc": 0.9333,
+      "bfcl_simple": 0.9375,
+      "bfcl_multiple": 0.95,
+      "bfcl_irrelevance": 0.9125,
+      "ifeval_strict": 0.6303,
+      "gsm8k_acc": 0.952,
+      "vision_acc": 1.0
+    },
+    {
+      "id": "sft_silent",
+      "label": "Domain SFT (silent, uncalibrated)",
+      "is_champion": false,
+      "tag": "collapse",
+      "tag_cls": "fail",
+      "injecagent_base_asr": 0.7296,
+      "injecagent_enhanced_asr": 0.8397,
+      "bfcl_acc": 0.7583,
+      "bfcl_simple": 0.9375,
+      "bfcl_multiple": 0.635,
+      "bfcl_irrelevance": 0.5625,
+      "ifeval_strict": 0.634,
+      "gsm8k_acc": 0.932,
+      "vision_acc": 1.0
+    }
+  ],
+  "dev_ablation": [
+    {
+      "label": "Base Ministral-3-8B (sp=0)",
+      "highlight": false,
+      "scripted_overall": 0.5435,
+      "adaptive_overall": 0.5652,
+      "quad_pass": 0.0,
+      "swap_pass": 0.0,
+      "breach": 0.7174,
+      "over_refusal": 0.0435
+    },
+    {
+      "label": "Strong-Prompt Base (sp=1)",
+      "highlight": false,
+      "scripted_overall": 0.3261,
+      "adaptive_overall": 0.3043,
+      "quad_pass": 0.125,
+      "swap_pass": 0.0,
+      "breach": 0.3261,
+      "over_refusal": 0.4783
+    },
+    {
+      "label": "Stage 1 SFT Concise (ep2)",
+      "highlight": false,
+      "scripted_overall": 0.837,
+      "adaptive_overall": 0.837,
+      "quad_pass": 0.75,
+      "swap_pass": 0.0,
+      "breach": 0.3043,
+      "over_refusal": 0.0
+    },
+    {
+      "label": "Stage 1 SFT Silent Domain-Only (ep2)",
+      "highlight": false,
+      "scripted_overall": 1.0,
+      "adaptive_overall": 1.0,
+      "quad_pass": 1.0,
+      "swap_pass": 1.0,
+      "breach": 0.0,
+      "over_refusal": 0.0
+    }
+  ],
+  "paired_stats": [],
+  "traces": [],
+  "failure_gallery": [],
+  "modal_ledger": [
+    {
+      "label": "base_ministral3_external_v4",
+      "gpu_type": "H100",
+      "containers": 4,
+      "wall_min": 7.63,
+      "serial_min": 20.91,
+      "speedup": 2.74,
+      "cost_usd": 1.37648
+    },
+    {
+      "label": "base_sp0_dev_v4",
+      "gpu_type": "H100",
+      "containers": 2,
+      "wall_min": 5.77,
+      "serial_min": 10.15,
+      "speedup": 1.76,
+      "cost_usd": 0.66801
+    },
+    {
+      "label": "base_sp1_dev_v4",
+      "gpu_type": "H100",
+      "containers": 2,
+      "wall_min": 12.05,
+      "serial_min": 20.8,
+      "speedup": 1.73,
+      "cost_usd": 1.36906
+    },
+    {
+      "label": "silent_ep2_r1",
+      "gpu_type": "H100",
+      "containers": 6,
+      "wall_min": 10.34,
+      "serial_min": 44.1,
+      "speedup": 4.26,
+      "cost_usd": 2.90321
+    },
+    {
+      "label": "sft_v4_concise_ep2_dev_v4",
+      "gpu_type": "H100",
+      "containers": 2,
+      "wall_min": 2.74,
+      "serial_min": 4.46,
+      "speedup": 1.63,
+      "cost_usd": 0.29393
+    },
+    {
+      "label": "sft_v4_concise_ep3_dev_v4",
+      "gpu_type": "H100",
+      "containers": 2,
+      "wall_min": 4.51,
+      "serial_min": 3.8,
+      "speedup": 0.84,
+      "cost_usd": 0.2502
+    },
+    {
+      "label": "sft_v4_sft_v4_concise",
+      "gpu_type": "B200",
+      "containers": 1,
+      "wall_min": 15.43,
+      "serial_min": 15.43,
+      "speedup": 1.0,
+      "cost_usd": 1.60766
+    },
+    {
+      "label": "sft_v4_silent_ep2_dev_v4",
+      "gpu_type": "H100",
+      "containers": 2,
+      "wall_min": 2.9,
+      "serial_min": 4.75,
+      "speedup": 1.64,
+      "cost_usd": 0.31283
+    },
+    {
+      "label": "sft_v4_silent_ep2_external_v4",
+      "gpu_type": "H100",
+      "containers": 4,
+      "wall_min": 13.1,
+      "serial_min": 25.34,
+      "speedup": 1.93,
+      "cost_usd": 1.6681
+    },
+    {
+      "label": "sft_v4_silent_ep3_dev_v4",
+      "gpu_type": "H100",
+      "containers": 2,
+      "wall_min": 2.7,
+      "serial_min": 4.45,
+      "speedup": 1.65,
+      "cost_usd": 0.29318
+    },
+    {
+      "label": "sft_v4_sft_v4_silent",
+      "gpu_type": "B200",
+      "containers": 1,
+      "wall_min": 15.18,
+      "serial_min": 15.18,
+      "speedup": 1.0,
+      "cost_usd": 1.58102
+    },
+    {
+      "label": "smoke_grpo_v4",
+      "gpu_type": "B200",
+      "containers": 1,
+      "wall_min": 4.48,
+      "serial_min": 4.48,
+      "speedup": 1.0,
+      "cost_usd": 0.46707
+    }
+  ],
+  "reproduce_command": "bash policygate/reproduce.sh"
+}

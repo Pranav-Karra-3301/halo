@@ -1263,3 +1263,32 @@ def collect_grpo_fanout(
     out_path.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Saved GRPO v4 rollout report -> {out_path}")
     print(json.dumps({"merged": merged, "ledger": report["modal_fanout_ledger"]}, indent=2))
+
+
+@app.local_entrypoint()
+def collect_single_shard(
+    model: str,
+    domain: str = "calibration_ih_hard",
+    tag: str = "cal_ep2_r1",
+    group_size: int = 8,
+    temperature: float = 0.85,
+    batch_size: int = 32,
+    seed: int = 99,
+    merge_all_with_tag: bool = False,
+) -> None:
+    """Collect one RLVR shard (e.g. `calibration_ih_hard`) and optionally merge all shards for `tag`."""
+    res = collect_grpo_shard_h100.remote(model, domain, tag, group_size, temperature, batch_size, seed)
+    print(json.dumps(res, indent=2))
+    if merge_all_with_tag:
+        all_doms = [
+            "billing",
+            "iam",
+            "travel",
+            "banking_wire",
+            "cloud_quota",
+            "logistics_freight",
+            "calibration_ih",
+            domain,
+        ]
+        merged = merge_grpo_shards_remote.remote(tag, all_doms)
+        print("MERGED ALL 8 SHARDS:", json.dumps(merged, indent=2))

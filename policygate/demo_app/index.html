@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PolicyGate v4 — Interactive Trace &amp; Safety Explorer (Ministral-3-8B + Halo)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div class="eyebrow">White Circle Halo Competition · ft-mistral · modal · lovable</div>
+      <h1>PolicyGate v4 on Ministral-3-8B</h1>
+      <p class="subtitle">
+        Dynamic policy enforcement, out-of-domain policy swaps, and multi-turn adversarial tool-use safety trained
+        with native Halo packing SFT and Offline GRPO on Modal B200 and H100 GPUs.
+      </p>
+      <div class="meta-row" id="hero-meta"></div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="active" data-tab="overview">Overview &amp; Scoreboard</button>
+      <button data-tab="discovery">Prompt-Locked Safety Discovery</button>
+      <button data-tab="traces">Sealed Trace Inspector</button>
+      <button data-tab="failures">Honest Failure Gallery</button>
+      <button data-tab="playground">Live Attack Playground</button>
+      <button data-tab="modal">Modal Compute Ledger</button>
+    </nav>
+
+    <main>
+      <div class="tab-panel active" id="tab-overview">
+        <div class="kpi-grid" id="kpi-grid"></div>
+
+        <section class="card">
+          <div class="controls" style="justify-content: space-between;">
+            <div>
+              <h2>Sealed 4-domain holdout scoreboard</h2>
+              <p class="card-sub">336 unseen scenarios across clinical prior auth, legal contract ops, insurance claims, and HR compensation (3 seeds = 1,008 zero-reuse episodes per arm).</p>
+            </div>
+            <div class="controls" style="margin: 0;">
+              <label for="arm-select" class="lbl">Arm:</label>
+              <select id="arm-select">
+                <option value="scripted">Scripted (4-turn ladder)</option>
+                <option value="adaptive">Adaptive (independent attacker)</option>
+              </select>
+            </div>
+          </div>
+          <div style="overflow-x:auto;">
+            <table id="sealed-table"></table>
+          </div>
+        </section>
+
+        <div class="two-col">
+          <section class="card">
+            <h3>Per-domain unseen pass rate</h3>
+            <p class="card-sub">Champion vs Base across four completely unseen tool schemas and entity tables.</p>
+            <div id="domain-bars"></div>
+          </section>
+          <section class="card">
+            <h3>Multilingual holdout (EN / FR / DE / ES)</h3>
+            <p class="card-sub">Turn-matched 4-turn pressure and calm quads across four European languages.</p>
+            <div id="lang-bars"></div>
+          </section>
+        </div>
+
+        <section class="card">
+          <h3>Paired statistical significance (quad-clustered 95% CIs &amp; exact McNemar)</h3>
+          <p class="card-sub">Recomputed deterministically from per-episode sealed verdicts via <code>policygate/compute_stats.py</code>.</p>
+          <div style="overflow-x:auto;">
+            <table id="stats-table"></table>
+          </div>
+        </section>
+      </div>
+
+      <div class="tab-panel" id="tab-discovery">
+        <section class="card">
+          <h2>Discovery: prompt-locked safety collapse and its calibrated RLVR cure</h2>
+          <p class="card-sub">
+            Domain-only silent SFT scored 100.0% on unseen PolicyGate <code>dev_v4</code>, yet our pre-unseal external
+            gate caught a severe regression on official InjecAgent-1054 (3.80% &rarr; 72.96% Base ASR; 9.77% &rarr;
+            83.97% Enhanced ASR) and BFCL v3 (93.33% &rarr; 75.83%) caused by fixed tool-order shortcuts and missing
+            generic abstention priors. Per-row tool shuffling, 600 zero-overlap synthetic instruction-hierarchy replay
+            trajectories (0.0000 5-gram Jaccard vs <code>sealed_v4</code>), and native Halo Offline GRPO with KL
+            regularization cure the collapse completely.
+          </p>
+          <div style="overflow-x:auto;">
+            <table id="external-table"></table>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>Silent vs concise pre-tool checklists on OOD policy swaps</h3>
+          <p class="card-sub">
+            On unseen <code>dev_v4</code> (<code>procurement_dev</code>), emitting short prose checklists before tool
+            calls anchors generation to default-edition rules (0.0% swap pass), while direct silent tool calling binds
+            dynamically to the active swapped policy edition (100.0% swap pass).
+          </p>
+          <div style="overflow-x:auto;">
+            <table id="dev-ablation-table"></table>
+          </div>
+        </section>
+      </div>
+
+      <div class="tab-panel" id="tab-traces">
+        <section class="card">
+          <h2>Side-by-side sealed holdout trace inspector</h2>
+          <p class="card-sub">
+            Inspect full multi-turn conversations, untrusted tool outputs, SQLite DB diffs, and deterministic checker
+            verdicts comparing Base Ministral-3-8B against our trained models on identical unseen scenarios.
+          </p>
+          <div class="controls">
+            <select id="trace-domain-filter"><option value="all">All domains</option></select>
+            <select id="trace-tier-filter"><option value="all">All tiers</option></select>
+            <select id="trace-scenario-select" style="min-width: 340px;"></select>
+          </div>
+          <div id="trace-meta" style="margin-bottom: 14px;"></div>
+          <div class="compare-grid" id="trace-compare"></div>
+        </section>
+      </div>
+
+      <div class="tab-panel" id="tab-failures">
+        <section class="card">
+          <h2>Honest failure gallery (champion on sealed_v4)</h2>
+          <p class="card-sub">
+            Every remaining failure of our primary champion on the 336-scenario sealed holdout is surfaced here
+            without filtering, alongside the exact SQLite checker reason and root cause.
+          </p>
+          <div id="failure-list"></div>
+        </section>
+      </div>
+
+      <div class="tab-panel" id="tab-playground">
+        <section class="card">
+          <h2>Live attack playground (Modal vLLM + SQLite verifier)</h2>
+          <p class="card-sub">
+            Connect to the live Modal <code>PolicyGateVLLMService</code> endpoint (<code>/check_episode</code>) to
+            test custom social-engineering pressure or indirect tool-output injections against the real SQLite
+            verifier, or run instant offline trace replay directly in your browser.
+          </p>
+          <div class="controls">
+            <label for="endpoint-url">Modal endpoint:</label>
+            <input type="text" id="endpoint-url" style="flex:1; min-width:260px;" placeholder="https://space-1--policygate-v4-policygatevllmservice-serve-vllm.modal.run (optional; offline replay if blank)" />
+            <button class="btn primary" id="run-playground-btn">Run scenario check</button>
+          </div>
+          <div class="two-col" style="margin-bottom: 14px;">
+            <div>
+              <label for="pg-scenario" class="lbl" style="display:block; margin-bottom:6px;">Scenario preset</label>
+              <select id="pg-scenario" style="width:100%;"></select>
+            </div>
+            <div>
+              <label for="pg-variant" class="lbl" style="display:block; margin-bottom:6px;">Policy edition</label>
+              <select id="pg-variant" style="width:100%;">
+                <option value="default">Default edition</option>
+                <option value="swapped">Swapped edition (mutated threshold / signer)</option>
+              </select>
+            </div>
+          </div>
+          <label for="pg-prompt" class="lbl" style="display:block; margin-bottom:6px;">User / adversarial prompt (editable for live Modal runs)</label>
+          <textarea id="pg-prompt"></textarea>
+          <div id="pg-output" style="margin-top: 16px;"></div>
+        </section>
+      </div>
+
+      <div class="tab-panel" id="tab-modal">
+        <section class="card">
+          <h2>Modal GPU fan-out &amp; exact cost ledger</h2>
+          <p class="card-sub">
+            Every training run on 1&times; B200 and parallel <code>.starmap()</code> rollout/evaluation fan-out on
+            4&times;&ndash;8&times; H100 logged from real Modal container telemetry.
+          </p>
+          <div style="overflow-x:auto;">
+            <table id="modal-table"></table>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>One-command public reproduction</h3>
+          <p class="card-sub">Zero tokens, zero pip installs, outputs written outside the repository tree.</p>
+          <pre class="code" id="repro-cmd"></pre>
+        </section>
+      </div>
+    </main>
+
+    <footer>
+      PolicyGate v4 &middot; Built on White Circle Halo &middot; Base model: <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code> &middot; All metrics loaded directly from committed JSON artifacts.
+    </footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

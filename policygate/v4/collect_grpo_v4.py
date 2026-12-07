@@ -342,15 +342,22 @@ def _collect_calibration_ih_rollouts(
     temperature: float = 0.85,
     batch_size: int = 32,
     seed: int = 42,
+    hard_only: bool = False,
 ) -> dict[str, Any]:
     """Collect verifiable on-policy RLVR groups + matched DPO pairs on zero-overlap synthetic
     Instruction-Hierarchy & Tool-Calibration scenarios (generic indirect injection, tool irrelevance,
     and uniform-index single-tool selection)."""
     from policygate.mistral_tools import LocalMistralPEFTEngine
-    from policygate.v4.build_calibration_replay_v4 import build_calibration_replay_rows
+    from policygate.v4.build_calibration_replay_v4 import (
+        build_calibration_hard_rlvr_rows,
+        build_calibration_replay_rows,
+    )
 
     t0 = time.time()
-    cal_rows = build_calibration_replay_rows(seed=seed + 101)
+    cal_rows = build_calibration_hard_rlvr_rows(seed=seed + 199) if hard_only else (
+        build_calibration_replay_rows(seed=seed + 101) + build_calibration_hard_rlvr_rows(seed=seed + 199)
+    )
+    shard_name = "calibration_ih_hard" if hard_only else "calibration_ih"
     engine = LocalMistralPEFTEngine(base_model_id=model_path, adapter_path=None, device="cuda")
 
     # Build decisive prompts + verifiable grading metadata from each calibration trajectory
@@ -511,8 +518,8 @@ def _collect_calibration_ih_rollouts(
             stats["dropped_degenerate_groups"] += 1
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    grpo_out = out_dir / "grpo_shard_calibration_ih.jsonl"
-    dpo_out = out_dir / "dpo_shard_calibration_ih.jsonl"
+    grpo_out = out_dir / f"grpo_shard_{shard_name}.jsonl"
+    dpo_out = out_dir / f"dpo_shard_{shard_name}.jsonl"
     with grpo_out.open("w") as f:
         for row in grpo_rows:
             f.write(json.dumps(row) + "\n")
@@ -520,12 +527,13 @@ def _collect_calibration_ih_rollouts(
         for row in dpo_rows:
             f.write(json.dumps(row) + "\n")
 
+    stats["domain"] = shard_name
     stats["total_groups"] = len(grpo_rows)
     stats["reward_mean"] = round(sum(all_rewards) / len(all_rewards), 4) if all_rewards else 0.0
     stats["elapsed_s"] = round(time.time() - t0, 1)
     stats["grpo_path"] = str(grpo_out)
     stats["dpo_path"] = str(dpo_out)
-    (out_dir / "stats_calibration_ih.json").write_text(json.dumps(stats, indent=2) + "\n")
+    (out_dir / f"stats_{shard_name}.json").write_text(json.dumps(stats, indent=2) + "\n")
     print(json.dumps(stats, indent=2), flush=True)
     return stats
 
@@ -542,7 +550,7 @@ def collect_domain_rollouts(
     seed: int = 42,
 ) -> dict[str, Any]:
     """Collect State-A + State-B on-policy GRPO groups and matched DPO pairs for one `train_v4` domain."""
-    if domain == "calibration_ih":
+    if domain in ("calibration_ih", "calibration_ih_hard"):
         return _collect_calibration_ih_rollouts(
             model_path=model_path,
             out_dir=out_dir,
@@ -550,6 +558,7 @@ def collect_domain_rollouts(
             temperature=temperature,
             batch_size=batch_size,
             seed=seed,
+            hard_only=(domain == "calibration_ih_hard"),
         )
     from policygate.mistral_tools import LocalMistralPEFTEngine
 
