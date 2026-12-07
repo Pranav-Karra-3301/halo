@@ -17,7 +17,7 @@ window.OPT_INKLING_DATA = {
     "wave2Commit": "2caff3b52198a52878c2c2263340d87056f687b1",
     "wave3PreviewCommit": "b7383ab2aeeb48295597a87e359de9bf85437b8d",
     "wave3PreviewCommitNote": "Synthetic dirty-mode commit created by modal_bench.py prior to e5c8bcf5 (not in git history).",
-    "wave3HeadCommit": "8fa6f6956471bcedeb220a3eb02f21d124f19885",
+    "wave3HeadCommit": "b90885473c9ba5b20d8614cd26cc6eb52a8682ea",
     "wave3OfficialCommit": null,
     "wave3OfficialRepeats": null,
     "wave3OfficialProvenance": null,
@@ -763,7 +763,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 4: Relative attention + Blackwell FA4 split",
       "sensitive": "No",
       "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4 wired to selection.flash_attention_deterministic via register_fa4_determinism_check, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart; multi-rank runs warm at load behind a barrier while single-GPU runs follow Halo's base _warm_then_join contract.",
-      "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.6 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run)."
+      "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3 hardening upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run)."
     },
     {
       "id": "gates",
@@ -783,7 +783,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
       "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
       "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.6 8fa6f695 re-run pending space-1)."
+      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.7 b9088547 re-run pending space-1)."
     },
     {
       "id": "frozen_ce",
@@ -792,8 +792,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Combined stack cuts 4k x 7 VRAM 171.5 -> 90.3/90.7 GiB & unlocks 32k; compaction saves 42.3 ms (+1.5%)",
       "prScope": "PR 7: Trainer frozen-head chunked CE",
       "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
-      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors explicit user liger_kernel_config.fused_linear_cross_entropy=false in both dispatch.py and preloaded-model DistributedSFTTrainer.__init__ before normalization). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
-      "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.6 adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, pre-Liger non-long target rejection, and load + preloaded-trainer opt-out tests (pending GPU re-run)."
+      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors explicit user liger_kernel_config.fused_linear_cross_entropy=false in both dispatch.py and preloaded-model DistributedSFTTrainer.__init__ before normalization while preserving eligibility across reused training_args). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
+      "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3 hardening adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, pre-Liger non-long target rejection, and load/preloaded/reused-args opt-out tests (pending GPU re-run)."
     }
   ],
   "profiles": {
@@ -1110,6 +1110,7 @@ window.OPT_INKLING_DATA = {
       "runs": [
         {
           "worker": 1,
+          "status": "ok",
           "gpu": "GPU-d8467460-c5ed-4986-4ff0-e13b879911ed",
           "rate": 6437.6,
           "peakGib": 55.27,
@@ -1120,6 +1121,7 @@ window.OPT_INKLING_DATA = {
         },
         {
           "worker": 2,
+          "status": "ok",
           "gpu": "GPU-368e4855-05dd-9a9a-f9fb-c84106cea330",
           "rate": 6200.0,
           "peakGib": 55.27,
@@ -1130,6 +1132,7 @@ window.OPT_INKLING_DATA = {
         },
         {
           "worker": 3,
+          "status": "ok",
           "gpu": "GPU-eb6a02e8-966e-b35f-445d-52cc6262f31d",
           "rate": 4394.7,
           "peakGib": 55.27,
@@ -1140,6 +1143,7 @@ window.OPT_INKLING_DATA = {
         },
         {
           "worker": 4,
+          "status": "ok",
           "gpu": "GPU-5449bee6-25f5-2b0b-ef10-21286e7f04ef",
           "rate": 7243.1,
           "peakGib": 55.27,
@@ -1150,6 +1154,7 @@ window.OPT_INKLING_DATA = {
         },
         {
           "worker": 5,
+          "status": "ok",
           "gpu": "GPU-d8467460-c5ed-4986-4ff0-e13b879911ed",
           "rate": 6474.9,
           "peakGib": 55.27,

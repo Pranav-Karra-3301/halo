@@ -53,7 +53,7 @@ _SECRET_BASENAME_RE = re.compile(
 )
 _FULL_SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 _SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
-_POINT_RE = re.compile(r"\A(\d+)x(\d+|max)\Z")
+_POINT_RE = re.compile(r"\A([1-9]\d*)x([1-9]\d*|max)\Z")
 
 # Modal published per-second list rates as of 2026-12-07 (https://modal.com/pricing):
 # B200 $0.002081/s ($7.4916/GPU-h), CPU $0.0000131/core-s, RAM $0.00000222/GiB-s.
@@ -141,7 +141,7 @@ def _run(
     capture: bool = True,
     stream: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    """Run subprocess while always streaming redacted output so URL/bearer/token credentials never leak."""
+    """Run subprocess with redacted output; streams live when ``stream=True`` and captures silently when ``stream=False``."""
     safe = _sanitize_cmd(cmd)
     _emit(f"+ {safe}")
     if stream:
@@ -172,11 +172,11 @@ def _run(
     out_clean = _redact_text(proc.stdout or "")
     err_clean = _redact_text(proc.stderr or "")
     if check and proc.returncode != 0:
-        if out_clean:
-            _emit(out_clean)
-        if err_clean:
-            _emit(err_clean)
-        raise RuntimeError(f"Command failed ({proc.returncode}): {safe}")
+        detail = err_clean.strip()
+        msg = f"Command failed ({proc.returncode}): {safe}"
+        if detail:
+            msg = f"{msg}: {detail}"
+        raise RuntimeError(msg)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout=out_clean, stderr=err_clean)
 
 
@@ -500,7 +500,7 @@ def _classify_compare_status(
         failed = [str(item) for item in (verdict.get("failed") or [])]
         non_preview_failures = [item for item in failed if not item.startswith("PREVIEW at ")]
         has_points = bool(result_payload.get("points"))
-        if run_rc in (0, 1) and is_preview and has_points and not non_preview_failures:
+        if run_rc in (0, 1) and report_rc == 0 and is_preview and has_points and not non_preview_failures:
             return "preview_complete", False
         return "preview_check_failed", False
 
@@ -802,7 +802,7 @@ def _execute_remote(
                     reverse=True,
                 )
                 resume_src = inv_dirs[0]
-            elif any(p.name != "" and not p.name.startswith("inv_") for p in shared_vol_out.iterdir()):
+            elif any(not p.name.startswith("inv_") for p in shared_vol_out.iterdir()):
                 resume_src = shared_vol_out
         if resume_src is None:
             raise FileNotFoundError(
@@ -935,6 +935,7 @@ def _execute_remote(
                     rj = loaded
             except json.JSONDecodeError:
                 rj = None
+            (local_out / "report.txt").unlink(missing_ok=True)
             try:
                 # Diagnostic reports capture output before emitting so an unmarked YAML result block is never streamed.
                 rep_proc = _run(
@@ -1011,9 +1012,20 @@ def _execute_remote(
             volume.commit()
             tar_payload = _pack_dir_tar(local_out)
         else:
+            if vol_out.exists():
+                shutil.rmtree(vol_out)
             vol_out.mkdir(parents=True, exist_ok=True)
-            for stale_name in ("result.json", "report.txt"):
-                (vol_out / stale_name).unlink(missing_ok=True)
+            # In resumable modes (preview or opt-in diagnostic resume), persist completed launch/probe subdirectories
+            # for a subsequent --resume while withholding result.json and report.txt from both Volume and returned tar.
+            if action == "preview" or allow_cross_container_resume:
+                for child in local_out.iterdir():
+                    if child.name in ("result.json", "report.txt", "runner.json"):
+                        continue
+                    dst = vol_out / child.name
+                    if child.is_dir():
+                        shutil.copytree(child, dst, symlinks=True)
+                    else:
+                        shutil.copy2(child, dst)
             _write_runner_meta(meta)
             volume.commit()
             err_dir = Path("/tmp/ref-out-err")
@@ -1350,7 +1362,7 @@ def main(
                 gpu_uuids.append(res.get("gpu", ""))
                 raw_tid = res.get("modal_task_id")
                 tid = raw_tid.strip() if isinstance(raw_tid, str) else ""
-                if tid:
+                if tid and not any(ch.isspace() for ch in tid):
                     task_ids.add(tid)
                 else:
                     any_failed = True
@@ -1562,7 +1574,7 @@ def main(
                         "shard": name,
                         "hardware": hw,
                         "status": "error",
-                        "error": str(exc),
+                        "error": _redact_text(str(exc)),
                         "wall_s": 0.0,
                         "log_file": str(log_file.relative_to(out_root)),
                     }
