@@ -18,10 +18,15 @@ if [[ -d "$WORK_DIR/merged/sft_v4_calibrated_ep2" ]]; then
   mv "$WORK_DIR/merged/sft_v4_calibrated_ep2" "$WORK_DIR/merged/sft_v4_calibrated_ep2_bak_${STAMP}"
 fi
 
-echo "=== [1/4] Build & audit Stage 1 Calibrated SFT v4.1 dataset ==="
-python3 policygate/v4/build_calibration_replay_v4.py \
-  --out "$WORK_DIR/data/sft_v4_calibrated_halo.jsonl" \
-  --seed 42
+echo "=== [1/4] Build & audit Clean v4.1 DRP-Augmented Calibrated SFT dataset (VARIANT=${VARIANT:-calibrated_drp}) ==="
+BUILD_FLAGS=(--out "$WORK_DIR/data/sft_v4_calibrated_halo.jsonl" --seed 42)
+VARIANT="${VARIANT:-calibrated_drp}"
+if [[ "$VARIANT" == "calibrated_drp" ]]; then
+  BUILD_FLAGS+=(--include-drp)
+elif [[ "$VARIANT" == "calibrated_drp_bal" ]]; then
+  BUILD_FLAGS+=(--drp-balanced-irrel)
+fi
+python3 policygate/v4/build_calibration_replay_v4.py "${BUILD_FLAGS[@]}"
 python3 policygate/v4/audit_overlap_v4.py \
   --jsonl "$WORK_DIR/data/sft_v4_calibrated_halo.jsonl" \
   --out "$WORK_DIR/data/overlap_audit_calibrated.json"

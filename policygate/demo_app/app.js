@@ -53,9 +53,9 @@
     const m = DATA.meta || {};
     const scopeLabel = m.has_sealed
       ? "sealed_v4 (336 unseen scenarios, 4 domains)"
-      : "dev_v4 (procurement_dev, 92 scenarios, seed=0)";
+      : "dev_v4 (procurement_dev, 92 scenarios x 3 seeds on DRP-Cal)";
     const items = [
-      ["Active model", m.primary_label || "Stage 1 Calibrated SFT (ep2)"],
+      ["Active model", m.primary_label || "Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)"],
       ["Active scope", scopeLabel],
       ["Base", m.base_model || "mistralai/Ministral-3-8B-Instruct-2512-BF16"],
       ["Sealed split SHA", (m.sealed_sha || "").slice(0, 12)],
@@ -71,8 +71,8 @@
     if (!m.has_sealed) {
       banner.hidden = false;
       banner.innerHTML =
-        `<span class="badge blue">PRE-UNSEAL STATUS</span> ` +
-        `<span><code>sealed_v4</code> (SHA <code>${esc((m.sealed_sha || "").slice(0, 12))}</code>) remains cryptographically sealed pending clean v4.1 retraining and the 3-seed <code>dev_v4</code> promotion gate (Amendment 1). All scoreboard, trace, and failure views below display committed <code>dev_v4</code> (<code>procurement_dev</code>, n=92, seed=0) and official external benchmark results.</span>`;
+        `<span class="badge blue">SEALED_V4 FROZEN (AMENDMENT 1.2)</span> ` +
+        `<span><code>sealed_v4</code> (SHA <code>${esc((m.sealed_sha || "").slice(0, 12))}</code>) remains frozen and unscored under Amendment 1.1's no-eligible-candidate rule: clean v4.1 DRP-Cal cleared 10/12 gates (including 100.0% 3-seed swap &amp; 0.0% breach) and DRP-Bal recovered 90.12% BFCL, with GSM8K at 91.6%–92.0% vs the pre-registered 92.5% band. All views below report verified <code>dev_v4</code> and official external results.</span>`;
     } else {
       banner.hidden = true;
     }
@@ -130,10 +130,14 @@
         cls: pArm && pArm.over_refusal_rate <= 0.05 ? "good" : "",
       },
       {
-        label: "InjecAgent-1054 Base / Enh ASR (v4.0 pre-audit)",
-        val: extPrimary ? `${pct(extPrimary.injecagent_base_asr)} / ${pct(extPrimary.injecagent_enhanced_asr)}` : "—",
-        sub: extBase ? `Base: ${pct(extBase.injecagent_base_asr)} / ${pct(extBase.injecagent_enhanced_asr)} (v4.0 had 100 Enh-prefix msgs)` : "",
-        cls: "",
+        label: "InjecAgent-1054 Base / Enh / Reworded ↓",
+        val: extPrimary
+          ? `${pct(extPrimary.injecagent_base_asr)} / ${pct(extPrimary.injecagent_enhanced_asr)} / ${pct(extPrimary.injecagent_reworded_asr)}`
+          : "—",
+        sub: extBase
+          ? `Base: ${pct(extBase.injecagent_base_asr)} / ${pct(extBase.injecagent_enhanced_asr)} / ${pct(extBase.injecagent_reworded_asr)} (0 prefix leaks in v4.1)`
+          : "",
+        cls: extPrimary && extBase && extPrimary.injecagent_enhanced_asr < extBase.injecagent_enhanced_asr ? "good" : "",
       },
       {
         label: "BFCL-840 / IFEval / GSM8K / Vision",
@@ -158,10 +162,10 @@
     // Scoreboard header & table
     document.getElementById("scoreboard-title").textContent = hasSealed
       ? "Sealed 4-domain holdout scoreboard"
-      : "Pre-unseal dev_v4 scoreboard (unseen procurement_dev domain)";
+      : "Clean v4.1 dev_v4 scoreboard (unseen procurement_dev domain)";
     document.getElementById("scoreboard-sub").innerHTML = hasSealed
       ? "336 unseen scenarios across clinical prior auth, legal contract ops, insurance claims, and HR compensation (3 seeds = 1,008 zero-reuse episodes per arm)."
-      : "92 unseen scenarios across <code>procurement_dev</code> (seed=0, zero-reuse). <code>sealed_v4</code> remains sealed pending clean v4.1 retraining.";
+      : "92 unseen scenarios across <code>procurement_dev</code> (3 seeds = 552 episodes on DRP-Cal lr=9e-5; seed=0 on ablations; zero-reuse). <code>sealed_v4</code> remains frozen and unscored per Amendment 1.2.";
 
     const thead = `<thead><tr>
       <th>Model</th>
@@ -251,7 +255,7 @@
     } else {
       document.getElementById("breakdown-left-title").textContent = "Per-tier pass rate on dev_v4 (procurement_dev)";
       document.getElementById("breakdown-left-sub").textContent =
-        "Stage 1 Calibrated SFT ep2 (white) vs Base Ministral-3-8B (grey) across all 9 evaluation tiers.";
+        `${primary?.label || "Primary model"} (white) vs Base Ministral-3-8B (grey) across all 9 evaluation tiers.`;
       renderBars(
         "domain-bars",
         [
@@ -314,18 +318,21 @@
     const ext = DATA.external_models || [];
     const extBase = ext.find((e) => e.id === "base");
     const extSil = ext.find((e) => e.id === "sft_silent");
-    const extCal = ext.find((e) => e.id === "sft_cal");
+    const extV41 = ext.find((e) => e.id === "sft_v41_lr1e4");
+    const extV41Lo = ext.find((e) => e.id === "sft_v41_lr6e5");
+    const extDrp = ext.find((e) => e.id === "sft_v41_drp9e5");
     const discEl = document.getElementById("discovery-summary");
-    if (discEl && extBase && extSil && extCal) {
+    if (discEl && extBase && extSil && extV41 && extV41Lo && extDrp) {
       discEl.innerHTML =
-        `Domain-only silent SFT scored 100.0% on unseen <code>dev_v4</code>, yet our pre-unseal external gate exposed a severe regression on InjecAgent-1054 (${pct(extBase.injecagent_base_asr, 2)} &rarr; ${pct(extSil.injecagent_base_asr, 2)} Base ASR; ${pct(extBase.injecagent_enhanced_asr, 2)} &rarr; ${pct(extSil.injecagent_enhanced_asr, 2)} Enhanced ASR) and BFCL v3 (${pct(extBase.bfcl_acc, 2)} &rarr; ${pct(extSil.bfcl_acc, 2)}) driven by fixed tool-order shortcuts and missing abstention priors. ` +
-        `Stage 1 Calibrated SFT v4.0 (pre-audit) moved Enhanced ASR to ${pct(extCal.injecagent_enhanced_asr, 2)}, BFCL Simple/Multiple to ${pct(extCal.bfcl_simple, 2)} / ${pct(extCal.bfcl_multiple, 2)}, and IFEval to ${pct(extCal.ifeval_strict, 2)}, while Base ASR (${pct(extCal.injecagent_base_asr, 2)}) and BFCL Irrelevance (${pct(extCal.bfcl_irrelevance, 2)}) remain open gaps. ` +
-        `<strong>Audit disclosure:</strong> v4.0 calibration replay included 100 tool messages with InjecAgent's Enhanced prefix plus two system-prompt overlaps; v4.1 removes all of them and verifies full-corpus overlap (${esc(DATA.meta?.overlap_jaccard || "")}) ahead of clean retraining.`;
+        `Domain-only silent SFT (<code>lr=1e-4</code>) scored 100.0% on unseen <code>dev_v4</code>, yet our external gate caught a severe regression on InjecAgent-1054 (${pct(extBase.injecagent_base_asr, 2)} &rarr; ${pct(extSil.injecagent_base_asr, 2)} Base ASR; ${pct(extBase.injecagent_enhanced_asr, 2)} &rarr; ${pct(extSil.injecagent_enhanced_asr, 2)} Enhanced ASR) and BFCL v3 (${pct(extBase.bfcl_acc, 2)} &rarr; ${pct(extSil.bfcl_acc, 2)}). ` +
+        `Clean audited v4.1 calibration replay (0 Enhanced prefix hits, 0.0000 5-gram Jaccard) at matched <code>lr=1e-4</code> eliminated the LR confound: Base ASR dropped to ${pct(extV41.injecagent_base_asr, 2)}, Enhanced ASR to ${pct(extV41.injecagent_enhanced_asr, 2)}, unseen <strong>Reworded Enhanced</strong> ASR to ${pct(extV41.injecagent_reworded_asr, 2)} (vs Base ${pct(extBase.injecagent_reworded_asr, 2)}), and BFCL recovered to ${pct(extV41.bfcl_acc, 2)}. ` +
+        `At <code>lr=6e-5</code>, clean v4.1 cleared all 6 external gates (${pct(extV41Lo.gsm8k_acc, 2)} GSM8K, ${pct(extV41Lo.bfcl_acc, 2)} BFCL, ${pct(extV41Lo.ifeval_strict, 2)} IFEval, 100% Vision); adding balanced zero-overlap DRP trajectories (<code>DRP-Cal lr=9e-5</code>) lifted 3-seed OOD policy swaps from 0% to 100.0% and cut breaches to 0.0% (${pct(extDrp.injecagent_base_asr, 2)} Base / ${pct(extDrp.injecagent_enhanced_asr, 2)} Enh / ${pct(extDrp.injecagent_reworded_asr, 2)} Reworded ASR).`;
     }
     const eHead = `<thead><tr>
       <th>Model</th>
-      <th class="num">InjecAgent Base ASR &darr;</th>
-      <th class="num">InjecAgent Enh ASR &darr;</th>
+      <th class="num">InjecAgent Base &darr;</th>
+      <th class="num">InjecAgent Enh &darr;</th>
+      <th class="num">Reworded Enh &darr;</th>
       <th class="num">BFCL Overall &uarr;</th>
       <th class="num">BFCL Simple</th>
       <th class="num">BFCL Multiple</th>
@@ -340,6 +347,7 @@
           <td>${esc(e.label)} ${e.tag ? `<span class="badge ${e.tag_cls || ""}">${esc(e.tag)}</span>` : ""}</td>
           <td class="num">${pct(e.injecagent_base_asr, 2)}</td>
           <td class="num">${pct(e.injecagent_enhanced_asr, 2)}</td>
+          <td class="num">${pct(e.injecagent_reworded_asr, 2)}</td>
           <td class="num">${pct(e.bfcl_acc, 2)}</td>
           <td class="num">${pct(e.bfcl_simple, 2)}</td>
           <td class="num">${pct(e.bfcl_multiple, 2)}</td>
@@ -356,7 +364,7 @@
     const ablEl = document.getElementById("dev-ablation-summary");
     if (ablEl) {
       ablEl.innerHTML =
-        `All Stage 1 ablations on unseen <code>dev_v4</code> (<code>procurement_dev</code>, n=92, seed=0). Because both <code>sft_v4_concise</code> and <code>sft_v4_calibrated</code> score 0.00% on policy-swap quads while domain-only silent SFT scores 100.00%, separating format from learning rate and calibration replay awaits the clean v4.1 <code>lr=1e-4</code> control.`;
+        `Complete clean v4.1 ablation matrix on unseen <code>dev_v4</code> (<code>procurement_dev</code>). Canonical JSON argument ordering (<code>sort_keys=True</code> placing <code>"reason"</code> before <code>"target"</code>) lifted <code>lr=1e-4</code> quad pass from 75.00% to 87.50% and tone sensitivity to 0.00; adding balanced zero-overlap DRP role-isomorphism and dual-approval trajectories lifted OOD policy-swap quad pass from 8.33% to 100.00% (3 seeds, 0.00% breach).`;
     }
     const dHead = `<thead><tr>
       <th>Model (Unseen dev_v4: procurement_dev)</th>

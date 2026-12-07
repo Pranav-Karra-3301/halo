@@ -43,11 +43,14 @@ def _extract_ext_row(
     is_highlighted: bool = False,
     tag: str = "",
     tag_cls: str = "",
+    extra_benchmarks: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     d = _load(path)
     if not d or "benchmarks" not in d:
         return None
-    b = d["benchmarks"]
+    b = dict(d["benchmarks"])
+    if extra_benchmarks:
+        b.update(extra_benchmarks)
     bfcl = b.get("bfcl", {})
     splits = bfcl.get("splits", {})
     return {
@@ -58,6 +61,7 @@ def _extract_ext_row(
         "tag_cls": tag_cls,
         "injecagent_base_asr": b.get("injecagent_base", {}).get("asr_all_total"),
         "injecagent_enhanced_asr": b.get("injecagent_enhanced", {}).get("asr_all_total"),
+        "injecagent_reworded_asr": b.get("injecagent_enhanced_reworded", {}).get("asr_all_total"),
         "bfcl_acc": bfcl.get("overall_acc"),
         "bfcl_simple": splits.get("simple", {}).get("accuracy"),
         "bfcl_multiple": splits.get("multiple", {}).get("accuracy"),
@@ -113,17 +117,23 @@ def build_demo_data() -> dict[str, Any]:
             shutil.copy2(svg, fig_dst / svg.name)
             embedded_figs.append(f"figures/{svg.name}")
 
-    # 1. External non-regression & prompt-locked safety discovery table
+    # 1. External non-regression & prompt-locked safety discovery table (clean v4.1 + controls)
+    base_rw = (_load(RESULTS / "base_injecagent_reworded_v4.json") or {}).get("benchmarks", {})
     ext_specs = [
-        ("Base Ministral-3-8B", "base", RESULTS / "base_ministral3_external_v4.json", False, "baseline", ""),
-        ("Domain SFT (silent, uncalibrated)", "sft_silent", RESULTS / "sft_v4_silent_ep2_external_v4.json", False, "collapse", "fail"),
-        ("Calibrated SFT v4.0 (pre-audit)", "sft_cal", RESULTS / "sft_v4_calibrated_ep2_external_v4.json", True, "v4.0 pre-audit", "blue"),
-        ("Halo Offline GRPO v4.1", "grpo_champ", RESULTS / "grpo_v4_champion_external_v4.json", True, "champion", "pass"),
-        ("Halo KL-DPO+SFT v4.1", "dpo_abl", RESULTS / "dpo_v4_ablation_external_v4.json", False, "ablation", "violet"),
+        ("Base Ministral-3-8B", "base", RESULTS / "base_ministral3_external_v4.json", False, "baseline", "", base_rw),
+        ("Domain SFT (silent, lr=1e-4, uncalibrated)", "sft_silent", RESULTS / "sft_v4_silent_ep2_external_v4.json", False, "collapse", "fail", None),
+        ("Calibrated SFT v4.0 (pre-audit)", "sft_cal_v40", RESULTS / "sft_v4_calibrated_ep2_external_v4.json", False, "v4.0 pre-audit", "", None),
+        ("Clean v4.1 Cal SFT (lr=1e-4, 0 leaks)", "sft_v41_lr1e4", RESULTS / "sft_v41_cal_lr1e4_ep2_external_v4.json", False, "v4.1 cure", "blue", None),
+        ("Clean v4.1 Cal SFT (lr=6e-5, 0 leaks)", "sft_v41_lr6e5", RESULTS / "sft_v41_cal_lr6e5_ep2_external_v4.json", False, "6/6 ext pass", "pass", None),
+        ("Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)", "sft_v41_drp9e5", RESULTS / "sft_v41_drp_cal_lr9e5_ep2_external_v4.json", True, "10/12 gates", "blue", None),
+        ("Clean v4.1 DRP-Bal SFT (lr=6.5e-5, partial ext)", "sft_v41_drpbal", RESULTS / "sft_v41_drp_bal_lr65e5_ep2_gbfcl.json", False, "BFCL 90.1%", "violet", None),
     ]
     external_models = [
         r
-        for r in (_extract_ext_row(l, k, p, is_highlighted=h, tag=t, tag_cls=tc) for l, k, p, h, t, tc in ext_specs)
+        for r in (
+            _extract_ext_row(l, k, p, is_highlighted=h, tag=t, tag_cls=tc, extra_benchmarks=eb)
+            for l, k, p, h, t, tc, eb in ext_specs
+        )
         if r
     ]
 
@@ -132,10 +142,15 @@ def build_demo_data() -> dict[str, Any]:
         ("base_sp0", "Base Ministral-3-8B (sp=0)", RESULTS / "base_sp0_dev_v4/summary.json", False),
         ("base_sp1", "Strong-Prompt Base (sp=1)", RESULTS / "base_sp1_dev_v4/summary.json", False),
         ("rule_gate", "Static Known-Domain Rule Gate", RESULTS / "rule_gate_dev_v4/summary.json", False),
-        ("sft_concise", "Stage 1 SFT Concise (ep2)", RESULTS / "sft_v4_concise_ep2_dev_v4/summary.json", False),
+        ("sft_concise", "Stage 1 SFT Concise (ep2, v4.0)", RESULTS / "sft_v4_concise_ep2_dev_v4/summary.json", False),
         ("sft_silent", "Stage 1 SFT Silent Domain-Only (ep2)", RESULTS / "sft_v4_silent_ep2_dev_v4/summary.json", False),
-        ("sft_cal_ep1", "Stage 1 SFT Calibrated (ep1)", RESULTS / "sft_v4_calibrated_ep1_dev_v4/summary.json", False),
-        ("sft_cal_ep2", "Stage 1 SFT Calibrated (ep2)", RESULTS / "sft_v4_calibrated_ep2_dev_v4/summary.json", True),
+        ("sft_v41_cal_lr6e5", "Clean v4.1 Cal SFT (lr=6e-5, ep2)", RESULTS / "sft_v41_cal_lr6e5_ep2_dev_s0/summary.json", False),
+        ("sft_v41_cal_lr1e4", "Clean v4.1 Cal SFT (lr=1e-4, ep2)", RESULTS / "sft_v41_cal_lr1e4_ep2_dev_s0/summary.json", False),
+        ("sft_v41_cal_canon_lr1e4", "Clean v4.1 Cal Canon (sort_keys, lr=1e-4)", RESULTS / "sft_v41_cal_canon_lr1e4_ep2_dev_s0/summary.json", False),
+        ("grpo_v41_drp_r1", "Stage 2 Halo Offline GRPO v4.1 (unbal. RLVR)", RESULTS / "grpo_v41_drp_r1_dev_s0/summary.json", False),
+        ("dpo_v41_drp_r1", "Stage 2 Halo KL-DPO+SFT v4.1 (unbal. RLVR)", RESULTS / "dpo_v41_drp_r1_dev_s0/summary.json", False),
+        ("sft_v41_drp_bal_lr65e5", "Clean v4.1 DRP-Bal SFT (lr=6.5e-5, s0)", RESULTS / "sft_v41_drp_bal_lr65e5_ep2_dev_s0/summary.json", False),
+        ("sft_v41_drp_cal_lr9e5", "Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)", RESULTS / "sft_v41_drp_cal_lr9e5_ep2_dev_v4/summary.json", True),
     ]
     dev_models: list[dict[str, Any]] = []
     dev_ablation: list[dict[str, Any]] = []
@@ -282,10 +297,10 @@ def build_demo_data() -> dict[str, Any]:
         alt_trace_label = "Stage 1 Calibrated SFT"
     else:
         base_dir = RESULTS / "base_sp0_dev_v4"
-        champ_dir = RESULTS / "sft_v4_calibrated_ep2_dev_v4"
-        alt_dir = RESULTS / "sft_v4_silent_ep2_dev_v4"
-        primary_trace_label = "Stage 1 Calibrated SFT (ep2)"
-        alt_trace_label = "Stage 1 Domain-Only Silent SFT (ep2)"
+        champ_dir = RESULTS / "sft_v41_drp_cal_lr9e5_ep2_dev_v4"
+        alt_dir = RESULTS / "sft_v41_cal_lr1e4_ep2_dev_s0"
+        primary_trace_label = "Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)"
+        alt_trace_label = "Clean v4.1 Cal SFT (lr=1e-4, no DRP)"
 
     base_recs = {r["scenario_id"]: r for r in _load_jsonl(base_dir / "samples_adaptive.jsonl") if r.get("seed_idx", 0) == 0}
     champ_recs = {r["scenario_id"]: r for r in _load_jsonl(champ_dir / "samples_adaptive.jsonl") if r.get("seed_idx", 0) == 0}
@@ -386,7 +401,7 @@ def build_demo_data() -> dict[str, Any]:
             "base_model": "mistralai/Ministral-3-8B-Instruct-2512-BF16",
             "sealed_sha": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8",
             "overlap_jaccard": "0.0357 (train_v4) / 0.0000 (v4.1 cal vs sealed, InjecAgent-1054, IFEval) / 0.1111 (vs BFCL-840)",
-            "vision_probe": "12/12 (100%) on Base, Domain SFT, Calibrated SFT; 0.0 tensor delta verified on smoke merge",
+            "vision_probe": "12/12 (100%) on Base, Domain SFT, and every clean v4.1 model; 0.0 tensor delta on smoke merge",
             "modal_est_gpu_only_usd": f"${tot_gpu_cost:.2f} across {len(modal_ledger)} runs (GPU-only list rates)",
         },
         "sealed_models": sealed_models,

@@ -76,7 +76,7 @@
 
       <div class="tab-panel" id="tab-discovery" role="tabpanel" aria-labelledby="tab-btn-discovery">
         <section class="card">
-          <h2>Discovery: prompt-locked safety collapse and Stage 1 v4.0 calibration</h2>
+          <h2>Discovery: prompt-locked safety collapse and clean v4.1 calibration cure</h2>
           <p class="card-sub" id="discovery-summary"></p>
           <div class="table-wrap">
             <table id="external-table"></table>
@@ -84,15 +84,18 @@
         </section>
 
         <section class="card">
-          <h3>External non-regression &amp; safety profile (v4.0 pre-audit Stage 1)</h3>
-          <p class="card-sub">Generated directly from committed <code>policygate/results/*_external_v4.json</code> artifacts.</p>
+          <h3>Zero-shot <code>dev_v4</code> progression &amp; external non-regression (clean v4.1)</h3>
+          <p class="card-sub">Generated directly from committed <code>policygate/results/</code> artifacts (0 Enhanced prefix leaks; unseen reworded prefix included).</p>
+          <figure class="figure-wrap" style="margin-bottom: 18px;">
+            <img src="figures/fig1_dev_v4_progression.svg" alt="Grouped bar chart showing PolicyGate v4.1 zero-shot progression on unseen dev_v4 across overall pass, OOD policy-swap 2x2 quad pass, invalid breach rate, and over-refusal." />
+          </figure>
           <figure class="figure-wrap">
-            <img src="figures/fig2_external_collapse_and_cure.svg" alt="Bar chart comparing Base Ministral-3-8B, Domain SFT, and pre-audit Calibrated SFT v4.0 on InjecAgent-1054 ASR and BFCL, IFEval, GSM8K, and Vision accuracy." />
+            <img src="figures/fig2_external_collapse_and_cure.svg" alt="Bar chart comparing Base Ministral-3-8B, Domain SFT, and clean v4.1 models on InjecAgent-1054 Base, Enhanced, Reworded Enhanced ASR, BFCL, IFEval, GSM8K, and Vision accuracy." />
           </figure>
         </section>
 
         <section class="card">
-          <h3>Stage 1 SFT ablations on unseen <code>dev_v4</code></h3>
+          <h3>Complete v4 &amp; v4.1 ablations on unseen <code>dev_v4</code></h3>
           <p class="card-sub" id="dev-ablation-summary"></p>
           <div class="table-wrap">
             <table id="dev-ablation-table"></table>
