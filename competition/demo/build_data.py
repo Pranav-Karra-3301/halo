@@ -915,7 +915,11 @@ def build(
 
     w2_wall = _require_finite_num(w2.get("wall_seconds"), "w2 wall_seconds")
     w3p_wall = _require_finite_num(w3p.get("wall_seconds"), "w3p wall_seconds")
-    interrupted_w3_wall = 2577.0  # 42m57s before space-1 hit spend cap
+    interrupted_w3_wall = 2577.0  # 42m57s before first space-1 spend cap
+    w39_verif_cpu_s = 3.64 + 148.86 + 322.40 + 257.69 + 224.07
+    w39_verif_b200_s = 74.89 + 143.80 + 208.57 + 250.73 + 282.36 + 2.0 * 191.36
+    w39_verif_exact = (w39_verif_cpu_s / 3600.0) * HOURLY_CPU16 + (w39_verif_b200_s / 3600.0) * HOURLY_B200_1
+    interrupted_w39_wall = 6668.0  # 1h51m08s on d48d7892 before second space-1 spend cap at 4k x 7
     # Recorded warm run.command check in competition/SUBMISSION.md: 135.8s base + 88.7s head = 224.5s.
     warm_smoke_wall = 135.8 + 88.7
 
@@ -936,6 +940,24 @@ def build(
             interrupted_w3_wall / 3600.0,
             0.0,
             interrupted_w3_wall / 3600.0 * HOURLY_B200_1,
+            "measured",
+        ),
+        (
+            "Wave 3.9 base-scoped data, 5-shard fan-out & targeted B200 verif (2dbf7375..d48d7892)",
+            "CPU16 + 1x/2x B200",
+            f"{w39_verif_cpu_s:.0f} s CPU + {w39_verif_b200_s:.0f} s B200",
+            w39_verif_b200_s / 3600.0,
+            w39_verif_cpu_s / 3600.0,
+            w39_verif_exact,
+            "measured",
+        ),
+        (
+            "Interrupted Wave 3.9 3-repeat sweep (d48d7892, paused on space-1 cap at 4k x 7)",
+            "1x B200",
+            f"{interrupted_w39_wall:,.1f} s",
+            interrupted_w39_wall / 3600.0,
+            0.0,
+            interrupted_w39_wall / 3600.0 * HOURLY_B200_1,
             "measured",
         ),
         (
@@ -1166,8 +1188,8 @@ def build(
                 "impact": "Microbenchmarked 16k full attn 4.70x | 4k x 7 full 1.95x | sliding 1.33x",
                 "prScope": "PR 4: Relative attention + Blackwell FA4 split",
                 "sensitive": "No",
-                "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4 wired to selection.flash_attention_deterministic via register_fa4_determinism_check, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart; multi-rank runs warm at load behind a barrier while single-GPU runs follow Halo's base _warm_then_join contract.",
-                "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3 hardening upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run).",
+                "summary": "Batches unpadded rows with B=None broadcast masks, gates custom 64x128 tiles to head_dim <= 128 (avoiding Blackwell's 232 KB SMEM limit at head_dim=256), uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4 wired to selection.flash_attention_deterministic via register_fa4_determinism_check, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart; multi-rank runs warm at load behind a barrier while single-GPU runs follow Halo's base _warm_then_join contract.",
+                "verification": "LIVE B200 PASS (d48d7892, 8/8 checks): pure fp64 softmax oracle relative L2 error half of eager bf16 (out 4.56e-3 vs 8.36e-3, dQ 6.31e-3 vs 1.34e-2, dK 6.11e-3 vs 1.26e-2, dRel 5.85e-3 vs 1.31e-2, dSink 2.40e-3 vs 3.32e-3), required SM100+ FA4 positive/veto and batched (2, E+1) dispatch, head_dim=256, real torch.use_deterministic_algorithms(True, warn_only=True) veto, KV-cache growth, and ordinary-tensor inference-to-training reuse.",
             },
             {
                 "id": "gates",
@@ -1177,7 +1199,7 @@ def build(
                 "prScope": "PR 5: Fused decoder elementwise ops",
                 "sensitive": "No",
                 "summary": "Fuses sigmoid*attn_out, dual RMSNorm+cat, tanh message mixing, weighted RMSNorm+bf16 cast, and fp32/bf16 residual adds inside upstream-parameter-guarded decoder forwards while leaving every linear projection module intact for PEFT and FSDP2 hooks.",
-                "verification": "Independent unpatched upstream decoder-layer parity test across all 6 Inkling 2 / Loop classes (4 hybrid_sliding/hybrid Mini classes + 2 text classes asserted before numerical checks, covering outputs, input grads, and parameter grads, pending GPU re-run); zero torch.distributed imports in halo/models/ (100% acyclic layer graph).",
+                "verification": "LIVE B200 PASS (2dbf7375): independent unpatched upstream decoder-layer parity across all 6 Inkling 2 / Loop classes (4 hybrid_sliding/hybrid Mini classes + 2 text classes, outputs + input grads + parameter grads), native bf16 static-conv witness on CUDA, and zero torch.distributed imports in halo/models/ (100% acyclic layer graph).",
             },
             {
                 "id": "moe_glu",
@@ -1187,7 +1209,7 @@ def build(
                 "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
                 "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
                 "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-                "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.8 2dbf7375 re-run pending space-1).",
+                "verification": "LIVE B200 PASS: test_fused_glu.py (42/42 on d48d7892), 2xB200 EP=2 & ETP=2 parity and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixtures (4/4 on 2dbf7375).",
             },
             {
                 "id": "frozen_ce",
@@ -1197,7 +1219,7 @@ def build(
                 "prScope": "PR 7: Trainer frozen-head chunked CE",
                 "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
                 "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors explicit user liger_kernel_config.fused_linear_cross_entropy=false in both dispatch.py and preloaded-model DistributedSFTTrainer.__init__ before normalization while tracking in-place mutations on reused training_args). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
-                "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3 hardening adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, pre-Liger non-long target rejection, and load/preloaded/reused-args opt-out tests (pending GPU re-run).",
+                "verification": "LIVE B200 & CPU16 PASS: 200,058-vocab scaled+accum dHidden vs fp32 (4.56e-3 vs base 4.40e-3), shifted entropy, shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, and pre-Liger non-long target rejection all PASS on B200 (2dbf7375); 261/261 CPU SFT/Inkling tests including _SynthesizedLigerConfig reused-args mutation tests PASS on CPU16 (f16e1b4e).",
             },
         ],
         # Every profile bar shows strictly CUDA kernel time (ms) so all 4 shapes share one apples-to-apples unit;
@@ -1428,7 +1450,7 @@ if __name__ == "__main__":
         help="Path to modal_bench test_fanout JSON",
     )
     ap.add_argument("--out", type=Path, default=demo_dir / "data.js")
-    ap.add_argument("--head-sha", type=str, default="2dbf7375b342837db0dab0fdd101eea059597983")
+    ap.add_argument("--head-sha", type=str, default="d48d7892aacc544636d6bbf0eb528a29bf354293")
     args = ap.parse_args()
     build(
         w2_official_path=args.w2_official,
