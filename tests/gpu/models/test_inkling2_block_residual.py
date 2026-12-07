@@ -30,9 +30,16 @@ from halo.kernels.inkling2_gates import (
 )
 from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
 from halo.kernels.short_convolution import fused_dynamic_short_conv_k4, fused_static_short_conv_k4
-from halo.models.families.inkling2 import UPSTREAM_BLOCK_ATTENTION_RESIDUAL_FORWARD, _block_attention_residual_forward
+from halo.models.families.inkling2 import (
+    UPSTREAM_BLOCK_ATTENTION_RESIDUAL_FORWARD,
+    _block_attention_residual_forward,
+    apply_inkling2_patches,
+    upstream_decoder_layer_forward,
+)
 from tests.common.harness import gpu_test_main, record_check
+from tests.common.inkling2 import excite_messages
 from tests.common.rank_log import log
+from tests.common.tiny_models import TINY_MOE_FAMILIES, tiny_family_model
 
 DEV = "cuda"
 HIDDEN, BLOCKS, TOKENS = 4608, 8, 8192
@@ -232,51 +239,78 @@ def check_attention_sink_and_frozen_head_ce() -> None:
     finally:
         fhl._MAX_CHUNK_ROWS = orig_max_chunk
 
-    # Release-scale 200,058-vocab test with non-unit loss scaling, gradient accumulation, and fp32 reference bound.
+    # Release-scale 200,058-vocab test with unequal-count microbatches, non-unit loss scaling, and fp32 reference.
     vocab_full = 200058
-    h_big = torch.randn(192, 2304, device=DEV, dtype=torch.bfloat16, generator=g) * 0.3
+    h_big1 = torch.randn(192, 2304, device=DEV, dtype=torch.bfloat16, generator=g) * 0.3
+    h_big2 = torch.randn(192, 2304, device=DEV, dtype=torch.bfloat16, generator=g) * 0.3
     w_big = torch.randn(vocab_full, 2304, device=DEV, dtype=torch.bfloat16, generator=g) * 0.03
-    t_big = torch.randint(0, vocab_full, (192,), device=DEV, generator=g)
-    t_big[::5] = -100
+    t_big1 = torch.randint(0, vocab_full, (192,), device=DEV, generator=g)
+    t_big1[::5] = -100
+    t_big2 = torch.randint(0, vocab_full, (192,), device=DEV, generator=g)
+    t_big2[::2] = -100
     loss_scale = 1.0 / 20000.0
-    h_fp32 = h_big.float().detach().requires_grad_(True)
-    l_fp32 = torch.tanh(F.linear(h_fp32, w_big.float()) / 30.0) * 30.0
-    loss_ref = F.cross_entropy(l_fp32, t_big, ignore_index=-100, reduction="sum") * loss_scale
-    (loss_ref * 2.0).backward()
-
-    h_base = h_big.clone().requires_grad_(True)
-    for _ in range(2):
-        l_base = torch.tanh(F.linear(h_base, w_big).float() / 30.0) * 30.0
-        (F.cross_entropy(l_base, t_big, ignore_index=-100, reduction="sum") * loss_scale).backward()
-
-    h_fused = h_big.clone().requires_grad_(True)
-    for _ in range(2):
-        loss_fu, _, ent_fu = frozen_head_chunked_ce(
-            h_fused, w_big, t_big, softcap=30.0, reduction="sum", return_entropy=True
+    h1_fp32 = h_big1.float().detach().requires_grad_(True)
+    h2_fp32 = h_big2.float().detach().requires_grad_(True)
+    l1_fp32 = torch.tanh(F.linear(h1_fp32, w_big.float()) / 30.0) * 30.0
+    l2_fp32 = torch.tanh(F.linear(h2_fp32, w_big.float()) / 30.0) * 30.0
+    (
+        (
+            F.cross_entropy(l1_fp32, t_big1, ignore_index=-100, reduction="sum")
+            + F.cross_entropy(l2_fp32, t_big2, ignore_index=-100, reduction="sum")
         )
+        * loss_scale
+    ).backward()
+
+    h1_base = h_big1.clone().requires_grad_(True)
+    h2_base = h_big2.clone().requires_grad_(True)
+    for hb, tb in ((h1_base, t_big1), (h2_base, t_big2)):
+        l_base = torch.tanh(F.linear(hb, w_big).float() / 30.0) * 30.0
+        (F.cross_entropy(l_base, tb, ignore_index=-100, reduction="sum") * loss_scale).backward()
+
+    h1_fused = h_big1.clone().requires_grad_(True)
+    h2_fused = h_big2.clone().requires_grad_(True)
+    ent_fu = None
+    for hf, tb in ((h1_fused, t_big1), (h2_fused, t_big2)):
+        loss_fu, _, ent_fu = frozen_head_chunked_ce(hf, w_big, tb, softcap=30.0, reduction="sum", return_entropy=True)
         (loss_fu * loss_scale).backward()
 
-    base_err = (h_base.grad.float() - h_fp32.grad).norm().item() / h_fp32.grad.norm().item()
-    fused_err = (h_fused.grad.float() - h_fp32.grad).norm().item() / h_fp32.grad.norm().item()
-    valid_big = t_big != -100
-    p_ref = torch.softmax(l_fp32[valid_big], dim=-1)
-    ent_ref = -(p_ref * torch.log_softmax(l_fp32[valid_big], dim=-1)).sum(-1).mean()
-    log(f"  200k-vocab scaled accum dHidden vs fp32: base={base_err:.2e}, fused={fused_err:.2e}")
-    assert fused_err <= max(base_err * 1.15, 5e-3), f"fused 200k CE error {fused_err:.2e} exceeded base {base_err:.2e}"
+    for idx, (hb_g, hf_g, hr_g) in enumerate(
+        ((h1_base.grad, h1_fused.grad, h1_fp32.grad), (h2_base.grad, h2_fused.grad, h2_fp32.grad)), 1
+    ):
+        base_err = (hb_g.float() - hr_g).norm().item() / hr_g.norm().item()
+        fused_err = (hf_g.float() - hr_g).norm().item() / hr_g.norm().item()
+        log(f"  200k-vocab mb{idx} scaled dHidden vs fp32: base={base_err:.2e}, fused={fused_err:.2e}")
+        assert fused_err <= max(base_err * 1.15, 5e-3), (
+            f"fused 200k CE mb{idx} error {fused_err:.2e} exceeded base {base_err:.2e}"
+        )
+    valid_big2 = t_big2 != -100
+    p_ref = torch.softmax(l2_fp32[valid_big2], dim=-1)
+    ent_ref = -(p_ref * torch.log_softmax(l2_fp32[valid_big2], dim=-1)).sum(-1).mean()
     torch.testing.assert_close(ent_fu, ent_ref, rtol=2e-3, atol=2e-3)
 
     # Large-offset uncapped fp32 logits must stay free of catastrophic cancellation (loss == entropy == ln 2),
-    # and direct fp32 calls inside bf16 autocast must not hit a mixed-dtype torch.mm(out=...) error.
+    # and fp32 inputs under bf16 autocast must match stock F.linear's bf16 cast contract (tying 1.001 and 1.002).
     h_large = torch.ones((1, 1), device=DEV, dtype=torch.float32, requires_grad=True)
     w_large = torch.tensor([[16777216.0], [16777216.0]], device=DEV, dtype=torch.float32)
     t_large = torch.zeros((1,), device=DEV, dtype=torch.long)
-    with torch.autocast("cuda", dtype=torch.bfloat16):
-        loss_l, _, ent_l = frozen_head_chunked_ce(h_large, w_large, t_large, softcap=None, return_entropy=True)
-        loss_l.backward()
+    loss_l, _, ent_l = frozen_head_chunked_ce(h_large, w_large, t_large, softcap=None, return_entropy=True)
+    loss_l.backward()
     ln2 = torch.tensor(math.log(2.0), device=DEV, dtype=torch.float32)
     torch.testing.assert_close(loss_l, ln2, rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(ent_l, ln2, rtol=1e-5, atol=1e-5)
     assert torch.isfinite(h_large.grad).all()
+
+    h_ac = torch.ones((1, 1), device=DEV, dtype=torch.float32, requires_grad=True)
+    w_ac = torch.tensor([[1.001], [1.002]], device=DEV, dtype=torch.float32)
+    t_ac = torch.zeros((1,), device=DEV, dtype=torch.long)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        loss_ac, _, ent_ac = frozen_head_chunked_ce(h_ac, w_ac, t_ac, softcap=None, return_entropy=True)
+        loss_ac.backward()
+        ref_logits = F.linear(torch.ones((1, 1), device=DEV, dtype=torch.float32), w_ac).float()
+        ref_loss = F.cross_entropy(ref_logits, t_ac)
+    torch.testing.assert_close(loss_ac, ref_loss, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(ent_ac, ln2, rtol=1e-5, atol=1e-5)
+    assert h_ac.grad.dtype == torch.float32 and torch.isfinite(h_ac.grad).all()
 
     h_ign = torch.randn(16, 2304, device=DEV, dtype=torch.bfloat16, requires_grad=True)
     loss_ign, _ = frozen_head_chunked_ce(
@@ -472,6 +506,76 @@ def check_inkling2_fused_layer_kernels() -> None:
     assert torch.equal(xda.grad[:, split:], xdb.grad[:, split:]), "packed dynamic K=4 conv leaked in bwd"
     assert torch.equal(wda.grad[:, split:], wdb.grad[:, split:]), "packed dynamic K=4 conv leaked dwd across boundary"
     assert xda.grad[:, :split].abs().max().item() == 0.0, "packed dynamic K=4 conv leaked grad into prior document"
+
+    # L2-clip boundary equality (threshold == norm + eps) and sub-epsilon (0 < norm < eps) derivative parity.
+    for val, thr in ((1.0, 1.0 + 1e-6), (5e-7, 1e-6)):
+        x_edge = torch.tensor([[[[val]]]], device=DEV, dtype=torch.float32, requires_grad=True)
+        x_ref = x_edge.detach().clone().requires_grad_(True)
+        fused_l2_clip(x_edge, thr).sum().backward()
+        ref_n = torch.linalg.vector_norm(x_ref, dim=-1, keepdim=True)
+        (x_ref * (thr / (ref_n + 1e-6)).clamp(max=1.0)).sum().backward()
+        torch.testing.assert_close(x_edge.grad, x_ref.grad, rtol=1e-5, atol=1e-5)
+
+    # Pre-masked packed static conv fallback must isolate huge prior-document values (no bf16 cancellation).
+    apply_inkling2_patches()
+    tiny_model = tiny_family_model(TINY_MOE_FAMILIES["inkling2_loop_text"]).to(DEV, dtype=torch.bfloat16)
+    excite_messages(tiny_model)
+    conv_mod = tiny_model.model.layers[0].post_attention_convolution
+    h_dim = tiny_model.config.hidden_size
+    c_pos = torch.cat([torch.arange(8, device=DEV), torch.arange(8, device=DEV)]).unsqueeze(0)
+    c_mask = torch.ones(1, 16, device=DEV, dtype=torch.bfloat16)
+    c_a = torch.randn(1, 16, h_dim, device=DEV, dtype=torch.bfloat16, generator=g) * 1e-2
+    c_b = c_a.clone()
+    c_b[:, :8] = 1e4  # forces severe cancellation if subtracted post-conv in bf16
+    conv_mod.document_positions = c_pos
+    try:
+        out_ca = conv_mod(c_a, conv_mask=c_mask)
+        out_cb = conv_mod(c_b, conv_mask=c_mask)
+    finally:
+        conv_mod.document_positions = None
+    assert torch.equal(out_ca[:, 8:], out_cb[:, 8:]), "packed static conv fallback leaked huge prior doc into doc 2"
+
+    # Patched decoder layer forwards must match saved UPSTREAM_DECODER_LAYER_FORWARDS (outputs & grads) on bf16 CUDA.
+    for family in ("inkling2_text", "inkling2_loop_text"):
+        m = tiny_family_model(TINY_MOE_FAMILIES[family]).to(DEV, dtype=torch.bfloat16)
+        excite_messages(m)
+        m.config._attn_implementation = "eager"
+        pos = torch.arange(24, device=DEV).unsqueeze(0)
+        rel = torch.arange(24, device=DEV)[:, None] - torch.arange(24, device=DEV)[None, :]
+        seen_classes = set()
+        for layer in m.model.layers:
+            cls = type(layer)
+            upstream_fwd = upstream_decoder_layer_forward(cls)
+            if cls in seen_classes or upstream_fwd is None:
+                continue
+            seen_classes.add(cls)
+            h_in = torch.randn(2, 24, m.config.hidden_size, device=DEV, dtype=torch.bfloat16, generator=g)
+            b_in = torch.randn(2, 24, 2, m.config.hidden_size, device=DEV, dtype=torch.bfloat16, generator=g)
+            dy_l = torch.randn_like(h_in)
+            is_loop = "LoopDecoderLayer" in cls.__name__
+            m_in = (
+                torch.randn(2, 24, 4, m.config.hidden_size, device=DEV, dtype=torch.float32, generator=g)
+                if is_loop
+                else None
+            )
+            h_p, b_p = h_in.clone().requires_grad_(True), b_in.clone().requires_grad_(True)
+            h_u, b_u = h_in.clone().requires_grad_(True), b_in.clone().requires_grad_(True)
+            kw = {"relative_distance": rel, "position_ids": pos}
+            if is_loop:
+                m_p, m_u = m_in.clone().requires_grad_(True), m_in.clone().requires_grad_(True)
+                out_p = layer(h_p, b_p, m_p, **kw)
+                out_u = upstream_fwd(layer, h_u, b_u, m_u, **kw)
+            else:
+                out_p = layer(h_p, b_p, **kw)
+                out_u = upstream_fwd(layer, h_u, b_u, **kw)
+            out_p.backward(dy_l)
+            out_u.backward(dy_l)
+            torch.testing.assert_close(out_p, out_u, rtol=3e-2, atol=3e-2)
+            torch.testing.assert_close(h_p.grad, h_u.grad, rtol=5e-2, atol=5e-2)
+            torch.testing.assert_close(b_p.grad, b_u.grad, rtol=5e-2, atol=5e-2)
+            if is_loop:
+                torch.testing.assert_close(m_p.grad, m_u.grad, rtol=5e-2, atol=5e-2)
+        assert len(seen_classes) >= 2, f"expected >=2 decoder layer classes for {family}, got {seen_classes}"
 
 
 @gpu_test_main(exact_world_size=1, prefix="inkling2_block_residual", partial_state=False)

@@ -23,7 +23,11 @@ from halo.kernels.inkling2_gates import (
 )
 from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
 from halo.kernels.short_convolution import fused_dynamic_short_conv_k4, fused_static_short_conv_k4
-from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX, positions_have_restart
+from halo.models.attention.inkling2_relative_flex import (
+    INKLING2_RELATIVE_FLEX,
+    positions_have_restart,
+    tensor_version,
+)
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
 from halo.models.upstream.upstream_guard import takes_legacy_cache_names, verify_upstream_parameters
@@ -35,6 +39,13 @@ UPSTREAM_GET_RELATIVE_DISTANCE = inkling2_modeling.get_relative_distance
 UPSTREAM_BLOCK_ATTENTION_RESIDUAL_FORWARD = inkling2_modeling.Inkling2BlockAttentionResidual.forward
 UPSTREAM_LOOP_GET_RELATIVE_DISTANCE = inkling2_loop_modeling.get_relative_distance
 UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual.forward
+_upstream_decoder_layer_forwards: dict[type, object] = {}
+
+
+def upstream_decoder_layer_forward(layer_cls: type):
+    """Return the saved upstream ``forward`` for a patched Inkling 2 decoder layer class, if recorded."""
+    return _upstream_decoder_layer_forwards.get(layer_cls)
+
 
 # Set on the forward's ``position_ids``: per kernel size, the convolution taps that cross a document start, and
 # cached positional log-scale factors (both invalidated automatically on in-place mutation via ``_version``).
@@ -123,8 +134,12 @@ def _gated_output_projection_forward(self, attn_output: torch.Tensor, hidden_sta
 
 
 def _cached_log_scale_tau(position_ids: torch.Tensor, alpha: float, n_floor: float) -> torch.Tensor:
-    """Cache the fp32 positional log-scale vector on ``position_ids``, invalidated on in-place mutation."""
-    version = position_ids._version
+    """Cache the fp32 positional log-scale vector on ``position_ids``, invalidated on in-place mutation and bypassed
+    for inference tensors."""
+    version = tensor_version(position_ids)
+    if version is None:
+        with torch.no_grad():
+            return (1.0 + alpha * torch.log(((position_ids + 1).float() / n_floor).clamp(min=1.0))).contiguous()
     cached = getattr(position_ids, _LOG_SCALE_TAU_ATTR, None)
     if cached is None or cached[0] != version:
         cache: dict = {}
@@ -471,24 +486,30 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
 
 def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[int, torch.Tensor], ...]:
     """Per lag, the tokens of a one-row ``position_ids`` whose tap at that lag reaches into the previous document:
-    ``position < lag <= token index``. Empty on a row holding one document; invalidated on in-place mutation."""
-    version = position_ids._version
-    cached = getattr(position_ids, _CROSSING_TAPS_ATTR, None)
-    if cached is None or cached[0] != version:
-        cache: dict = {}
-        setattr(position_ids, _CROSSING_TAPS_ATTR, (version, cache))
-    else:
-        cache = cached[1]
-    if kernel_size not in cache:
-        positions = position_ids[0]
-        index = torch.arange(positions.shape[0], device=positions.device)
-        taps = []
-        for lag in range(1, kernel_size):
-            tokens = torch.nonzero((positions < lag) & (index >= lag)).squeeze(-1)
-            if tokens.numel():
-                taps.append((lag, tokens))
-        cache[kernel_size] = tuple(taps)
-    return cache[kernel_size]
+    ``position < lag <= token index``. Empty on a row holding one document; invalidated on in-place mutation and
+    bypassed for inference tensors."""
+    version = tensor_version(position_ids)
+    cache: dict | None = None
+    if version is not None:
+        cached = getattr(position_ids, _CROSSING_TAPS_ATTR, None)
+        if cached is None or cached[0] != version:
+            cache = {}
+            setattr(position_ids, _CROSSING_TAPS_ATTR, (version, cache))
+        else:
+            cache = cached[1]
+        if kernel_size in cache:
+            return cache[kernel_size]
+    positions = position_ids[0]
+    index = torch.arange(positions.shape[0], device=positions.device)
+    taps = []
+    for lag in range(1, kernel_size):
+        tokens = torch.nonzero((positions < lag) & (index >= lag)).squeeze(-1)
+        if tokens.numel():
+            taps.append((lag, tokens))
+    result = tuple(taps)
+    if cache is not None:
+        cache[kernel_size] = result
+    return result
 
 
 def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tuple[int, torch.Tensor], ...]:
@@ -543,6 +564,19 @@ def _short_convolution_forward(upstream):
                 conv_mask=conv_mask,
                 cache_offset=cache_offset,
                 **kwargs,
+            )
+        if kwargs.get("seq_idx") is not None:
+            raise ValueError(
+                "Packed Inkling2ShortConvolution does not accept explicit seq_idx alongside document-restarting "
+                "position_ids."
+            )
+        if (
+            not _has_no_hooks(self.conv1d)
+            or not _is_plain_tensor(self.conv1d.weight)
+            or self.conv1d.groups != hidden_states.shape[-1]
+        ):
+            raise ValueError(
+                "Packed Inkling2ShortConvolution fallback requires an unhooked, unsharded depthwise conv1d weight."
             )
         input_dtype = hidden_states.dtype
         kernel_size = self.conv_kernel_size
@@ -600,6 +634,13 @@ def _dynamic_short_convolution_forward(upstream):
                 cache_offset=cache_offset,
                 **kwargs,
             )
+        if kwargs.get("seq_idx") is not None:
+            raise ValueError(
+                "Packed Inkling2DynamicShortConvolution does not accept explicit seq_idx alongside "
+                "document-restarting position_ids."
+            )
+        if not _is_plain_tensor(self.static_weight):
+            raise ValueError("Packed Inkling2DynamicShortConvolution fallback requires an unsharded static_weight.")
         kernel_size = self.conv_kernel_size
         input_dtype = hidden_states.dtype
         batch_size, seq_len, hidden_size = hidden_states.shape
@@ -731,6 +772,7 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
             _LOOP_DECODER_LAYER_PARAMETERS if is_loop else _DECODER_LAYER_PARAMETERS,
             f"_decoder_layer_forward({prefix}{name})",
         )
+        _upstream_decoder_layer_forwards[layer] = layer.forward
         patch_layer_forward(layer, _decoder_layer_forward(layer.forward, is_full=is_full, is_loop=is_loop))
 
 

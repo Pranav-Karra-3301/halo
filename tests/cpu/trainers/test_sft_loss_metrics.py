@@ -12,6 +12,7 @@ from transformers import Trainer
 from trl.trainer.utils import entropy_from_logits
 
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
+from halo.model_loading.liger.dispatch import LIGER_APPLIED_CONFIG_ATTR
 from halo.trainers.metrics import world_metrics
 from halo.trainers.metrics.world_metrics import WorldMetrics
 from halo.trainers.sft import DistributedSFTTrainer, _SftFusedHead
@@ -37,6 +38,9 @@ def _rank(cp_rank=0, *, training=True, cp=True, replication=None):
     trainer.aux_loss_enabled = False
     trainer._warned_empty_labels = True
     trainer._loss_metrics = {"train": WorldMetrics(), "eval": WorldMetrics()}
+    trainer._sft_fused_head_cache = {}
+    trainer._sft_fused_head_active_logged = set()
+    trainer._sft_fused_head_miss_logged = set()
     trainer._total_train_tokens = 0
     trainer._metrics = {"train": defaultdict(list), "eval": defaultdict(list)}
     return trainer
@@ -284,7 +288,8 @@ class _FakeLM(torch.nn.Module):
         self.model = _FakeBackbone(hidden_dim)
         self.lm_head = torch.nn.Linear(hidden_dim, vocab, bias=False)
         self.lm_head.weight.requires_grad_(False)
-        self.config = types.SimpleNamespace(_halo_liger_applied={"rms_norm": True, "cross_entropy": True})
+        self.config = types.SimpleNamespace()
+        setattr(self.config, LIGER_APPLIED_CONFIG_ATTR, {"rms_norm": True, "cross_entropy": True})
 
     def get_output_embeddings(self):
         return self.lm_head
@@ -348,10 +353,44 @@ def test_frozen_head_flce_dispatches_and_scales_num_items_in_batch():
 
     loss_zero, _ = rank._compute_fused_head_loss(model, entry, inputs, labels, num_items_in_batch=torch.tensor(0))
     assert torch.isfinite(loss_zero)
+    assert id(model) in rank._sft_fused_head_active_logged
+
+    # Runtime Liger fallback (mean_entropy=None) must log a miss rather than claiming chunked CE ran.
+    model2 = _FakeLM()
+    rank2 = _rank(cp=False)
+    rank2.model = model2
+    rank2.args = rank.args
+    rank2.accelerator = rank.accelerator
+    rank2.get_tp_size = rank.get_tp_size
+    rank2.model_accepts_loss_kwargs = False
+
+    def fallback_fused_loss(
+        hidden, targets, *, frozen_head=False, reduction="sum", use_chunked_ce=False, return_entropy=False
+    ):
+        loss = (hidden.sum() * 0.0) + 2.0
+        preds = torch.where(targets == LABEL_IGNORE_INDEX, -1, targets)
+        return (loss, preds, None) if return_entropy else (loss, preds)
+
+    entry2 = _SftFusedHead(
+        base=model2,
+        backbone=model2.model,
+        head=model2.lm_head,
+        fused_loss=fallback_fused_loss,
+        backbone_params=frozenset({"input_ids", "attention_mask", "use_cache"}),
+        takes_var_kwargs=False,
+    )
+    _, out_fb = rank2._compute_fused_head_loss(model2, entry2, inputs, labels, num_items_in_batch=None)
+    assert getattr(out_fb, "entropy", None) is None
+    assert id(model2) not in rank2._sft_fused_head_active_logged
+    assert any(
+        base_id == id(model2) and reason.startswith("runtime_liger_fallback_")
+        for base_id, reason in rank2._sft_fused_head_miss_logged
+    )
 
 
 def test_frozen_head_flce_skips_ineligible_cases():
-    """Eligibility rejects logits-reading losses, trainable/sharded heads, aux loss, multimodal and non-CUDA inputs."""
+    """Eligibility rejects logits-reading losses, trainable/sharded heads, aux loss, return_dict=False, multimodal
+    and non-CUDA inputs, after verifying the probe succeeds on a valid base model."""
     model = _FakeLM()
     rank = _rank(cp=False)
     rank.model = model
@@ -359,34 +398,67 @@ def test_frozen_head_flce_skips_ineligible_cases():
     inputs = {"input_ids": torch.ones(1, 4, dtype=torch.long)}
     labels = torch.ones(1, 4, dtype=torch.long)
 
-    # CPU tensors are skipped (FLCE Triton path is CUDA-only).
-    assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+    with mock.patch("halo.trainers.sft.fused_head_loss", return_value=lambda *a, **kw: None):
+        probed = rank._probe_sft_fused_head(model, model)
+        assert probed is not None, "premise: a valid frozen bias-free Liger model must pass the probe"
 
-    # Probe skips trainable head weights and explicit fused_linear_cross_entropy=False.
-    model.lm_head.weight.requires_grad_(True)
-    assert rank._probe_sft_fused_head(model, model) is None
-    model.lm_head.weight.requires_grad_(False)
-    model.config._halo_liger_applied = {"fused_linear_cross_entropy": False}
-    assert rank._probe_sft_fused_head(model, model) is None
+        # Probe skips trainable head weights and explicit fused_linear_cross_entropy=False.
+        model.lm_head.weight.requires_grad_(True)
+        assert rank._probe_sft_fused_head(model, model) is None
+        model.lm_head.weight.requires_grad_(False)
+        setattr(model.config, LIGER_APPLIED_CONFIG_ATTR, {"fused_linear_cross_entropy": False})
+        assert rank._probe_sft_fused_head(model, model) is None
+        setattr(model.config, LIGER_APPLIED_CONFIG_ATTR, {"rms_norm": True, "cross_entropy": True})
 
-    # Eligibility skips LOSS_READS_LOGITS, aux_loss_enabled, and multimodal pixel_values.
-    rank.LOSS_READS_LOGITS = True
-    assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
-    rank.LOSS_READS_LOGITS = False
-    rank.aux_loss_enabled = True
-    assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
-    rank.aux_loss_enabled = False
-    assert rank._resolve_eligible_fused_head(model, {**inputs, "pixel_values": torch.zeros(1)}, labels, None) is None
-
-    # Eligibility skips fp16 AMP runs and hooked output heads.
-    rank.args.fp16 = True
-    assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
-    rank.args.fp16 = False
-    hook_handle = model.lm_head.register_forward_hook(lambda _m, _i, o: o)
-    try:
+        # CPU tensors are skipped (FLCE Triton path is CUDA-only) and record a miss reason.
         assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
-    finally:
-        hook_handle.remove()
+        assert (id(model), "invalid_or_non_cuda_labels") in rank._sft_fused_head_miss_logged
+
+        # Eligibility skips return_dict=False (both explicit input and config.use_return_dict=False).
+        assert rank._resolve_eligible_fused_head(model, {**inputs, "return_dict": False}, labels, None) is None
+        assert (id(model), "return_dict_false") in rank._sft_fused_head_miss_logged
+        rank._sft_fused_head_miss_logged.clear()
+        model.config.use_return_dict = False
+        assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+        assert (id(model), "return_dict_false") in rank._sft_fused_head_miss_logged
+        model.config.use_return_dict = True
+
+        # Eligibility skips LOSS_READS_LOGITS, aux_loss_enabled, and multimodal pixel_values.
+        rank.LOSS_READS_LOGITS = True
+        assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+        assert (id(model), "no_labels_or_loss_reads_logits") in rank._sft_fused_head_miss_logged
+        rank.LOSS_READS_LOGITS = False
+        rank.aux_loss_enabled = True
+        assert rank._resolve_eligible_fused_head(model, inputs, labels, None) is None
+        assert (id(model), "aux_loss_or_non_nll") in rank._sft_fused_head_miss_logged
+        rank.aux_loss_enabled = False
+        assert (
+            rank._resolve_eligible_fused_head(model, {**inputs, "pixel_values": torch.zeros(1)}, labels, None) is None
+        )
+        assert (id(model), "disqualifying_forward_input") in rank._sft_fused_head_miss_logged
+
+        # Eligibility skips fp16 AMP runs and hooked output heads (use tensor subclass mock for is_cuda).
+        class _FakeCudaTensor(torch.Tensor):
+            @property
+            def is_cuda(self):
+                return True
+
+        fake_ids = torch.ones(1, 4, dtype=torch.long).as_subclass(_FakeCudaTensor)
+        fake_labels = torch.ones(1, 4, dtype=torch.long).as_subclass(_FakeCudaTensor)
+        fake_inputs = {"input_ids": fake_ids}
+        assert rank._resolve_eligible_fused_head(model, fake_inputs, fake_labels, None) is not None
+
+        rank.args.fp16 = True
+        assert rank._resolve_eligible_fused_head(model, fake_inputs, fake_labels, None) is None
+        assert (id(model), "fp16_enabled") in rank._sft_fused_head_miss_logged
+        rank.args.fp16 = False
+
+        hook_handle = model.lm_head.register_forward_hook(lambda _m, _i, o: o)
+        try:
+            assert rank._resolve_eligible_fused_head(model, fake_inputs, fake_labels, None) is None
+            assert (id(model), "head_sharded_trainable_or_hooked") in rank._sft_fused_head_miss_logged
+        finally:
+            hook_handle.remove()
 
 
 if __name__ == "__main__":

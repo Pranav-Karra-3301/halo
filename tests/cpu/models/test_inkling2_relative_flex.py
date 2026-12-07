@@ -33,8 +33,10 @@ from halo.models.attention.inkling2_relative_flex import (
 from halo.models.attention.selection import _TOOLKIT_ATTENTION_REGISTRARS, resolve_attn_implementation
 from halo.models.families.inkling2 import (
     UPSTREAM_GET_RELATIVE_DISTANCE,
+    _cached_log_scale_tau,
     _decoder_layer_forward,
     apply_inkling2_patches,
+    crossing_taps,
 )
 from halo.models.introspection.loops import layer_passes
 from halo.models.moe.family_specs import MOE_FAMILY_SPECS, find_moe_family_spec
@@ -489,7 +491,8 @@ def test_decoder_layer_forward_delegates_extra_positional_args():
         seen.append((args, kwargs))
         return "upstream"
 
-    wrapped = _decoder_layer_forward(upstream)
+    wrapped = _decoder_layer_forward(upstream, is_full=False, is_loop=False)
+    wrapped_loop = _decoder_layer_forward(upstream, is_full=False, is_loop=True)
 
     def conv():
         return type("_Conv", (), {"document_positions": None})()
@@ -517,9 +520,118 @@ def test_decoder_layer_forward_delegates_extra_positional_args():
     assert wrapped(fake_layer, fake_cuda, fake_cuda, "pos_mask") == "upstream"
     assert len(seen) == 1 and seen[0][0] == (fake_cuda, fake_cuda, "pos_mask")
     # Loop layer accepts 3 positional args (hidden, block_states, messages) and delegates on 4th.
-    fake_layer.q_message_gate = object()
-    assert wrapped(fake_layer, fake_cuda, fake_cuda, "messages", "pos_mask") == "upstream"
+    assert wrapped_loop(fake_layer, fake_cuda, fake_cuda, "messages", "pos_mask") == "upstream"
     assert len(seen) == 2 and seen[1][0] == (fake_cuda, fake_cuda, "messages", "pos_mask")
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_inference_mode_prefill_and_decode(family):
+    """Tensors created inside torch.inference_mode() track no _version; caches must bypass cleanly on prefill
+    (caller-omitted and caller-supplied packed/padded inputs) and KV-cache decode without raising."""
+    model = _model(family=family)
+    model.eval()
+    ids_unpacked = _ids(model, 2, LENGTH)
+    ids_packed = _ids(model, 1, sum(DOCUMENTS))
+    with torch.inference_mode():
+        pad_mask = torch.ones_like(ids_unpacked)
+        pad_mask[1, :7] = 0
+        packed_pos = _packed_positions()
+        # Exercise every metadata cache helper directly on inference tensors.
+        assert kernel.positions_have_restart(packed_pos) is True
+        assert kernel._row_block_masks(packed_pos, None, 16, 1, packed_pos.shape[1])
+        assert kernel._row_block_masks(torch.arange(LENGTH).unsqueeze(0), pad_mask, None, 2, LENGTH)
+        assert kernel._shared_block_mask(torch.arange(LENGTH).unsqueeze(0), None, LENGTH)
+        assert crossing_taps(packed_pos, 4)
+        tau = _cached_log_scale_tau(packed_pos, 0.1, 16.0)
+        assert tau.shape == packed_pos.shape
+
+        # End-to-end prefill (omitted position_ids + left-padded mask, and explicit packed position_ids).
+        model.config._attn_implementation = "eager"
+        eager_padded = model(input_ids=ids_unpacked, attention_mask=pad_mask, use_cache=False).logits
+        eager_packed = model(input_ids=ids_packed, position_ids=packed_pos, use_cache=False).logits
+        model.config._attn_implementation = INKLING2_RELATIVE_FLEX
+        with kernel_on_cpu():
+            flex_padded = model(input_ids=ids_unpacked, attention_mask=pad_mask, use_cache=False).logits
+            flex_packed = model(input_ids=ids_packed, position_ids=packed_pos, use_cache=False).logits
+            # Prefill with KV cache + 1-token decode step under inference_mode.
+            prefill = model(input_ids=ids_unpacked[:1, :-1], use_cache=True)
+            cache = getattr(prefill, "past_key_values", None)
+            if cache is not None:
+                dec = model(input_ids=ids_unpacked[:1, -1:], past_key_values=cache, use_cache=True)
+                assert torch.isfinite(dec.logits).all()
+    real = pad_mask.bool()
+    assert _gap(flex_padded[real], eager_padded[real]) < TOLERANCE
+    assert _gap(flex_packed, eager_packed) < TOLERANCE
+
+
+def test_same_key_inplace_position_ids_and_padding_mask_invalidation():
+    """In-place mutation of position_ids or padding_mask with the same cache key invalidates all metadata caches."""
+    pos = torch.arange(32).unsqueeze(0)
+    pad = torch.ones(1, 32, dtype=torch.long)
+    assert kernel.positions_have_restart(pos) is False
+    m_before = kernel._row_block_masks(pos, pad, None, 1, 32)
+    s_before = kernel._shared_block_mask(pos, None, 32)
+    t_before = crossing_taps(pos, 4)
+    tau_before = _cached_log_scale_tau(pos, 0.1, 8.0)
+
+    # Mutate padding_mask in place with the exact same (window, batch, length) key.
+    pad[0, :4] = 0
+    m_after_pad = kernel._row_block_masks(pos, pad, None, 1, 32)
+    assert m_after_pad is not m_before
+
+    # Mutate position_ids in place to introduce a document restart at token 16 (same shape and key).
+    pos[0, 16:] = torch.arange(16)
+    assert kernel.positions_have_restart(pos) is True
+    assert kernel._row_block_masks(pos, pad, None, 1, 32) is not m_after_pad
+    assert kernel._shared_block_mask(pos, None, 32) is not s_before
+    assert crossing_taps(pos, 4) != t_before
+    assert not torch.equal(_cached_log_scale_tau(pos, 0.1, 8.0), tau_before)
+
+
+def test_packed_conv_rejects_seq_idx_and_hooks():
+    """Packed short-convolution fallbacks explicitly refuse seq_idx and hooked conv1d rather than silently bypassing."""
+    model = _model()
+    layer = model.model.layers[0]
+    static_conv = layer.post_attention_convolution
+    packed_pos = _packed_positions((10, 10))
+    x = torch.randn(1, 20, model.config.hidden_size)
+    static_conv.document_positions = packed_pos
+    try:
+        with pytest.raises(ValueError, match="seq_idx"):
+            static_conv(x, seq_idx=torch.zeros(1, 20, dtype=torch.int32))
+        handle = static_conv.conv1d.register_forward_hook(lambda _m, _i, o: o)
+        try:
+            with pytest.raises(ValueError, match="unhooked"):
+                static_conv(x)
+        finally:
+            handle.remove()
+    finally:
+        static_conv.document_positions = None
+
+
+def test_fa4_far_supported_gates(monkeypatch):
+    """_fa4_far_supported enforces CUDA, 16-bit, head_dim in (64, 128), SM100+, and non-deterministic mode."""
+    cuda_dev = torch.device("cuda", 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (10, 0))
+    monkeypatch.setattr(torch, "are_deterministic_algorithms_enabled", lambda: False)
+    monkeypatch.setattr(kernel, "fa4_deterministic_requested", lambda: False)
+    assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is True
+    assert kernel._fa4_far_supported(cuda_dev, torch.float16, 64) is True
+    assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 256) is False
+    assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 96) is False
+    assert kernel._fa4_far_supported(cuda_dev, torch.float32, 128) is False
+    assert kernel._fa4_far_supported(torch.device("cpu"), torch.bfloat16, 128) is False
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (9, 0))
+    assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is False
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d: (10, 0))
+
+    monkeypatch.setattr(torch, "are_deterministic_algorithms_enabled", lambda: True)
+    assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is False
+    monkeypatch.setattr(torch, "are_deterministic_algorithms_enabled", lambda: False)
+
+    monkeypatch.setattr(kernel, "fa4_deterministic_requested", lambda: True)
+    assert kernel._fa4_far_supported(cuda_dev, torch.bfloat16, 128) is False
 
 
 if __name__ == "__main__":

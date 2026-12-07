@@ -25,7 +25,7 @@ from halo.kernels.frozen_head_loss import warm_frozen_head_loss_kernels
 from halo.kernels.inkling2_gates import warm_inkling2_gate_kernels
 from halo.kernels.l2_clip import warm_l2_clip_kernels
 from halo.kernels.short_convolution import warm_short_convolution_kernels
-from halo.models.attention.fa4_entry_points import flash_attention_deterministic, load_fa4_func
+from halo.models.attention.fa4_entry_points import fa4_deterministic_requested, load_fa4_func
 from halo.models.introspection.config_access import text_config
 
 logger = logging.getLogger(__name__)
@@ -80,7 +80,7 @@ def _fa4_far_supported(device: torch.device, dtype: torch.dtype, head_dim: int) 
         return False
     if torch.are_deterministic_algorithms_enabled():
         return False
-    return not flash_attention_deterministic()
+    return not fa4_deterministic_requested()
 
 
 def _flex_attention_batched(*args, **kwargs):
@@ -120,9 +120,17 @@ class _WarmupCall(NamedTuple):
     scaling: float
 
 
+def tensor_version(tensor: torch.Tensor) -> int | None:
+    """Return ``tensor._version`` for normal tensors, or ``None`` for inference tensors (which track no version)."""
+    return None if tensor.is_inference() else tensor._version
+
+
 def positions_have_restart(position_ids: torch.Tensor) -> bool:
-    """Cached per-tensor restart check, invalidated automatically whenever ``position_ids`` is mutated in place."""
-    version = position_ids._version
+    """Cached per-tensor restart check, invalidated on in-place mutation and bypassed for inference tensors.
+    Inlined rather than importing ``segment_markers.positions_restart`` (which imports ``family_specs`` -> here)."""
+    version = tensor_version(position_ids)
+    if version is None:
+        return bool((position_ids[..., 1:] == 0).any())
     cached = getattr(position_ids, _RESTARTS_ATTR, None)
     if cached is not None and cached[0] == version:
         return cached[1]
@@ -159,18 +167,20 @@ def _row_block_masks(
 ) -> list[BlockMask]:
     """One mask per batch row, each over ``max(length, _MIN_ROW_LENGTH)`` tokens: a padding token past ``length``
     reaches itself alone. ``position_ids`` is ``[batch, seq]`` or one ``[1, seq]`` row every batch row shares."""
-    pos_version = position_ids._version
-    pad_version = None if padding_mask is None else padding_mask._version
-    cached = getattr(position_ids, _BLOCK_MASKS_ATTR, None)
-    if cached is None or cached[0] != pos_version:
-        cache: dict = {}
-        setattr(position_ids, _BLOCK_MASKS_ATTR, (pos_version, cache))
-    else:
-        cache = cached[1]
+    pos_version = tensor_version(position_ids)
+    pad_version = None if padding_mask is None else tensor_version(padding_mask)
     key = (window, batch, length)
-    entry = cache.get(key)
-    if entry is not None and entry[0] is padding_mask and entry[1] == pad_version:
-        return entry[2]
+    cache: dict | None = None
+    if pos_version is not None and (padding_mask is None or pad_version is not None):
+        cached = getattr(position_ids, _BLOCK_MASKS_ATTR, None)
+        if cached is None or cached[0] != pos_version:
+            cache = {}
+            setattr(position_ids, _BLOCK_MASKS_ATTR, (pos_version, cache))
+        else:
+            cache = cached[1]
+        entry = cache.get(key)
+        if entry is not None and entry[0] is padding_mask and entry[1] == pad_version:
+            return entry[2]
 
     first = _first_keys(position_ids, window, batch, length)
     if padding_mask is None:
@@ -186,24 +196,27 @@ def _row_block_masks(
         _row_block_mask(row_first.clone(), row_valid.clone())
         for row_first, row_valid in zip(first, valid, strict=True)
     ]
-    cache[key] = (padding_mask, pad_version, block_masks)
+    if cache is not None:
+        cache[key] = (padding_mask, pad_version, block_masks)
     return block_masks
 
 
 def _shared_block_mask(position_ids: torch.Tensor, window: int | None, length: int) -> BlockMask:
     """One ``B=None`` block mask broadcast across every row of an unpadded batch sharing a ``[1, seq]``
     ``position_ids``."""
-    pos_version = position_ids._version
-    cached = getattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, None)
-    if cached is None or cached[0] != pos_version:
-        cache: dict = {}
-        setattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, (pos_version, cache))
-    else:
-        cache = cached[1]
+    pos_version = tensor_version(position_ids)
     key = (window, length)
-    mask = cache.get(key)
-    if mask is not None:
-        return mask
+    cache: dict | None = None
+    if pos_version is not None:
+        cached = getattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, None)
+        if cached is None or cached[0] != pos_version:
+            cache = {}
+            setattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, (pos_version, cache))
+        else:
+            cache = cached[1]
+        mask = cache.get(key)
+        if mask is not None:
+            return mask
 
     first = _first_keys(position_ids, window, 1, length)[0]
     if length < _MIN_ROW_LENGTH:
@@ -217,7 +230,8 @@ def _shared_block_mask(position_ids: torch.Tensor, window: int | None, length: i
 
     with torch.no_grad(), torch.autocast(first.device.type, enabled=False):
         mask = _compiled_block_mask(mask_mod, B=None, H=None, Q_LEN=eff_len, KV_LEN=eff_len, device=first.device)
-    cache[key] = mask
+    if cache is not None:
+        cache[key] = mask
     return mask
 
 
@@ -580,7 +594,7 @@ def warm_inkling2_relative_flex_kernels(
             # sliding in-window FlexAttention and full Near+Far FA4 on unpacked rows.
             for win in sorted(call_windows.get(call, {None}), key=lambda v: -1 if v is None else v):
                 warm_shapes = ((1, 2 * span), (2, 2 * span), (2, 2 * span + 3))
-                if win is None and call.extent >= _MIN_ROW_LENGTH:
+                if win is None and call.extent + 1 >= _MIN_ROW_LENGTH:
                     warm_shapes = ((1, call.extent + 1), *warm_shapes)
                 for warm_batch, warm_seq in warm_shapes:
                     warm_pos = torch.arange(warm_seq, device=device).unsqueeze(0)

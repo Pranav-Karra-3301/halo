@@ -24,7 +24,7 @@ def _as_3d_blocks(tensor: torch.Tensor, n_tokens: int, m_blocks: int, hidden: in
         return tensor.contiguous().view(n_tokens, m_blocks, hidden)
 
 
-def _as_2d_tokens(tensor: torch.Tensor, n_tokens: int, hidden: int) -> torch.Tensor:
+def as_2d_tokens(tensor: torch.Tensor, n_tokens: int, hidden: int) -> torch.Tensor:
     if tensor.stride(-1) != 1:
         tensor = tensor.contiguous()
     try:
@@ -466,7 +466,7 @@ class _FusedAttentionResidual(torch.autograd.Function):
         n_tokens = partial_block_states.numel() // hidden
 
         blocks_3d = _as_3d_blocks(block_states, n_tokens, m_b, hidden)
-        partial_2d = _as_2d_tokens(partial_block_states, n_tokens, hidden)
+        partial_2d = as_2d_tokens(partial_block_states, n_tokens, hidden)
         queries_2d = queries if queries.is_contiguous() else queries.contiguous()
 
         out = torch.empty((n_tokens, q_count, hidden), device=partial_2d.device, dtype=torch.float32)

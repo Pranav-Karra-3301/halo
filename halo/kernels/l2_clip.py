@@ -132,7 +132,8 @@ def _l2_clip_bwd_dx_kernel(
     denom = norm + _CLIP_EPS
     factor = threshold / denom
     dot = tl.sum(dy * v, axis=1)
-    coeff = (factor / (denom * tl.maximum(norm, _CLIP_EPS))) * dot
+    safe_norm = tl.where(norm > 0.0, norm, 1.0)
+    coeff = tl.where(norm > 0.0, (factor / (denom * safe_norm)) * dot, 0.0)
     dv_clipped = factor[:, None] * dy - coeff[:, None] * v
     dv = tl.where((threshold <= denom)[:, None], dv_clipped, dy)
 

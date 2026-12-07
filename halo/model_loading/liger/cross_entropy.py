@@ -265,6 +265,11 @@ def fused_head_ce_sum(
         and fused_hidden.is_cuda
         and fused_hidden.dtype in (torch.bfloat16, torch.float32)
         and weight.dtype == fused_hidden.dtype
+        and not (
+            fused_hidden.dtype == torch.float32
+            and torch.is_autocast_enabled("cuda")
+            and torch.get_autocast_dtype("cuda") not in (torch.bfloat16, torch.float32)
+        )
         and reduction in ("mean", "sum")
     ):
         return frozen_head_chunked_ce(

@@ -51,19 +51,23 @@ class ProjectedModel:
     head: OutputEmbedding
 
 
+def forward_redirection(trainer) -> _ForwardRedirection:
+    """Reuse TRL's ``_forward_redirection`` if built (only when ``use_liger_kernel``), else make one. A call
+    through it runs inside the wrapper's forward, so FSDP2 has gathered the root parameters, ``lm_head``
+    included, and gathers them again before the backward reaches what the call returned."""
+    fr = getattr(trainer, "_forward_redirection", None)
+    if fr is None:
+        fr = _ForwardRedirection()
+        trainer._forward_redirection = fr
+    return fr
+
+
 class HiddenStateForwardMixin:
     """Read a model's last hidden state in place of its logits, inside the wrapper's forward."""
 
     @property
     def _chunked_forward_redirection(self) -> _ForwardRedirection:
-        """Reuse TRL's ``_forward_redirection`` if built (only when ``use_liger_kernel``), else make one. A call
-        through it runs inside the wrapper's forward, so FSDP2 has gathered the root parameters, ``lm_head``
-        included, and gathers them again before the backward reaches what the call returned."""
-        fr = getattr(self, "_forward_redirection", None)
-        if fr is None:
-            fr = _ForwardRedirection()
-            self._forward_redirection = fr
-        return fr
+        return forward_redirection(self)
 
     def _backbone_hidden_state(self, unwrapped_model, input_ids, attention_mask, logits_to_keep):
         """Open its own EP capacity scope: it enters the backbone directly, past the pre-hook that scopes the shared

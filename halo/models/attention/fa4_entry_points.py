@@ -17,13 +17,10 @@ logger = logging.getLogger(__name__)
 # Each entry point, the module attribute transformers caches it under, and whether it is the varlen one.
 _ENTRY_POINTS = (("flash_attn_varlen_func", "_flash_varlen_fn", True), ("flash_attn_func", "_flash_fn", False))
 
-# transformers reads this variable to run FlashAttention's deterministic backward kernel.
-FLASH_ATTENTION_DETERMINISTIC_ENV = "FLASH_ATTENTION_DETERMINISTIC"
 
-
-def flash_attention_deterministic() -> bool:
-    """By transformers' own read of the variable: only ``"1"`` turns it on."""
-    return os.environ.get(FLASH_ATTENTION_DETERMINISTIC_ENV, "0") == "1"
+def fa4_deterministic_requested() -> bool:
+    """True when ``FLASH_ATTENTION_DETERMINISTIC=1`` requests FlashAttention's deterministic backward."""
+    return os.environ.get("FLASH_ATTENTION_DETERMINISTIC", "0") == "1"
 
 
 def install_fa4_entry_point_wrapper(marker: str, wrap: Callable[[Callable, bool], Callable], description: str) -> bool:

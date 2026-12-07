@@ -33,7 +33,7 @@ from halo.runtime.ranks import is_global_main_process
 from halo.trainers.construction.ctor_slots import get_ctor_arg, get_ctor_config, resolve_ctor_positions
 from halo.trainers.construction.trainer_rules import reject_cp_packed_collator, reject_multi_document_collator
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
-from halo.trainers.hidden_state_forward import HiddenStateForwardMixin
+from halo.trainers.hidden_state_forward import forward_redirection
 from halo.trainers.metrics.world_metrics import WorldMetrics
 
 logger = logging.getLogger(__name__)
@@ -232,9 +232,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         if model is None:
             return None
         base = base_transformers_model(model)
-        cache = getattr(self, "_sft_fused_head_cache", None)
-        if cache is None:
-            cache = self._sft_fused_head_cache = {}
+        cache = self._sft_fused_head_cache
         key = id(base)
         if key in cache:
             return cache[key]
@@ -281,9 +279,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         return _SftFusedHead(base, backbone, head, fused_loss, backbone_params, takes_var_kwargs)
 
     def _log_fused_head_miss_once(self, entry: _SftFusedHead, reason: str) -> None:
-        logged = getattr(self, "_sft_fused_head_miss_logged", None)
-        if logged is None:
-            logged = self._sft_fused_head_miss_logged = set()
+        logged = self._sft_fused_head_miss_logged
         key = (id(entry.base), reason)
         if key not in logged:
             logged.add(key)
@@ -310,7 +306,13 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             reason = "custom_loss_or_label_smoother"
         elif getattr(self, "aux_loss_enabled", False) or getattr(self.args, "loss_type", "nll") != "nll":
             reason = "aux_loss_or_non_nll"
-        elif inputs.get("return_dict") is False:
+        elif inputs.get("return_dict") is False or (
+            inputs.get("return_dict") is None
+            and (
+                getattr(entry.base.config, "use_return_dict", True) is False
+                or getattr(getattr(entry.backbone, "config", None), "use_return_dict", True) is False
+            )
+        ):
             reason = "return_dict_false"
         elif not self.model.training and not (
             getattr(self.args, "prediction_loss_only", False)
@@ -354,6 +356,14 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             return None
         return entry
 
+    def _hf_loss_scale(self) -> int:
+        """The factor ``Trainer.compute_loss`` multiplies a loss by on the ``num_items_in_batch`` path."""
+        if not getattr(self.args, "average_tokens_across_devices", False):
+            return 1
+        if getattr(self.args, "n_gpu", 1) > 1:
+            return self.args.n_gpu
+        return self.accelerator.num_processes // self.get_tp_size()
+
     def _compute_fused_head_loss(
         self,
         model,
@@ -363,7 +373,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         num_items_in_batch,
     ) -> tuple[torch.Tensor, LigerMoeCausalLMOutputWithPast]:
         """Run the backbone and chunked fused linear cross-entropy inside ``model``'s wrapper hooks via
-        ``_ForwardRedirection`` (composed, avoiding MRO conflicts with ``HiddenStateForwardMixin`` subclasses)."""
+        :func:`forward_redirection` (composed, avoiding MRO conflicts with ``HiddenStateForwardMixin`` subclasses)."""
         backbone_inputs = {k: v for k, v in inputs.items() if k not in _FUSED_HEAD_NON_BACKBONE_KEYS}
         backbone_inputs["use_cache"] = False
         use_num_items = num_items_in_batch is not None and getattr(self, "model_accepts_loss_kwargs", False)
@@ -382,18 +392,26 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 use_chunked_ce=True,
                 return_entropy=True,
             )
+            if mean_entropy is not None:
+                if id(entry.base) not in self._sft_fused_head_active_logged:
+                    self._sft_fused_head_active_logged.add(id(entry.base))
+                    if is_global_main_process():
+                        logger.info(
+                            "Frozen-head chunked cross-entropy active on %s "
+                            "(set liger_kernel_config.fused_linear_cross_entropy=false to disable).",
+                            type(entry.base).__name__,
+                        )
+            else:
+                self._log_fused_head_miss_once(
+                    entry, f"runtime_liger_fallback_{shift_hidden.dtype}_{entry.head.weight.dtype}"
+                )
             if use_num_items:
                 denom = (
                     num_items_in_batch.to(loss.device).clamp(min=1)
                     if isinstance(num_items_in_batch, torch.Tensor)
                     else max(num_items_in_batch, 1)
                 )
-                loss = loss / denom
-                if getattr(self.args, "average_tokens_across_devices", False):
-                    if getattr(self.args, "n_gpu", 1) > 1:
-                        loss = loss * self.args.n_gpu
-                    else:
-                        loss = loss * (self.accelerator.num_processes // self.get_tp_size())
+                loss = loss / denom * self._hf_loss_scale()
             with torch.no_grad():
                 valid_mask = shift_labels != LABEL_IGNORE_INDEX
                 valid_count = valid_mask.sum()
@@ -414,18 +432,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 output.entropy = mean_entropy
             return output
 
-        active_logged = getattr(self, "_sft_fused_head_active_logged", None)
-        if active_logged is None:
-            active_logged = self._sft_fused_head_active_logged = set()
-        if id(entry.base) not in active_logged:
-            active_logged.add(id(entry.base))
-            if is_global_main_process():
-                logger.info(
-                    "Frozen-head chunked cross-entropy active on %s "
-                    "(set liger_kernel_config.fused_linear_cross_entropy=false to disable).",
-                    type(entry.base).__name__,
-                )
-        redirection = HiddenStateForwardMixin._chunked_forward_redirection.fget(self)
+        redirection = forward_redirection(self)
         accelerator = getattr(self, "accelerator", None)
         unwrapped = accelerator.unwrap_model(model) if accelerator is not None else model
         outputs = redirection(model, unwrapped, _fused_forward, **backbone_inputs)
@@ -480,13 +487,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         weighted = require_router_aux_loss_coef(base_transformers_model(model).config) * aux.to(loss.dtype)
         forward_added = weighted if self.label_smoother is None and self.compute_loss_func is None else 0.0
         target = weighted / self.current_gradient_accumulation_steps if model.training else weighted
-        # The factor Trainer.compute_loss multiplies a loss by on the num_items_in_batch path.
-        if not self.args.average_tokens_across_devices:
-            hf_loss_scale = 1
-        elif self.args.n_gpu > 1:
-            hf_loss_scale = self.args.n_gpu
-        else:
-            hf_loss_scale = self.accelerator.num_processes // self.get_tp_size()
+        hf_loss_scale = self._hf_loss_scale()
         return loss - forward_added * hf_loss_scale + target
 
     def log(self, logs: dict[str, float], start_time: float | None = None):

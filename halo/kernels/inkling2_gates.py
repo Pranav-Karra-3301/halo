@@ -10,7 +10,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.libdevice import tanh
 
-from halo.kernels.attention_residual import _as_2d_tokens as _as_2d
+from halo.kernels.attention_residual import as_2d_tokens as _as_2d
 
 
 @triton.jit(do_not_specialize=["n_elem"])

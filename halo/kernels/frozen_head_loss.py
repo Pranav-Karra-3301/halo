@@ -117,7 +117,7 @@ def _softcap_ce_inplace_kernel(
         z_shifted = z - m
         p = tl.where(v_mask, tl.exp(z_shifted) * inv_l, 0.0)
         if COMPUTE_ENTROPY:
-            ent_dot += tl.sum(p * z_shifted, axis=0)
+            ent_dot += tl.sum(tl.where(p > 0.0, p * z_shifted, 0.0), axis=0)
         if COMPUTE_GRAD:
             is_tgt = tl.where(offs_v == target, 1.0, 0.0)
             tl.store(row_ptr + offs_v, (p - is_tgt) * deriv * grad_scale, mask=v_mask)
@@ -282,10 +282,23 @@ def frozen_head_chunked_ce(
         raise ValueError(f"frozen_head_chunked_ce invalid bias shape/device: {tuple(bias.shape)} on {bias.device}")
     if reduction not in ("mean", "sum"):
         raise ValueError(f"frozen_head_chunked_ce supports reduction 'mean' or 'sum', got {reduction!r}")
+    h_in, w_in, b_in = hidden, weight, bias
+    if hidden.dtype == torch.float32 and torch.is_autocast_enabled(hidden.device.type):
+        ac_dtype = torch.get_autocast_dtype(hidden.device.type)
+        if ac_dtype == torch.bfloat16:
+            # Match stock nn.Linear under bf16 autocast by projecting in bf16 (autograd casts dhidden back to fp32).
+            h_in = hidden.to(torch.bfloat16)
+            w_in = weight.to(torch.bfloat16)
+            b_in = None if bias is None else bias.to(torch.bfloat16)
+        elif ac_dtype != torch.float32:
+            raise ValueError(
+                f"frozen_head_chunked_ce does not support {ac_dtype} autocast on fp32 operands; "
+                "disable autocast or use bfloat16."
+            )
     loss, preds, entropy = _FrozenHeadChunkedCE.apply(
-        hidden.contiguous(),
-        weight.detach(),
-        None if bias is None else bias.detach(),
+        h_in.contiguous(),
+        w_in.detach(),
+        None if b_in is None else b_in.detach(),
         targets,
         softcap,
         reduction,
@@ -304,6 +317,7 @@ def warm_frozen_head_loss_kernels(
     warm_vocab = 4096 if vocab_size >= 4096 else vocab_size
     with torch.enable_grad():
         h = torch.zeros((4, hidden_size), device=device, dtype=dtype, requires_grad=True)
+        h_nograd = h.detach()
         w = torch.zeros((warm_vocab, hidden_size), device=device, dtype=dtype)
         t = torch.zeros((4,), device=device, dtype=torch.long)
         for ret_ent in (False, True):
@@ -312,4 +326,6 @@ def warm_frozen_head_loss_kernels(
                 torch.autograd.grad(out[0], (h,))
             with torch.no_grad():
                 for reduction in ("mean", "sum"):
-                    frozen_head_chunked_ce(h, w, t, softcap=softcap, reduction=reduction, return_entropy=ret_ent)
+                    frozen_head_chunked_ce(
+                        h_nograd, w, t, softcap=softcap, reduction=reduction, return_entropy=ret_ent
+                    )
