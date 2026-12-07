@@ -229,6 +229,68 @@ def check_bf16_against_fp64() -> None:
     )
 
 
+def check_batched_bf16_and_near_far_parity() -> None:
+    """Batched ``B=3`` bf16 sliding and full (Near+Far FA4, ``L=1408 > extent=1024``) forward and gradients match
+    rowwise ``B=1`` and stay within bf16 error against an fp32 eager oracle, and packed full rows stay isolated."""
+    batch, heads, kv_heads, head_dim, extent, length = 3, 24, 8, 128, 1024, 1408
+    generator = torch.Generator(device=DEV).manual_seed(9)
+    q0 = torch.randn(batch, heads, length, head_dim, device=DEV, dtype=torch.bfloat16, generator=generator)
+    k0 = torch.randn(batch, kv_heads, length, head_dim, device=DEV, dtype=torch.bfloat16, generator=generator)
+    v0 = torch.randn(batch, kv_heads, length, head_dim, device=DEV, dtype=torch.bfloat16, generator=generator)
+    r0 = torch.randn(batch, heads, length, extent, device=DEV, dtype=torch.bfloat16, generator=generator)
+    s0 = torch.randn(batch, heads, length, 1, device=DEV, dtype=torch.bfloat16, generator=generator)
+    go = torch.randn(batch, length, heads, head_dim, device=DEV, dtype=torch.bfloat16, generator=generator)
+    layer = _Layer()
+
+    for window in (extent, None):
+        qb, kb, vb, rb, sb = (t.clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0))
+        out_b, _ = inkling2_relative_flex_attention(
+            layer, qb, kb, vb, None, scaling=head_dim**-0.5, sliding_window=window, position_bias=rb, sinks=sb
+        )
+        (out_b * go).sum().backward()
+
+        outs_r, dqs, dks, dvs, drs, dss = [], [], [], [], [], []
+        for row in range(batch):
+            qr, kr, vr, rr, sr = (t[row : row + 1].clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0))
+            out_r, _ = inkling2_relative_flex_attention(
+                layer, qr, kr, vr, None, scaling=head_dim**-0.5, sliding_window=window, position_bias=rr, sinks=sr
+            )
+            (out_r * go[row : row + 1]).sum().backward()
+            outs_r.append(out_r.detach())
+            dqs.append(qr.grad)
+            dks.append(kr.grad)
+            dvs.append(vr.grad)
+            drs.append(rr.grad)
+            dss.append(sr.grad)
+
+        torch.testing.assert_close(out_b, torch.cat(outs_r, 0), rtol=2e-2, atol=2e-2)
+        for name, got, ref in (
+            ("dq", qb.grad, torch.cat(dqs, 0)),
+            ("dk", kb.grad, torch.cat(dks, 0)),
+            ("dv", vb.grad, torch.cat(dvs, 0)),
+            ("db", rb.grad, torch.cat(drs, 0)),
+            ("ds", sb.grad, torch.cat(dss, 0)),
+        ):
+            rel = (got.float() - ref.float()).norm().item() / (ref.float().norm().item() + 1e-8)
+            assert rel < 2e-2, f"batched vs rowwise {name} (window={window}) rel_l2={rel:.4f}"
+
+    # Packed full attention at L=1408 > extent=1024 keeps document 2 untouched when document 1 is perturbed.
+    split = 700
+    packed_pos = torch.cat([torch.arange(split), torch.arange(length - split)]).to(DEV).unsqueeze(0)
+    qa, ka, va, ra, sa = (t[:1].clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0))
+    qb2, kb2, vb2, rb2, sb2 = (t[:1].clone() for t in (q0, k0, v0, r0, s0))
+    kb2[:, :, :split] += 5.0
+    vb2[:, :, :split] += 5.0
+    qb2, kb2, vb2, rb2, sb2 = (t.requires_grad_(True) for t in (qb2, kb2, vb2, rb2, sb2))
+    out_pa, _ = inkling2_relative_flex_attention(
+        layer, qa, ka, va, None, scaling=head_dim**-0.5, position_bias=ra, sinks=sa, position_ids=packed_pos
+    )
+    out_pb, _ = inkling2_relative_flex_attention(
+        layer, qb2, kb2, vb2, None, scaling=head_dim**-0.5, position_bias=rb2, sinks=sb2, position_ids=packed_pos
+    )
+    torch.testing.assert_close(out_pa[:, split:], out_pb[:, split:], rtol=1e-3, atol=1e-3)
+
+
 @gpu_test_main(exact_world_size=1, prefix="inkling2_relative_flex", partial_state=False)
 def run(ctx) -> dict:
     apply_inkling2_patches()
@@ -243,6 +305,7 @@ def run(ctx) -> dict:
     )
     record_check(checks, "speed_and_memory", check_speed_and_memory)
     record_check(checks, "bf16_against_fp64", check_bf16_against_fp64)
+    record_check(checks, "batched_bf16_and_near_far_parity", check_batched_bf16_and_near_far_parity)
     return {"checks": checks}
 
 

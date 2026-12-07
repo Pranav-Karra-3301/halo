@@ -11,6 +11,7 @@ from typing import ClassVar
 import datasets
 import torch
 from liger_kernel.transformers.model.output_classes import LigerMoeCausalLMOutputWithPast
+from torch.distributed.tensor import DTensor
 from transformers import Trainer
 from trl import SFTTrainer
 from trl.models.utils import _ForwardRedirection
@@ -123,6 +124,9 @@ def _record_loss_metrics(
         targets = labels[:, 1:] if cp_shard is None else cp_local_targets(labels, *cp_shard)
         tokens = (targets != LABEL_IGNORE_INDEX).sum()
         metrics.fraction("mean_token_accuracy", outputs.token_accuracy * tokens, tokens)
+        entropy = getattr(outputs, "entropy", None)
+        if entropy is not None:
+            metrics.fraction("entropy", entropy * tokens, tokens)
     # The whole batch on every rank, padding-free rows by their length: the flush divides the world sum by the ranks
     # sharing a batch. Only train advances the run's counter; eval contributes a structural zero.
     attention_mask = inputs.get("attention_mask")
@@ -271,6 +275,11 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             for name, p in params.items()
             if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
         )
+        logger.info(
+            "Frozen-head chunked cross-entropy active on %s "
+            "(set liger_kernel_config.fused_linear_cross_entropy=false to disable).",
+            type(base).__name__,
+        )
         return _SftFusedHead(base, backbone, head, fused_loss, backbone_params, takes_var_kwargs)
 
     def _resolve_eligible_fused_head(
@@ -311,7 +320,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             entry is None
             or type(entry.head) is not torch.nn.Linear
             or entry.head.weight.requires_grad
-            or hasattr(entry.head.weight, "_local_tensor")
+            or isinstance(entry.head.weight, DTensor)
             or hasattr(entry.head, "_hf_hook")
             or entry.head._forward_hooks
             or entry.head._forward_pre_hooks
@@ -345,12 +354,13 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             hidden = backbone_out.last_hidden_state
             shift_hidden = hidden[:, :-1, :].reshape(-1, hidden.shape[-1])
             shift_labels = labels[:, 1:].reshape(-1)
-            loss, predicted_tokens = entry.fused_loss(
+            loss, predicted_tokens, mean_entropy = entry.fused_loss(
                 shift_hidden,
                 shift_labels,
                 frozen_head=True,
                 reduction="sum" if use_num_items else "mean",
                 use_chunked_ce=True,
+                return_entropy=True,
             )
             if use_num_items:
                 denom = (
@@ -370,7 +380,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 token_accuracy = ((predicted_tokens == shift_labels) & valid_mask).sum().float() / valid_count.clamp(
                     min=1
                 )
-            return LigerMoeCausalLMOutputWithPast(
+            output = LigerMoeCausalLMOutputWithPast(
                 loss=loss,
                 aux_loss=None,
                 token_accuracy=token_accuracy,
@@ -380,6 +390,9 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 attentions=getattr(backbone_out, "attentions", None),
                 router_logits=getattr(backbone_out, "router_logits", None),
             )
+            if mean_entropy is not None:
+                output.entropy = mean_entropy
+            return output
 
         redirection = getattr(self, "_forward_redirection", None)
         if redirection is None:

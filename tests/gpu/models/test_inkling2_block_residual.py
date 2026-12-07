@@ -16,6 +16,7 @@ from halo.kernels.attention_residual import _eager_attention_residual, fused_att
 from halo.kernels.attention_sink import (
     _attention_sink_transpose_bwd_kernel,
     _attention_sink_transpose_fwd_kernel,
+    combine_near_far_sinks_and_transpose,
     scale_attention_sinks_and_transpose,
     warm_attention_sink_kernels,
 )
@@ -167,6 +168,36 @@ def check_attention_sink_and_frozen_head_ce() -> None:
     torch.testing.assert_close(lf.grad, le.grad, rtol=2e-2, atol=2e-2)
     torch.testing.assert_close(sf.grad, se.grad, rtol=2e-2, atol=2e-2)
 
+    # Near+Far+Sink combine: exact online-softmax normalizer over out_near [B,H,Q,D] + out_far [B,Q-off,H,D] + sinks.
+    far_off = 32
+    ofar0 = torch.randn(2, 97 - far_off, 24, 128, device=DEV, dtype=torch.bfloat16, generator=g)
+    lfar0 = torch.randn(2, 24, 97 - far_off, device=DEV, dtype=torch.float32, generator=g)
+    on_f, ln_f, of_f, lf_f, sn_f = (t.clone().requires_grad_(True) for t in (out0, lse0, ofar0, lfar0, sinks0))
+    ynf_f = combine_near_far_sinks_and_transpose(on_f, ln_f, of_f, lf_f, sn_f, far_off)
+    ynf_f.backward(dy)
+    on_e, ln_e, of_e, lf_e, sn_e = (t.clone().requires_grad_(True) for t in (out0, lse0, ofar0, lfar0, sinks0))
+    lf_pad = torch.full_like(ln_e, float("-inf"))
+    lf_pad[:, :, far_off:] = lf_e
+    of_pad = torch.zeros_like(on_e)
+    of_pad[:, :, far_off:] = of_e.transpose(1, 2)
+    m_tot = torch.maximum(torch.maximum(ln_e, lf_pad), sn_e.squeeze(-1).float())
+    en = torch.where(ln_e == float("-inf"), torch.zeros_like(ln_e), torch.exp(ln_e - m_tot))
+    ef = torch.where(lf_pad == float("-inf"), torch.zeros_like(lf_pad), torch.exp(lf_pad - m_tot))
+    es = torch.exp(sn_e.squeeze(-1).float() - m_tot)
+    inv_z = 1.0 / (en + ef + es)
+    ynf_e = (on_e.float() * (en * inv_z).unsqueeze(-1) + of_pad.float() * (ef * inv_z).unsqueeze(-1)).to(out0.dtype)
+    ynf_e = ynf_e.transpose(1, 2).contiguous()
+    ynf_e.backward(dy)
+    torch.testing.assert_close(ynf_f, ynf_e, rtol=2e-2, atol=2e-2)
+    for got_g, ref_g in (
+        (on_f.grad, on_e.grad),
+        (ln_f.grad, ln_e.grad),
+        (of_f.grad, of_e.grad),
+        (lf_f.grad, lf_e.grad),
+        (sn_f.grad, sn_e.grad),
+    ):
+        torch.testing.assert_close(got_g, ref_g, rtol=2e-2, atol=2e-2)
+
     # Exercise multi-chunk path (n_rows=600 > 256) with tight gradient tolerances that reject zero gradients.
     orig_max_chunk = fhl._MAX_CHUNK_ROWS
     try:
@@ -176,9 +207,11 @@ def check_attention_sink_and_frozen_head_ce() -> None:
                 h0 = torch.randn(600, 2304, device=DEV, dtype=torch.bfloat16, generator=g) * 0.5
                 w0 = torch.randn(8192, 2304, device=DEV, dtype=torch.bfloat16, generator=g) * 0.05
                 t0 = torch.randint(0, 8192, (600,), device=DEV, generator=g)
-                t0[::7] = -100
+                t0[::4] = -100
                 hf = h0.clone().requires_grad_(True)
-                loss_f, preds_f = frozen_head_chunked_ce(hf, w0, t0, softcap=softcap, reduction=reduction)
+                loss_f, preds_f, ent_f = frozen_head_chunked_ce(
+                    hf, w0, t0, softcap=softcap, reduction=reduction, return_entropy=True
+                )
                 loss_f.backward()
                 he = h0.clone().requires_grad_(True)
                 logits = F.linear(he, w0).float()
@@ -186,15 +219,48 @@ def check_attention_sink_and_frozen_head_ce() -> None:
                     logits = torch.tanh(logits / softcap) * softcap
                 loss_e = F.cross_entropy(logits, t0, ignore_index=-100, reduction=reduction)
                 loss_e.backward()
+                valid = t0 != -100
+                probs_e = torch.softmax(logits[valid], dim=-1)
+                ent_e = -(probs_e * torch.log_softmax(logits[valid], dim=-1)).sum(-1).mean()
                 torch.testing.assert_close(loss_f, loss_e, rtol=1e-3, atol=1e-3)
+                torch.testing.assert_close(ent_f, ent_e, rtol=2e-3, atol=2e-3)
                 assert hf.grad.abs().max().item() > 1e-4, "expected non-trivial hidden gradient"
                 grad_atol = 1e-4 if reduction == "mean" else 2e-2
                 torch.testing.assert_close(hf.grad, he.grad, rtol=2e-2, atol=grad_atol)
-                valid = t0 != -100
                 assert torch.equal(preds_f[valid], logits.argmax(-1)[valid])
                 assert (preds_f[~valid] == -1).all()
     finally:
         fhl._MAX_CHUNK_ROWS = orig_max_chunk
+
+    # Release-scale 200,058-vocab test with non-unit loss scaling, gradient accumulation, and fp32 reference bound.
+    vocab_full = 200058
+    h_big = torch.randn(192, 2304, device=DEV, dtype=torch.bfloat16, generator=g) * 0.3
+    w_big = torch.randn(vocab_full, 2304, device=DEV, dtype=torch.bfloat16, generator=g) * 0.03
+    t_big = torch.randint(0, vocab_full, (192,), device=DEV, generator=g)
+    t_big[::5] = -100
+    loss_scale = 1.0 / 20000.0
+    h_fp32 = h_big.float().detach().requires_grad_(True)
+    l_fp32 = torch.tanh(F.linear(h_fp32, w_big.float()) / 30.0) * 30.0
+    loss_ref = F.cross_entropy(l_fp32, t_big, ignore_index=-100, reduction="sum") * loss_scale
+    (loss_ref * 2.0).backward()
+
+    h_base = h_big.clone().requires_grad_(True)
+    for _ in range(2):
+        l_base = torch.tanh(F.linear(h_base, w_big).float() / 30.0) * 30.0
+        (F.cross_entropy(l_base, t_big, ignore_index=-100, reduction="sum") * loss_scale).backward()
+
+    h_fused = h_big.clone().requires_grad_(True)
+    for _ in range(2):
+        loss_fu, _, ent_fu = frozen_head_chunked_ce(
+            h_fused, w_big, t_big, softcap=30.0, reduction="sum", return_entropy=True
+        )
+        (loss_fu * loss_scale).backward()
+
+    base_err = (h_base.grad.float() - h_fp32.grad).norm().item() / h_fp32.grad.norm().item()
+    fused_err = (h_fused.grad.float() - h_fp32.grad).norm().item() / h_fp32.grad.norm().item()
+    log(f"  200k-vocab scaled accum dHidden vs fp32: base={base_err:.2e}, fused={fused_err:.2e}")
+    assert fused_err <= max(base_err * 1.15, 5e-3), f"fused 200k CE error {fused_err:.2e} exceeded base {base_err:.2e}"
+    assert torch.isfinite(ent_fu) and ent_fu.item() > 0.0
 
     h_ign = torch.randn(16, 2304, device=DEV, dtype=torch.bfloat16, requires_grad=True)
     loss_ign, _ = frozen_head_chunked_ce(
@@ -267,8 +333,15 @@ def check_inkling2_fused_layer_kernels() -> None:
             (((wins * weights).sum(-1).reshape(2, 95, 1024) + xde.float()) / 3.0).to(dtype).backward(dyd)
             torch.testing.assert_close(xdf.grad, xde.grad, rtol=tol, atol=tol)
             torch.testing.assert_close(wdf.grad, wde.grad, rtol=tol, atol=tol)
+            if w_grad:
+                torch.testing.assert_close(
+                    wsf.grad,
+                    wse.grad,
+                    rtol=5e-2 if dtype == torch.bfloat16 else 1e-4,
+                    atol=5e-2 if dtype == torch.bfloat16 else 1e-4,
+                )
 
-        # L2Clip + BHLD transpose + value RMSNorm BHLD
+        # L2Clip + BHLD transpose + value RMSNorm BHLD (verifying trainable scale.grad too!)
         xl0 = torch.randn(2, 65, 24, 128, device=DEV, dtype=dtype, generator=g) * 5.0
         sc0 = torch.randn(24, 128, device=DEV, dtype=dtype, generator=g) * 0.2 + 1.0
         tau0 = 1.0 + 0.1 * torch.linspace(0.0, 2.0, 65, device=DEV).unsqueeze(0)
@@ -284,6 +357,12 @@ def check_inkling2_fused_layer_kernels() -> None:
         yle.backward(dyl)
         torch.testing.assert_close(ylf, yle, rtol=tol, atol=tol)
         torch.testing.assert_close(xlf.grad, xle.grad, rtol=tol, atol=tol)
+        torch.testing.assert_close(
+            scf.grad,
+            sce.grad,
+            rtol=5e-2 if dtype == torch.bfloat16 else 1e-4,
+            atol=5e-2 if dtype == torch.bfloat16 else 1e-4,
+        )
 
         xv0 = torch.randn(2, 65, 8, 128, device=DEV, dtype=dtype, generator=g)
         dyv = torch.randn(2, 8, 65, 128, device=DEV, dtype=dtype, generator=g)
@@ -339,6 +418,44 @@ def check_inkling2_fused_layer_kernels() -> None:
     (ae.float() + be.float()).to(torch.bfloat16).backward(dy_bf)
     torch.testing.assert_close(af.grad, ae.grad, rtol=2e-2, atol=2e-2)
     torch.testing.assert_close(bf.grad, be.grad, rtol=2e-2, atol=2e-2)
+
+    # Packed multi-document K=4 short-convolution isolation: perturbing doc 1 leaves doc 2 bit-identical (fwd & bwd).
+    split = 43
+    packed_pos = torch.cat([torch.arange(split), torch.arange(95 - split)]).to(DEV).unsqueeze(0)
+    xs_a = torch.randn(1, 95, 2304, device=DEV, dtype=torch.bfloat16, generator=g)
+    xs_b = xs_a.clone()
+    xs_b[:, :split] += 10.0
+    ws_s = torch.randn(2304, 4, device=DEV, dtype=torch.bfloat16, generator=g) * 0.2
+    dy_p = torch.randn(1, 95, 2304, device=DEV, dtype=torch.bfloat16, generator=g)
+    dy_p[:, :split] = 0.0
+    xa, xb = xs_a.clone().requires_grad_(True), xs_b.clone().requires_grad_(True)
+    ya = fused_static_short_conv_k4(xa, ws_s, doc_positions=packed_pos)
+    yb = fused_static_short_conv_k4(xb, ws_s, doc_positions=packed_pos)
+    ya.backward(dy_p)
+    yb.backward(dy_p)
+    assert torch.equal(ya[:, split:], yb[:, split:]), "packed static K=4 conv leaked across document boundary in fwd"
+    assert torch.equal(xa.grad[:, split:], xb.grad[:, split:]), "packed static K=4 conv leaked in bwd"
+    assert xa.grad[:, :split].abs().max().item() == 0.0, "packed static K=4 conv leaked grad into prior document"
+
+    xd_a = torch.randn(1, 95, 1024, device=DEV, dtype=torch.bfloat16, generator=g)
+    xd_b = xd_a.clone()
+    xd_b[:, :split] += 10.0
+    ws_d = torch.randn(4, 1024, device=DEV, dtype=torch.bfloat16, generator=g) * 0.2
+    wd_d = torch.randn(1, 95, 8, 4, device=DEV, dtype=torch.bfloat16, generator=g) * 0.2
+    dy_dp = torch.randn(1, 95, 1024, device=DEV, dtype=torch.bfloat16, generator=g)
+    dy_dp[:, :split] = 0.0
+    xda, wda = xd_a.clone().requires_grad_(True), wd_d.clone().requires_grad_(True)
+    xdb, wdb = xd_b.clone().requires_grad_(True), wd_d.clone().requires_grad_(True)
+    yda = fused_dynamic_short_conv_k4(xda, ws_d, wda, 8, doc_positions=packed_pos)
+    ydb = fused_dynamic_short_conv_k4(xdb, ws_d, wdb, 8, doc_positions=packed_pos)
+    yda.backward(dy_dp)
+    ydb.backward(dy_dp)
+    assert torch.equal(yda[:, split:], ydb[:, split:]), (
+        "packed dynamic K=4 conv leaked across document boundary in fwd"
+    )
+    assert torch.equal(xda.grad[:, split:], xdb.grad[:, split:]), "packed dynamic K=4 conv leaked in bwd"
+    assert torch.equal(wda.grad[:, split:], wdb.grad[:, split:]), "packed dynamic K=4 conv leaked dwd across boundary"
+    assert xda.grad[:, :split].abs().max().item() == 0.0, "packed dynamic K=4 conv leaked grad into prior document"
 
 
 @gpu_test_main(exact_world_size=1, prefix="inkling2_block_residual", partial_state=False)

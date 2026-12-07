@@ -435,7 +435,7 @@ def warm_l2_clip_kernels(
             yv = fused_unweighted_rms_norm_bhld(xv, 1e-6)
             torch.autograd.grad(yv.sum(), (xv,))
         sc_dtypes = (dtype,) if dtype == torch.float32 else (dtype, torch.float32)
-        for dim, transpose_opts in ((head_dim, (False, True)), (d_rel, (False,))):
+        for dim, transpose_opts in ((head_dim, (False, True)), (d_rel, (False, True))):
             if dim > 256:
                 continue
             tau = torch.ones((1, 4), device=device, dtype=torch.float32)

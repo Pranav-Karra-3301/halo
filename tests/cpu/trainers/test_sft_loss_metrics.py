@@ -308,13 +308,16 @@ def test_frozen_head_flce_dispatches_and_scales_num_items_in_batch():
     rank.get_tp_size = lambda: 1
     seen: list[str] = []
 
-    def fake_fused_loss(hidden, targets, *, frozen_head=False, reduction="sum", use_chunked_ce=False):
+    def fake_fused_loss(
+        hidden, targets, *, frozen_head=False, reduction="sum", use_chunked_ce=False, return_entropy=False
+    ):
         assert frozen_head is True
         assert use_chunked_ce is True
         seen.append(reduction)
         loss = (hidden.sum() * 0.0) + (12.0 if reduction == "sum" else 2.0)
         preds = torch.where(targets == LABEL_IGNORE_INDEX, -1, targets)
-        return loss, preds
+        ent = torch.tensor(1.5, dtype=torch.float32)
+        return (loss, preds, ent) if return_entropy else (loss, preds)
 
     entry = _SftFusedHead(
         base=model,
@@ -331,6 +334,13 @@ def test_frozen_head_flce_dispatches_and_scales_num_items_in_batch():
     loss_mean, out_mean = rank._compute_fused_head_loss(model, entry, inputs, labels, num_items_in_batch=6)
     assert seen[-1] == "mean" and loss_mean.item() == pytest.approx(2.0)
     assert out_mean.logits is None and out_mean.token_accuracy.item() == pytest.approx(1.0)
+    assert out_mean.entropy.item() == pytest.approx(1.5)
+
+    # Recording an output with both token_accuracy and entropy populates both metrics (weighted by supervised tokens).
+    _accumulate(rank, out_mean, labels, inputs["attention_mask"])
+    _drain_in_lockstep([rank])
+    assert _metric(rank, "mean_token_accuracy") == [pytest.approx(1.0)]
+    assert _metric(rank, "entropy") == [pytest.approx(1.5)]
 
     rank.model_accepts_loss_kwargs = True
     loss_sum, _ = rank._compute_fused_head_loss(model, entry, inputs, labels, num_items_in_batch=torch.tensor(6))

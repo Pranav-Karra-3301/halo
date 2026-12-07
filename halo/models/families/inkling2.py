@@ -88,6 +88,22 @@ def _message_gate_forward(self, hidden_states: torch.Tensor, message: torch.Tens
     return fused_message_mix(hidden_states, message, forget_logits, message_logits)
 
 
+def _is_plain_tensor(t: torch.Tensor | None) -> bool:
+    """True for an unsharded tensor or Parameter; a DTensor is a Tensor subclass and this layer imports no
+    ``torch.distributed``."""
+    return type(t) is torch.Tensor or (type(t) is nn.Parameter and type(t.data) is torch.Tensor)
+
+
+def _has_no_hooks(module: nn.Module) -> bool:
+    return (
+        not hasattr(module, "_hf_hook")
+        and not module._forward_hooks
+        and not module._forward_pre_hooks
+        and not module._backward_hooks
+        and not module._backward_pre_hooks
+    )
+
+
 def _norm_cast(norm_mod: nn.Module, hidden_states: torch.Tensor, out_dtype: torch.dtype) -> torch.Tensor:
     """Fused weighted RMSNorm + cast to ``out_dtype`` on CUDA, skipping dW when frozen; falls back on hooks/DTensor."""
     weight = getattr(norm_mod, "weight", None)
@@ -95,13 +111,9 @@ def _norm_cast(norm_mod: nn.Module, hidden_states: torch.Tensor, out_dtype: torc
     if (
         hidden_states.is_cuda
         and isinstance(weight, torch.Tensor)
-        and not hasattr(weight, "_local_tensor")
-        and not hasattr(norm_mod, "_hf_hook")
+        and _is_plain_tensor(weight)
         and eps is not None
-        and not norm_mod._forward_hooks
-        and not norm_mod._forward_pre_hooks
-        and not norm_mod._backward_hooks
-        and not norm_mod._backward_pre_hooks
+        and _has_no_hooks(norm_mod)
     ):
         return fused_rms_norm_cast(hidden_states, weight, eps, out_dtype)
     return norm_mod(hidden_states).to(out_dtype)
@@ -190,8 +202,8 @@ def _relative_distance_forward(upstream):
 
 
 def _relative_position_bias_forward(upstream):
-    """Under ``inkling2_relative_flex``, the ``[batch, heads, q_len, rel_extent]`` logits in place of the dense
-    ``[batch, heads, q_len, kv_len]`` bias the eager path adds."""
+    """Under ``inkling2_relative_flex``, the contiguous ``[batch, heads, q_len, rel_extent]`` logits in place of the
+    dense ``[batch, heads, q_len, kv_len]`` bias the eager path adds."""
 
     def forward(self, hidden_states, relative_distance, position_ids):
         # A KV-cache decode step has fewer queries than keys and runs the eager attention.
@@ -202,9 +214,41 @@ def _relative_position_bias_forward(upstream):
                 relative_distance = positions[:, None] - positions[None, :]
             return upstream(self, hidden_states, relative_distance, position_ids)
         relative_states = self.linear(hidden_states).view(*hidden_states.shape[:-1], self.num_heads, -1)
-        relative_states = self.norm(relative_states, position_ids)
-        # relative_states: [batch, q_len, num_heads, d_rel] -> [batch, num_heads, q_len, rel_extent]
-        return (relative_states @ self.proj).transpose(1, 2)
+        norm = self.norm
+        if (
+            self.proj.ndim == 2
+            and relative_states.is_cuda
+            and relative_states.ndim == 4
+            and relative_states.shape[-1] <= 256
+            and _has_no_hooks(norm)
+            and _is_plain_tensor(getattr(norm, "scale", None))
+        ):
+            if isinstance(norm, _SCALED_L2_CLIP_CLASSES):
+                # Fuse L2Clip with the [B, L, H, d_rel] -> [B, H, L, d_rel] transpose so @ self.proj emits contiguous
+                # [B, H, L, rel_extent] with no 1024-wide strided copy in forward or backward.
+                return fused_l2_clip(relative_states, norm.threshold, scale=norm.scale, transpose_out=True) @ self.proj
+            if isinstance(norm, _L2_CLIP_CLASSES):
+                return fused_l2_clip(relative_states, norm.threshold, transpose_out=True) @ self.proj
+            if (
+                isinstance(norm, _LOG_SCALED_L2_CLIP_CLASSES)
+                and position_ids is not None
+                and position_ids.ndim == 2
+                and position_ids.shape[0] in (1, relative_states.shape[0])
+                and position_ids.shape[1] == relative_states.shape[1]
+            ):
+                tau = _cached_log_scale_tau(
+                    position_ids, norm.log_scale.log_scaling_alpha, norm.log_scale.log_scaling_n_floor
+                )
+                return (
+                    fused_l2_clip(
+                        relative_states, norm.l2_clip.threshold, scale=norm.scale, tau=tau, transpose_out=True
+                    )
+                    @ self.proj
+                )
+        relative_states = norm(relative_states, position_ids)
+        if self.proj.ndim == 2:
+            return relative_states.transpose(1, 2).contiguous() @ self.proj
+        return (relative_states @ self.proj).transpose(1, 2).contiguous()
 
     return forward
 
@@ -233,12 +277,8 @@ def _query_projection_forward(self, hidden_states: torch.Tensor, position_ids: t
         states.is_cuda
         and states.ndim == 4
         and self.head_dim <= 256
-        and not hasattr(norm, "_hf_hook")
-        and not hasattr(getattr(norm, "scale", None), "_local_tensor")
-        and not norm._forward_hooks
-        and not norm._forward_pre_hooks
-        and not norm._backward_hooks
-        and not norm._backward_pre_hooks
+        and _has_no_hooks(norm)
+        and _is_plain_tensor(getattr(norm, "scale", None))
     ):
         if isinstance(norm, _SCALED_L2_CLIP_CLASSES):
             return fused_l2_clip(states, norm.threshold, scale=norm.scale, transpose_out=True)
@@ -269,13 +309,7 @@ def _key_value_projection_forward(upstream):
         )
         states = states.view(*states.shape[:-1], -1, self.head_dim)
         norm = self.norm
-        if (
-            states.ndim == 4
-            and self.head_dim <= 256
-            and not hasattr(norm, "_hf_hook")
-            and not norm._forward_hooks
-            and not norm._forward_pre_hooks
-        ):
+        if states.ndim == 4 and self.head_dim <= 256 and _has_no_hooks(norm):
             if isinstance(norm, _L2_CLIP_CLASSES):
                 return fused_l2_clip(states, norm.threshold, transpose_out=True)
             if isinstance(norm, _UNWEIGHTED_RMS_NORM_CLASSES):
@@ -469,27 +503,29 @@ def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tupl
 
 
 def _short_convolution_forward(upstream):
-    """On a packed row, the upstream convolution less the taps that reach into the previous document; an uncached,
-    unmasked K=4 CUDA row with fp32 conv weights runs the fused token-major Triton kernel directly."""
+    """On uncached, unmasked K=4 CUDA rows (unpacked or packed), runs the fused token-major Triton kernel directly,
+    masking taps that cross a document start before accumulation; CPU and non-K=4 rows keep the reference path."""
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input=None, cache=None, conv_mask=None, cache_offset=0, **kwargs):
         taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
+        if (
+            hidden_states.is_cuda
+            and cache is None
+            and conv_mask is None
+            and kwargs.get("seq_idx") is None
+            and self.conv_kernel_size == 4
+            and self.conv1d.bias is None
+            and self.conv1d.weight.ndim == 3
+            and self.conv1d.weight.shape[1] == 1
+            and self.conv1d.weight.shape[2] == 4
+            and self.conv1d.groups == hidden_states.shape[-1]
+            and _has_no_hooks(self.conv1d)
+            and _is_plain_tensor(self.conv1d.weight)
+        ):
+            doc_pos = self.document_positions if taps else None
+            return fused_static_short_conv_k4(hidden_states, self.conv1d.weight.squeeze(1), doc_positions=doc_pos)
         if not taps:
-            if (
-                hidden_states.is_cuda
-                and cache is None
-                and conv_mask is None
-                and kwargs.get("seq_idx") is None
-                and self.conv_kernel_size == 4
-                and self.conv1d.bias is None
-                and self.conv1d.weight.ndim == 3
-                and self.conv1d.weight.shape[1] == 1
-                and self.conv1d.weight.shape[2] == 4
-                and self.conv1d.groups == hidden_states.shape[-1]
-                and not hasattr(self.conv1d, "_hf_hook")
-            ):
-                return fused_static_short_conv_k4(hidden_states, self.conv1d.weight.squeeze(1))
             return upstream(
                 self,
                 hidden_states,
@@ -515,25 +551,29 @@ def _short_convolution_forward(upstream):
 
 
 def _dynamic_short_convolution_forward(upstream):
-    """On a packed row, the upstream convolution with each tap's weight zeroed where it reaches into the previous
-    document; an uncached, unmasked K=4 CUDA row runs the fused Triton kernel directly."""
+    """On uncached, unmasked K=4 CUDA rows (unpacked or packed), runs the fused Triton kernel directly, masking taps
+    that cross a document start before accumulation; CPU and non-K=4 rows keep the reference path."""
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input, cache=None, conv_mask=None, cache_offset=0, **kwargs):
         taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
+        if (
+            hidden_states.is_cuda
+            and cache is None
+            and conv_mask is None
+            and kwargs.get("seq_idx") is None
+            and self.conv_kernel_size == 4
+            and hidden_states.shape[-1] % self.num_heads == 0
+            and (hidden_states.shape[-1] // self.num_heads) <= 256
+            and _is_plain_tensor(self.static_weight)
+        ):
+            batch_size, seq_len, _ = hidden_states.shape
+            dyn_weights = self.weight_proj(dynamic_input).view(batch_size, seq_len, self.num_heads, 4)
+            doc_pos = self.document_positions if taps else None
+            return fused_dynamic_short_conv_k4(
+                hidden_states, self.static_weight, dyn_weights, self.num_heads, doc_positions=doc_pos
+            )
         if not taps:
-            if (
-                hidden_states.is_cuda
-                and cache is None
-                and conv_mask is None
-                and kwargs.get("seq_idx") is None
-                and self.conv_kernel_size == 4
-                and hidden_states.shape[-1] % self.num_heads == 0
-                and (hidden_states.shape[-1] // self.num_heads) <= 256
-            ):
-                batch_size, seq_len, _ = hidden_states.shape
-                dyn_weights = self.weight_proj(dynamic_input).view(batch_size, seq_len, self.num_heads, 4)
-                return fused_dynamic_short_conv_k4(hidden_states, self.static_weight, dyn_weights, self.num_heads)
             return upstream(
                 self,
                 hidden_states,

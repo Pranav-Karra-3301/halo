@@ -245,7 +245,8 @@ def fused_head_ce_sum(
     frozen_head: bool = False,
     reduction: str = "sum",
     use_chunked_ce: bool = False,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    return_entropy: bool = False,
+) -> tuple[torch.Tensor, ...]:
     """The fp32 cross-entropy over the rows of ``hidden`` under ``transform.project(head, hidden)`` (summed by
     default, or reduced per ``reduction``), and each supervised row's argmax (``-1`` when ignored), through Liger's
     fused linear cross-entropy: a loop over row chunks, each a head GEMM and a Triton cross-entropy kernel that writes
@@ -274,6 +275,7 @@ def fused_head_ce_sum(
             softcap=transform.softcap,
             reduction=reduction,
             ignore_index=LABEL_IGNORE_INDEX,
+            return_entropy=return_entropy,
         )
     result = liger_fused_linear_cross_entropy(
         fused_hidden,
@@ -286,7 +288,7 @@ def fused_head_ce_sum(
         accum_dtype=torch.float32,
         return_predicted_tokens=True,
     )
-    return result.loss, result.predicted_tokens
+    return (result.loss, result.predicted_tokens, None) if return_entropy else (result.loss, result.predicted_tokens)
 
 
 def fused_head_loss(model: nn.Module) -> Callable[[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]:
