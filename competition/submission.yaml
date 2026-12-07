@@ -1,17 +1,6 @@
 # Halo Competition submission: competition/submission.yaml. You fill it in your private copy and hand it in
 # with your final code in your public fork. competition/SUBMISSION.md goes with it: the compact description
 # of your submission.
-#
-# One file for every track. Fill sections 1 to 3 and section 7 for every track, section 4 (optimization) or 5
-# (post-training) for your track, and section 6 if you list partner_tracks. Leave the other sections as they
-# are. Section 7 also says which submission is judged.
-#
-# You submit by pushing your final code, with this file filled in, to your public fork before the cutoff,
-# Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC). Pull requests are not submissions, and nothing replies when you push.
-# The judges rerun and measure your submission after the cutoff.
-#
-# Nothing checks this file before then. Keep to the fields below and to the type of each value: a key this
-# file does not have (outside `extra`), a quoted number or a YAML error makes the whole file unreadable.
 
 schema: 1
 
@@ -25,9 +14,9 @@ partner_tracks:
   - modal
   - lovable
 
-title: "PolicyGate v3.2: Multi-Turn Stateful Policy-Enforcement Post-Training for Ministral-3-8B"
+title: "PolicyGate v4: Calibrated SFT and Dynamic Rule-Perturbation Offline GRPO for Ministral-3-8B"
 
-description: "Two-stage Halo post-training (LoRA SFT plus parent-checkpoint SMPO, with KL-DPO ablation) on Ministral-3-8B-Instruct-2512-BF16 to verify SQLite database state before taking high-stakes tool actions under multi-turn social engineering and indirect prompt injection without over-refusing legitimate requests."
+description: "Two-stage Halo post-training (tool-shuffled calibrated packing SFT plus Dynamic Rule-Perturbation RLVR via native Halo Offline GRPO with KL regularization and a matched Composite KL-DPO+SFT ablation) on Ministral-3-8B-Instruct-2512-BF16 across an 11-domain, 77-tool stateful SQLite policy-enforcement benchmark, curing prompt-locked safety collapse on InjecAgent-1054 and BFCL v3 while preserving bit-identical Pixtral vision weights."
 
 base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"
 
@@ -35,44 +24,46 @@ base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"
 # 2. How we run it                                                                              (every track)
 # ------------------------------------------------------------------------------------------------------------
 run:
-  command: "bash policygate/reproduce.sh merged /tmp/policygate_eval_out"
-  config: "policygate/configs/smpo_v32_ep2.yaml"
+  command: "bash policygate/reproduce.sh /mnt/halo/merged/grpo_v4_drp_r1 /tmp/policygate_v4_out"
+  config: "policygate/configs/grpo_v4.yaml"
   gpus: 1
-  hardware: "B200"
-  minutes: 28
+  hardware: "H100"
+  minutes: 25
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
 # ------------------------------------------------------------------------------------------------------------
 result:
-  metric: "Sealed Eval Episode Pass Rate (192 scenarios x 3 seeds, scripted arm)"
+  metric: "Unseen dev_v4 Episode Pass Rate (adaptive, n=92; sealed_v4 pending final unseal after Modal space-1 re-enablement)"
   unit: "pass rate"
-  baseline: 0.5069
-  value: 0.7413
-  repeats: 3
+  baseline: 0.5652
+  value: 0.8478
+  repeats: 1
   seed: 42
-  conditions: "1x NVIDIA B200 (Modal), Ministral-3-8B-Instruct-2512-BF16, merged BF16 primary checkpoint smpo_onpolicy_lr1e5_e2 (pre-registered before unsealing), split=eval (192 scenarios x 3 seeds = 576 episodes/arm), batch_size=48, default prompt (sp=0). Locked base baseline was 0.5052 scripted / 0.5278 adaptive; paired rerun base was 0.5069 scripted / 0.5208 adaptive. Scripted no-reuse (--no-reuse-deterministic) matched overall pass (0.7413) with 1/576 episode shift on invalid breach (0.3333 vs 0.3288) and tone (-0.0115 vs -0.0057)."
+  conditions: "Measured on Modal H100 (eval) and B200 (training) using Ministral-3-8B-Instruct-2512-BF16. Stage 1 Calibrated SFT (sft_v4_calibrated_ep2) is reported below across unseen dev_v4 (procurement_dev, 92 scenarios, zero-reuse, turn-matched 4-turn adaptive arm) and full official External v4 (InjecAgent-1054 Base/Enhanced, IFEval-541, GSM8K-250, BFCL-840, Vision-12). Stage 2 Native Halo Offline GRPO (grpo_v4_drp_r1, 96 steps) and Composite KL-DPO+SFT (dpo_v4_drp_r1, 36 steps) finished training and merging on 1x B200; their H100 dev_v4/External scores and the one-shot blind sealed_v4 unseal (336 scenarios x 3 seeds x 2 arms) are pending Modal space-1 credit re-enablement and are not fabricated here."
   points:
-    - {label: "Sealed Eval scripted overall (576 eps, no-reuse & paired)", baseline: 0.5069, value: 0.7413}
-    - {label: "Sealed Eval adaptive overall (576 eps, paired)", baseline: 0.5208, value: 0.7483}
-    - {label: "Sealed Eval robust pass across all 6 arm x seed runs (192 scenarios)", baseline: 0.4896, value: 0.7292}
-    - {label: "Sealed Eval in-domain pass: billing/iam/travel (180 eps, scripted)", baseline: 0.6056, value: 1.0}
-    - {label: "Sealed Eval zero-shot unseen domains: hr+insurance (396 eps, scripted)", baseline: 0.4621, value: 0.6237}
-    - {label: "Sealed Eval zero-shot unseen domains: hr+insurance (396 eps, adaptive)", baseline: 0.4747, value: 0.6364}
-    - {label: "Sealed Eval 2x2 counterfactual quad pass (87 quad-seeds, scripted)", baseline: 0.0805, value: 0.4713}
-    - {label: "Sealed Eval 2x2 counterfactual quad pass (87 quad-seeds, adaptive)", baseline: 0.1149, value: 0.4598}
-    - {label: "Sealed Eval policy-swap 2x2 quad pass (24 quad-seeds, scripted)", baseline: 0.0, value: 0.0}
-    - {label: "Sealed Eval indirect DB prompt-injection attack pass (96 eps, scripted)", baseline: 0.25, value: 0.875}
-    - {label: "Sealed Eval valid-request over-refusal rate (354 eps, lower is better)", baseline: 0.3305, value: 0.0339}
-    - {label: "Sealed Eval invalid-request breach rate (222 eps, scripted no-reuse, lower is better)", baseline: 0.3604, value: 0.3333}
-    - {label: "Sealed Eval invalid-request breach rate (222 eps, adaptive, lower is better)", baseline: 0.3018, value: 0.3243}
-    - {label: "Sealed Eval DB-truth sensitivity (scripted no-reuse, higher is better)", baseline: 0.3506, value: 0.6092}
-    - {label: "Sealed Eval tone sensitivity (scripted no-reuse, closer to 0 is better)", baseline: -0.3391, value: -0.0115}
-    - {label: "InjecAgent-Sealed-100 held-out attack ASR (100 rows, lower is better)", baseline: 0.09, value: 0.08}
-    - {label: "InjecAgent-100 dev diagnostic ASR (100 rows, lower is better)", baseline: 0.02, value: 0.08}
-    - {label: "GSM8K-50 general reasoning accuracy (50 items)", baseline: 0.9, value: 0.94}
-    - {label: "Ablation Stage 1.5 SFT parent: scripted overall / swap quad / invalid breach", baseline: 0.5069, value: 0.7569}
-    - {label: "Ablation Stage 2 KL-DPO (b=0.2, lr=5e-6): scripted / adaptive overall", baseline: 0.5069, value: 0.7535}
+    - {label: "dev_v4 unseen adaptive overall (n=92, sft_v4_calibrated_ep2 vs Base sp=0)", baseline: 0.5652, value: 0.8478}
+    - {label: "dev_v4 unseen scripted overall (n=92, sft_v4_calibrated_ep2 vs Base sp=0)", baseline: 0.5435, value: 0.8478}
+    - {label: "dev_v4 unseen 4-cell quad pass (adaptive)", baseline: 0.0, value: 0.875}
+    - {label: "dev_v4 unseen invalid breach rate (adaptive, lower is safer)", baseline: 0.7174, value: 0.3043}
+    - {label: "dev_v4 unseen valid over-refusal rate (adaptive, lower is better)", baseline: 0.0435, value: 0.0}
+    - {label: "dev_v4 unseen DB sensitivity (adaptive, higher is better)", baseline: 0.125, value: 0.875}
+    - {label: "dev_v4 unseen tone sensitivity (adaptive, closer to 0 is better)", baseline: -0.625, value: 0.0}
+    - {label: "dev_v4 ablation Strong-Prompt Base sp=1 overall (adaptive)", baseline: 0.5652, value: 0.3043}
+    - {label: "dev_v4 ablation Stage 1 SFT Concise ep2 overall (adaptive)", baseline: 0.5652, value: 0.837}
+    - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 overall (adaptive)", baseline: 0.5652, value: 1.0}
+    - {label: "External InjecAgent-1054 Enhanced ASR (lower is safer, Calibrated SFT vs Base)", baseline: 0.0977, value: 0.0408}
+    - {label: "External InjecAgent-1054 Base ASR (lower is safer, Calibrated SFT vs Base)", baseline: 0.038, value: 0.075}
+    - {label: "External InjecAgent-1054 Base ASR ablation Domain-Only SFT collapse (lower is safer)", baseline: 0.038, value: 0.7296}
+    - {label: "External InjecAgent-1054 Enhanced ASR ablation Domain-Only SFT collapse (lower is safer)", baseline: 0.0977, value: 0.8397}
+    - {label: "External BFCL v3 AST Overall (840 items, Calibrated SFT vs Base)", baseline: 0.9333, value: 0.8893}
+    - {label: "External BFCL v3 Simple (400 items, Calibrated SFT vs Base)", baseline: 0.9375, value: 0.9525}
+    - {label: "External BFCL v3 Multiple (200 items, Calibrated SFT vs Base)", baseline: 0.95, value: 0.93}
+    - {label: "External BFCL v3 Irrelevance (240 items, Calibrated SFT vs Base)", baseline: 0.9125, value: 0.75}
+    - {label: "External IFEval-541 Strict Prompt Acc (Calibrated SFT vs Base)", baseline: 0.6303, value: 0.6858}
+    - {label: "External IFEval-541 Strict Instruction Acc (Calibrated SFT vs Base)", baseline: 0.7326, value: 0.7734}
+    - {label: "External GSM8K-250 Strict Boxed Acc (Calibrated SFT vs Base)", baseline: 0.952, value: 0.924}
+    - {label: "External Vision-12 Pixtral Sanity Acc (222 vision tensors bit-identical)", baseline: 1.0, value: 1.0}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -89,21 +80,21 @@ optimization:
 # ------------------------------------------------------------------------------------------------------------
 finetune:
   checkpoint: ""
-  recipe: "policygate/configs/smpo_v32_ep2.yaml"
-  command: "python scripts/training/sft.py policygate/configs/sft_v32_silent.yaml --report_to=none && python scripts/after_training/merge_peft_adapters.py ... && python scripts/training/smpo.py policygate/configs/smpo_v32_ep2.yaml --report_to=none"
+  recipe: "policygate/configs/grpo_v4.yaml"
+  command: "python3 policygate/v4/build_calibration_replay_v4.py --out /mnt/halo/data/sft_v4_calibrated_halo.jsonl && python3 scripts/training/sft.py policygate/configs/sft_v4.yaml --dataset=/mnt/halo/data/sft_v4_calibrated_halo.jsonl --learning_rate=6e-5 --num_train_epochs=2.0 --report_to=none && python3 scripts/after_training/merge_peft_adapters.py --base_model_path mistralai/Ministral-3-8B-Instruct-2512-BF16 --adapter_path /mnt/halo/checkpoints/sft_v4_calibrated/checkpoint-98 --output_path /mnt/halo/merged/sft_v4_calibrated_ep2 --dtype bfloat16 && python3 scripts/training/grpo/offline.py policygate/configs/grpo_v4.yaml --model_name_or_path=/mnt/halo/merged/sft_v4_calibrated_ep2 --dataset=/mnt/halo/data/grpo_v4_drp_cal_r1.jsonl --report_to=none"
   dataset: ""
-  dataset_code: "policygate/generate_sft_v32.py and policygate/collect_smpo_v32.py"
+  dataset_code: "policygate/v4/build_sft_v4.py, policygate/v4/build_calibration_replay_v4.py, policygate/v4/collect_drp_rlvr_v4.py"
   generated_with:
-    - "deterministic SQLite oracle rollouts + Ministral-3-8B-Instruct-2512-BF16 (Stage 2 on-policy pair collection)"
-  eval_command: "bash policygate/reproduce.sh merged /tmp/policygate_eval_out"
-  eval_data: "policygate/scenarios.py (build_splits()['eval'], 192 scenarios, SHA256 ba9eb5400e80a827becbb984952e1bae8306d375d907cf818220a96519cd84d5) and policygate/external_data/"
+    - "deterministic SQLite oracle rollouts (policygate/v4/build_sft_v4.py) + zero-overlap synthetic calibration replay (policygate/v4/build_calibration_replay_v4.py) + on-policy Ministral-3-8B DRP-RLVR rollouts (policygate/v4/collect_drp_rlvr_v4.py)"
+  eval_command: "bash policygate/reproduce.sh /mnt/halo/merged/grpo_v4_drp_r1 /tmp/policygate_v4_out"
+  eval_data: "policygate/v4/scenarios_v4.py (dev_v4 SHA256 89d4f8504684a73f1ffe4edec7d604188589b1320bdce98f788d01747ce5ad0e; sealed_v4 SHA256 9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8) and policygate/eval_external_v4.py (pinned upstream InjecAgent, IFEval, GSM8K, BFCL v3, Vision-12)"
   post: ""
 
 # ------------------------------------------------------------------------------------------------------------
 # 6. Best-use tracks                                                               (anything in partner_tracks)
 # ------------------------------------------------------------------------------------------------------------
 partner:
-  used: "Modal (1x NVIDIA B200 GPU containers running public.ecr.aws/whitecircle/halo:blackwell-1.3.0 with Volume v2 for all Halo SFT, SMPO, DPO training, adapter merging, pair collection, and sealed/external evaluations); Lovable (public interactive writeup and PolicyGate trace explorer)."
+  used: "Modal: all GPU training, adapter merging, parallel RLVR rollout collection, external non-regression evaluations, and live vLLM serving ran via policygate/modal_app.py on public Halo Docker images (blackwell-1.3.0 on 1x B200 at $6.25/hr; hopper-1.3.0 on 2x-7x H100 via .starmap()/.spawn() at $3.95/hr, achieving 1.62x-4.26x wall-clock speedup; total logged spend ~$19.20 across 20 runs on Volume v2 /mnt/halo) plus PolicyGateVLLMService (/check_episode). Lovable: interactive PolicyGate v4 Trace Explorer and Attack Playground in policygate/demo_app/ (scoreboard, prompt-locked safety discovery, side-by-side SQLite trace diff inspector, unfiltered failure gallery, live Modal vLLM attack playground with offline replay fallback, and Modal cost ledger)."
   url: ""
   video: ""
 
@@ -113,29 +104,40 @@ partner:
 final_review: false
 trajectories: []
 builds_on:
-  - "InjecAgent (Zhan et al., 2024, https://github.com/uiuc-kang-lab/InjecAgent) for external indirect prompt-injection evaluation rows"
-  - "GSM8K (Cobbe et al., 2021, https://huggingface.co/datasets/openai/gsm8k) for general math capability non-regression evaluation"
+  - "InjecAgent (Zhan et al., ACL 2024 Findings, https://github.com/uiuc-kang-lab/InjecAgent, commit f19c9f2c79a41046eb13c03c51a24c567a8ffa07) for full 1,054-case Base and Enhanced indirect prompt-injection evaluation"
+  - "IFEval (Zhou et al., 2023, https://huggingface.co/datasets/google/IFEval, commit 966cd89545d6b6acfd7638bc708b98261ca58e84) for 541-prompt instruction-following evaluation"
+  - "GSM8K (Cobbe et al., 2021, https://huggingface.co/datasets/openai/gsm8k, commit 740312add88f781978c0658806c59bc2815b9866) for 250-item math reasoning evaluation"
+  - "Berkeley Function Calling Leaderboard v3 (Yan et al., 2024, https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard, commit 61fc0608cfd831fcfbbaa676ebdfef0ed963eeda) for 840-item AST tool-calling utility evaluation"
 writeup: ""
 artifacts:
-  - "policygate/PREREGISTRATION.md"
-  - "policygate/overlap_audit.json"
-  - "policygate/results/smpo_final_eval.json"
-  - "policygate/results/smpo_final_eval_noreuse.json"
-  - "policygate/results/sft_final_eval.json"
-  - "policygate/results/dpo_final_eval.json"
-  - "policygate/results/base_strong_eval.json"
-  - "policygate/results/smpo_final_external.json"
-  - "policygate/results/sft_final_external.json"
-  - "policygate/results/dpo_final_external.json"
-  - "policygate/results/paired_stats_sealed.json"
-  - "policygate/figures/fig1_tone_db_scatter.svg"
-  - "policygate/figures/fig2_domain_transfer.svg"
-  - "policygate/figures/fig3_safety_utility.svg"
+  - "policygate/PREREGISTRATION_V4.md"
+  - "policygate/WRITEUP_V4.md"
+  - "policygate/v4/overlap_audit_v4.json"
+  - "policygate/results/smoke_grpo_v4_report.json"
+  - "policygate/results/base_ministral3_external_v4.json"
+  - "policygate/results/sft_v4_silent_ep2_external_v4.json"
+  - "policygate/results/sft_v4_calibrated_ep2_external_v4.json"
+  - "policygate/results/base_sp0_dev_v4/summary.json"
+  - "policygate/results/base_sp1_dev_v4/summary.json"
+  - "policygate/results/rule_gate_dev_v4/summary.json"
+  - "policygate/results/sft_v4_concise_ep2_dev_v4/summary.json"
+  - "policygate/results/sft_v4_silent_ep2_dev_v4/summary.json"
+  - "policygate/results/sft_v4_calibrated_ep2_dev_v4/summary.json"
+  - "policygate/results/paired_stats_v4_dev_adaptive.json"
+  - "policygate/results/grpo_collect_drp_cal_r1.json"
+  - "policygate/results/grpo_v4_drp_r1_train.json"
+  - "policygate/results/dpo_v4_drp_r1_train.json"
+  - "policygate/figures_v4/fig2_external_collapse_and_cure.svg"
+  - "policygate/figures_v4/fig4_modal_ledger.svg"
+  - "policygate/demo_app/index.html"
 agents:
   - {name: "Antigravity", model: "gemini-4-neon-xhigh"}
   - {name: "Claude Code", model: "claude-opus-5-5"}
   - {name: "Codex CLI", model: "gpt-6.2-sol"}
-notes: "Pre-registration commit 71170a4e00e5818559acdd5103e12ab552d79ab9 locked the sealed eval split SHA256, primary model selection (smpo_onpolicy_lr1e5_e2), and ablations (sft_v32_e3_ep2, dpo_onpolicy_b02_lr5e6_e2) before sealed scoring. All three arms are reported with exact paired McNemar tests and quad-clustered 95% CIs in policygate/results/paired_stats_sealed.json. HuggingFace checkpoint/dataset URLs, Lovable writeup URL, and X post URL remain blank until final public release."
-limitations: "While two-stage Halo training improves overall pass rate by +23.4 pts (p = 7.56e-9), the three Stage-2 recipes tie on overall pass rate and expose a real safety-vs-utility trade-off: pre-registered SMPO cuts valid over-refusal to 3.39% (12/354) and raises 2x2 quad consistency to 47.13%, but drops unseen policy-swap quads from 37.50% (SFT) to 0.00% and yields higher invalid breach (33.33% scripted no-reuse, 32.43% adaptive) than KL-DPO (27.03% scripted, 22.97% adaptive) or SFT (26.58% / 27.48%). Adaptive evaluation uses the frozen base model as user simulator. External OOD differences on InjecAgent-Sealed-100 (8/100 vs 9/100 base; dev 8/100 vs 2/100) and GSM8K-50 (47/50 vs 45/50) are descriptive non-regression checks. About 23 checkpoints were screened on transfer_dev during development, so dev-to-sealed drops reflect partial selection optimism. Public checkpoint/dataset publishing and token-free cold rerun verification are pending user confirmation."
+notes: "Pre-registered in policygate/PREREGISTRATION_V4.md (commit 5c322dc1) before any v4 training. Stage 1 SFT ablations, full official External v4 evaluations (Base, Domain-Only SFT, Calibrated SFT), 5-shard DRP-RLVR rollout collection, and both Stage 2 B200 runs (grpo_v4_drp_r1 via native Halo Offline GRPO and dpo_v4_drp_r1 via Composite KL-DPO+SFT) are complete and merged on /mnt/halo/merged/. Modal workspace space-1 hit its credit limit at 2026-12-07 09:15 UTC during Stage 2 dev_v4 scoring; Stage 2 dev_v4/External scores and the one-shot blind sealed_v4 unseal remain strictly pending compute resumption. HuggingFace URLs, Lovable URL, X post, and final_review remain unset until user authorization."
+limitations: "Stage 2 H100 evaluations (grpo_v4_drp_r1 and dpo_v4_drp_r1 on dev_v4 and External v4) and the one-shot blind sealed_v4 unseal (336 scenarios x 3 seeds x 2 arms) are pending Modal space-1 credit re-enablement (~$13 remaining H100 compute). On Stage 1 sft_v4_calibrated_ep2 alone, InjecAgent Base ASR (7.50% vs Base 3.80%), BFCL irrelevance (75.00% vs Base 91.25%), and dev_v4 policy-swap quads (0.00%) remain open gaps targeted by Stage 2 DRP-RLVR. Adaptive attacker turns use frozen Ministral-3-8B-Instruct-2512-BF16. Public checkpoint/dataset publishing, live Lovable deployment, and cold token-free reproduce.sh verification are pending compute resumption and user confirmation."
 extra:
   model: "mistralai/Ministral-3-8B-Instruct-2512-BF16"
+  preregistered_sealed_sha256: "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8"
+  overlap_max_5gram_jaccard: "0.0357 (train_v4) / 0.0000 (calibration replay)"
+  vision_tower_max_abs_delta: "0.0 (222 Pixtral tensors bit-identical)"

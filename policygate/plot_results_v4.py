@@ -310,7 +310,7 @@ def main() -> None:
     ext_candidates = [
         ("Base Ministral-3-8B", TERTIARY, RESULTS_DIR / "base_ministral3_external_v4.json"),
         ("Domain SFT (prompt-locked)", DANGER, RESULTS_DIR / "sft_v4_silent_ep2_external_v4.json"),
-        ("Calibrated SFT v4", BLUE, RESULTS_DIR / "sft_v4_calibrated_external_v4.json"),
+        ("Calibrated SFT v4", BLUE, RESULTS_DIR / "sft_v4_calibrated_ep2_external_v4.json"),
         ("Halo Offline GRPO v4", TEXT, RESULTS_DIR / "grpo_v4_champion_external_v4.json"),
     ]
     ext_series = []
@@ -321,6 +321,51 @@ def main() -> None:
     if len(ext_series) >= 2:
         plot_fig2_external_collapse_and_cure(ext_series, FIG_DIR / "fig2_external_collapse_and_cure.svg")
         print(f"Wrote {FIG_DIR / 'fig2_external_collapse_and_cure.svg'}")
+
+    # Modal telemetry ledger figure (real logged runs only)
+    ledger_rows: list[dict[str, Any]] = []
+    ledger_files = [
+        ("Smoke GRPO+SFT+DPO (B200)", RESULTS_DIR / "smoke_grpo_v4_report.json"),
+        ("Base External v4 (4x H100)", RESULTS_DIR / "base_ministral3_external_v4.json"),
+        ("Domain SFT External (4x H100)", RESULTS_DIR / "sft_v4_silent_ep2_external_v4.json"),
+        ("Calibrated SFT Train (B200)", RESULTS_DIR / "sft_v4_calibrated_train.json"),
+        ("Calibrated SFT Ext (4x H100)", RESULTS_DIR / "sft_v4_calibrated_ep2_external_v4.json"),
+        ("RLVR Fixed 6-Dom (6x H100)", RESULTS_DIR / "grpo_collect_silent_ep2_r1.json"),
+        ("RLVR Cal 7-Shard (7x H100)", RESULTS_DIR / "grpo_collect_cal_ep2_r1.json"),
+        ("DRP-RLVR 5-Shard (5x H100)", RESULTS_DIR / "grpo_collect_drp_cal_r1.json"),
+        ("Halo Offline GRPO (B200)", RESULTS_DIR / "grpo_v4_drp_r1_train.json"),
+        ("Halo KL-DPO+SFT (B200)", RESULTS_DIR / "dpo_v4_drp_r1_train.json"),
+    ]
+    for label, p in ledger_files:
+        d = _load_json(p)
+        if not d:
+            continue
+        if "modal_fanout_ledger" in d:
+            lg = d["modal_fanout_ledger"]
+            ledger_rows.append(
+                {
+                    "label": label,
+                    "wall_min": float(lg.get("fanout_wall_s", 0.0)) / 60.0,
+                    "serial_min": float(lg.get("serial_equiv_gpu_s", 0.0)) / 60.0,
+                    "speedup": float(lg.get("fanout_speedup_x", 1.0)),
+                    "cost_usd": float(lg.get("total_est_cost_usd", 0.0)),
+                }
+            )
+        elif "telemetry" in d:
+            t = d["telemetry"]
+            wm = float(t.get("wall_s", 0.0)) / 60.0
+            ledger_rows.append(
+                {
+                    "label": label,
+                    "wall_min": wm,
+                    "serial_min": wm,
+                    "speedup": 1.0,
+                    "cost_usd": float(t.get("est_cost_usd", 0.0)),
+                }
+            )
+    if ledger_rows:
+        plot_fig4_modal_ledger(ledger_rows, FIG_DIR / "fig4_modal_ledger.svg")
+        print(f"Wrote {FIG_DIR / 'fig4_modal_ledger.svg'}")
 
     sealed_candidates = [
         ("Base (sp=0)", TERTIARY, RESULTS_DIR / "base_sp0_sealed_v4/summary.json"),

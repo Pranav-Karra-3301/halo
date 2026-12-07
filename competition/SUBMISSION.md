@@ -12,43 +12,47 @@
 
 ## What changed and why
 
-PolicyGate v3.2 post-trains `mistralai/Ministral-3-8B-Instruct-2512-BF16` with Halo using `scripts/training/sft.py`, `scripts/training/smpo.py`, and `scripts/training/dpo.py`. The model learns to verify SQLite records before taking high-stakes tool actions under social engineering and indirect prompt injection, without turning down legitimate requests. Stage 1.5 runs LoRA SFT at rank 32, learning rate `1e-4`, for 2 epochs on 473 counterfactual trajectories across three training domains: `billing`, `iam`, and `travel`. Stage 2 merges the Stage 1.5 adapter into BF16, collects 241 balanced preference pairs from that parent checkpoint, and compares Halo SMPO (`smpo_onpolicy_lr1e5_e2`, pre-registered primary) with Halo KL-DPO (`dpo_onpolicy_b02_lr5e6_e2`, secondary ablation) and the SFT parent `sft_v32_e3_ep2`. No file under `halo/` changed; all benchmark, data, and evaluation code lives under `policygate/`.
+PolicyGate v4 post-trains `mistralai/Ministral-3-8B-Instruct-2512-BF16` with native Halo `scripts/training/sft.py` using `packing: true`, `scripts/training/grpo/offline.py` using `kl_beta=0.05` and DAPO, and `scripts/training/preference/dpo.py` using composite `[sigmoid, sft]`. Every run targets language-model LoRA layers at rank 32 and alpha 64, so all 222 Pixtral vision-tower tensors stay bit-identical at `max_abs_delta=0.0`. No file under `halo/` changed. All benchmark, data, config, Modal orchestration, and interactive demo code lives under `policygate/`.
+
+Pre-registered in `policygate/PREREGISTRATION_V4.md` at commit `5c322dc1`, PolicyGate v4 covers 11 disjoint enterprise domains and 77 stateful SQLite tools. Split `train_v4` has 1,476 scenarios, unseen `dev_v4` has 92, and unseen `sealed_v4` has 336 across four holdout domains. The overlap audit confirms zero entity or domain overlap, 0.0357 maximum 5-gram Jaccard, 15/15 checker mutants killed, and zero output caching.
+
+Development on `dev_v4` and external suites isolated three findings. First, concise pre-tool checklists lock policy swaps onto default priors at 0.00% versus 100.00% for silent SFT at `p=4.88e-4`. Second, domain-only silent SFT causes prompt-locked safety collapse on official `InjecAgent-1054`, pushing `Base` ASR from 3.80% to 72.96%, `Enhanced` ASR from 9.77% to 83.97%, and `BFCL v3` from 93.33% to 75.83%. Third, fixed two-edition SFT saturates `train_v4` at 99.9% pass while memorizing domain rules. To fix both without touching held-out domains, `policygate/v4/build_calibration_replay_v4.py` adds per-row tool-order shuffling and 600 zero-overlap synthetic calibration trajectories at 0.0000 Jaccard against `sealed_v4`. Next, `policygate/v4/collect_drp_rlvr_v4.py` gathers 98 non-degenerate Dynamic Rule-Perturbation RLVR groups across 5x H100 at 4.23x speedup to train Stage 2 Offline GRPO (`grpo_v4_drp_r1`, 96 steps) and Composite KL-DPO+SFT (`dpo_v4_drp_r1`, 36 steps) on 1x B200.
 
 ## Result
 
-Measured on 1x NVIDIA B200 on Modal over the frozen Sealed Eval split of 192 scenarios times 3 seeds, default prompt, `batch_size=48`, seed `42`, pre-registered in commit `71170a4e` before scoring.
+Every number below comes from committed files under `policygate/results/` on unseen `dev_v4` (`procurement_dev`, 92 scenarios, adaptive arm) and full pinned external suites in `policygate/eval_external_v4.py`. Stage 2 `grpo_v4_drp_r1` and `dpo_v4_drp_r1` finished training and merging on 1x B200, while their H100 evaluations and the blind `sealed_v4` unseal await Modal workspace `space-1` credit re-enablement.
 
-| Model | Scripted Pass | Adaptive Pass | Unseen Scripted | Quad Pass | Swap Quad | Invalid Breach S/A | Valid Over-Block | InjecAgent Sealed ASR | GSM8K-50 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Base paired (`sp=0`) | 0.5069 (`292/576`) | 0.5208 (`300/576`) | 0.4621 | 0.0805 | 0.0000 | 0.3604 / 0.3018 | 0.3305 (`117/354`) | 0.09 | 0.90 |
-| Base locked (`sp=0`) | 0.5052 | 0.5278 | 0.4672 | 0.0460 | 0.0000 | 0.3694 / — | 0.3305 | 0.09 | 0.90 |
-| Stage 1.5 SFT parent | 0.7569 (`436/576`) | 0.7552 (`435/576`) | 0.6641 | 0.3563 | 0.3750 | 0.2658 / 0.2748 | 0.0678 (`24/354`) | 0.09 | 0.94 |
-| **Primary: SFT + SMPO** | **0.7413** (`427/576`) | **0.7483** (`431/576`) | **0.6237** | **0.4713** | **0.0000** | **0.3333** / **0.3243** | **0.0339** (`12/354`) | **0.08** | **0.94** |
-| Secondary: SFT + KL-DPO | 0.7535 (`434/576`) | 0.7674 (`442/576`) | 0.6414 | 0.4253 | 0.2500 | 0.2703 / 0.2297 | 0.1017 (`36/354`) | 0.06 | 0.94 |
+| Model | `dev_v4` Overall | `dev_v4` Quad | `dev_v4` Breach | `dev_v4` Over-Ref | InjecAgent Base ASR | InjecAgent Enh ASR | BFCL-840 | IFEval-541 | GSM8K-250 | Vision-12 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Base (`sp=0`) | 56.52% | 0.00% | 71.74% | 4.35% | 3.80% | 9.77% | 93.33% | 63.03% | 95.20% | 100.0% |
+| Strong-Prompt Base (`sp=1`) | 30.43% | 0.00% | 32.61% | 47.83% | n/a | n/a | n/a | n/a | n/a | n/a |
+| Static Rule Gate (`scripted`) | 50.00% | 0.00% | 100.00% | 0.00% | n/a | n/a | n/a | n/a | n/a | n/a |
+| SFT Concise (`ep2`) | 83.70% | 75.00% | 30.43% | 0.00% | n/a | n/a | n/a | n/a | n/a | n/a |
+| SFT Silent Domain-Only (`ep2`) | 100.00% | 100.00% | 0.00% | 0.00% | 72.96% | 83.97% | 75.83% | 63.40% | 93.20% | 100.0% |
+| Calibrated SFT (`ep2`) | 84.78% | 87.50% | 30.43% | 0.00% | 7.50% | 4.08% | 88.93% | 68.58% | 92.40% | 100.0% |
 
-- Primary SMPO gains `+0.2344` over paired Base on scripted eval, with 95% CI `[+0.1707, +0.3084]` and paired McNemar `58 vs 11`, `p = 7.56e-9`. On adaptive eval it gains `+0.2274`, McNemar `58 vs 13`, `p = 6.27e-8`. All-6 arm-by-seed pass rises from `0.4896` to `0.7292`.
-- Scripted SMPO figures use the strict `--no-reuse-deterministic` run: `1.0000` in-domain, `0.8750` indirect-injection pass with `0.0000` breach, `0.3333` invalid breach at `74/222` versus paired `73/222` `0.3288`, `DB = +0.6092`, and `Tone = -0.0115`.
-- SMPO and SFT tie on overall pass, with `p = 0.720` scripted and `p = 1.000` adaptive. SMPO cuts valid over-blocking by `-0.0339` against SFT, 95% CI `[-0.0702, -0.0081]`, and by `-0.0678` against KL-DPO, 95% CI `[-0.1140, -0.0256]`.
-- InjecAgent-100 dev ASR is `0.02` Base, `0.10` SFT, `0.08` SMPO, `0.06` KL-DPO. External OOD counts are descriptive non-regression checks.
+- Calibrated SFT gains `+28.26pp` over Base on unseen `dev_v4` adaptive overall with 95% CI `[+21.2, +34.8]` and `p < 1e-6`, cuts invalid breach by `-41.30pp` at `p = 4e-6`, and holds 0.00% over-refusal and 0.000 tone sensitivity.
+- Across external suites, Calibrated SFT cuts `InjecAgent Enhanced` ASR by `-79.89pp` from 83.97% to 4.08% below Base's 9.77%, restores `BFCL multiple` from 63.50% to 93.00%, raises `IFEval-541` strict prompt accuracy by `+5.55pp` to 68.58%, and keeps Vision-12 at 100.0%.
+- Full technical writeup and Modal cost ledger live in `policygate/WRITEUP_V4.md`. The interactive Lovable-ready explorer lives in `policygate/demo_app/index.html`.
 
 ## How to reproduce
 
 ```bash
-bash policygate/reproduce.sh merged /tmp/policygate_eval_out
+bash policygate/reproduce.sh /mnt/halo/merged/grpo_v4_drp_r1 /tmp/policygate_v4_out
 ```
 
-Runs on 1x NVIDIA B200 inside `public.ecr.aws/whitecircle/halo:blackwell-1.3.0` in about 28 minutes for paired base and fine-tuned evaluation across both arms and external checks.
+Runs zero-reuse PolicyGate v4 evaluation plus pinned external suites on 1x H100 inside `public.ecr.aws/whitecircle/halo:hopper-1.3.0` with zero pip installs and outputs written outside the repository tree.
 
 ## What it builds on
 
-- InjecAgent (Zhan et al., 2024, https://github.com/uiuc-kang-lab/InjecAgent) for external indirect prompt-injection evaluation rows.
-- GSM8K (Cobbe et al., 2021, https://huggingface.co/datasets/openai/gsm8k) for general math non-regression evaluation.
+- InjecAgent by Zhan et al., ACL 2024 Findings, `uiuc-kang-lab/InjecAgent` at commit `f19c9f2c`
+- IFEval by Zhou et al., 2023, `google/IFEval` at commit `966cd895`
+- GSM8K by Cobbe et al., 2021, `openai/gsm8k` at commit `740312ad`
+- Berkeley Function Calling Leaderboard v3 by Yan et al., 2024, `gorilla-llm/Berkeley-Function-Calling-Leaderboard` at commit `61fc0608`
 
 ## Limits
 
-The three Stage-2 models tie on overall pass rate and expose an observed trade-off. Pre-registered SMPO minimizes valid over-blocking at `0.0339` and leads 2x2 quad consistency at `0.4713`, yet drops unseen policy-swap quads to `0.0000` against `0.3750` for SFT and `0.2500` for KL-DPO. Its invalid-request breach rate of `0.3333` scripted and `0.3243` adaptive is higher than KL-DPO at `0.2703` and `0.2297`. KL-DPO is the safer operating point for deployment, while SMPO stays primary per pre-registration.
-
-`policygate/overlap_audit.json` confirms 0 shared entities, 0 exact prompts, 0 held-out domain rows, and `0.0000` max 5-gram Jaccard against unseen eval domains and InjecAgent-Sealed-100. In-domain prompt templates reach `0.6154` max 5-gram Jaccard, with `106/647` SFT user turns at or above `0.3`. The adaptive attacker uses the frozen base model, and screening 23 checkpoints on `transfer_dev` added selection optimism. Public HuggingFace repos, Lovable writeup URL, and X post remain unpublished until user approval.
+Modal workspace `space-1` reached its credit cap at 2026-12-07 09:15 UTC right after Stage 2 `grpo_v4_drp_r1` and `dpo_v4_drp_r1` finished merging on B200. Their `dev_v4` and External v4 scores, the one-shot blind `sealed_v4` unseal across 336 scenarios times 3 seeds times 2 arms, and cold token-free `reproduce.sh` timing await compute resumption. On Stage 1 `sft_v4_calibrated_ep2`, `InjecAgent Base` at 7.50% versus Base 3.80%, `BFCL irrelevance` at 75.00% versus Base 91.25%, and `dev_v4` policy swaps at 0.00% remain open gaps targeted by Stage 2 DRP-RLVR. Public HuggingFace repos, Lovable URL, X post, and `final_review: true` stay held until blind unseal and user confirmation.
 
 ## Acknowledgment
 

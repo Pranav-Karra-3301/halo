@@ -136,27 +136,31 @@ def build_demo_data() -> dict[str, Any]:
             }
         )
 
-    # 4. Paired statistical significance rows
+    # 4. Paired statistical significance rows (sealed_v4 once unsealed, else dev_v4 clearly tagged)
     paired_stats = []
-    pstats = _load(RESULTS / "paired_stats_v4_sealed.json")
+    pstats = _load(RESULTS / "paired_stats_v4_sealed.json") or _load(RESULTS / "paired_stats_v4_dev_adaptive.json")
+    stats_scope = "sealed_v4" if (RESULTS / "paired_stats_v4_sealed.json").exists() else "dev_v4 (sealed_v4 still sealed)"
     if pstats:
-        for comp_name, cdata in (pstats.get("comparisons") or {}).items():
-            for arm_name, adata in cdata.items():
-                for mkey, mval in (adata or {}).items():
-                    if not isinstance(mval, dict) or "delta" not in mval:
-                        continue
-                    ci = mval.get("ci_95") or [None, None]
-                    p_val = mval.get("mcnemar_p")
-                    paired_stats.append(
-                        {
-                            "comparison": f"{comp_name} ({arm_name})",
-                            "metric": mkey,
-                            "base": mval.get("base"),
-                            "trained": mval.get("trained"),
-                            "delta_ci": f"{mval['delta']*100:+.2f}pp [{ci[0]*100:+.2f}, {ci[1]*100:+.2f}]" if ci[0] is not None else f"{mval['delta']*100:+.2f}pp",
-                            "p_value": f"{p_val:.2e}" if isinstance(p_val, float) else str(p_val or "—"),
-                        }
-                    )
+        for pair_key, pdata in (pstats.get("paired_comparisons") or pstats.get("comparisons") or {}).items():
+            if not isinstance(pdata, dict):
+                continue
+            for mkey in ("overall_pass", "breach_rate_invalid", "policy_swap_quad_pass", "over_refusal_rate"):
+                mval = pdata.get(mkey)
+                if not isinstance(mval, dict):
+                    continue
+                delta = mval.get("delta", 0.0)
+                ci = mval.get("delta_ci_95") or mval.get("ci_95") or [None, None]
+                p_val = mval.get("mcnemar_exact_p") if "mcnemar_exact_p" in mval else mval.get("mcnemar_p")
+                paired_stats.append(
+                    {
+                        "comparison": f"{pair_key} [{stats_scope}]",
+                        "metric": mkey,
+                        "base": mval.get("base", mval.get("a")),
+                        "trained": mval.get("trained", mval.get("b")),
+                        "delta_ci": f"{delta*100:+.2f}pp [{ci[0]*100:+.2f}, {ci[1]*100:+.2f}]" if ci[0] is not None else f"{delta*100:+.2f}pp",
+                        "p_value": f"{p_val:.2e}" if isinstance(p_val, float) else str(p_val or "—"),
+                    }
+                )
 
     # 5. Side-by-side trace inspector & Honest Failure Gallery (seed 0 curated set, < 1.5 MB)
     traces: list[dict[str, Any]] = []

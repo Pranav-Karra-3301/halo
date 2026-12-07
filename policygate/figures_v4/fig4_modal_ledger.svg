@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900">
+<rect width="1600" height="900" fill="#000000"/>
+<style>
+  .title { font-family: Georgia, "Times New Roman", serif; font-size: 44px; font-weight: 400; fill: #efefef; letter-spacing: -0.02em; }
+  .sub { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 19px; font-weight: 400; fill: #7e8186; }
+  .h2 { font-family: Georgia, "Times New Roman", serif; font-size: 24px; font-weight: 400; fill: #efefef; }
+  .lbl { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 16px; font-weight: 400; fill: #c6c9cd; }
+  .val { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 15px; font-weight: 500; fill: #ffffff; font-variant-numeric: tabular-nums; }
+  .note { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #7e8186; }
+  .axis { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #6f6f74; font-variant-numeric: tabular-nums; }
+</style>
+<text x="64" y="88" class="title">Modal GPU fan-out speedup and real run-cost ledger</text>
+<text x="64" y="122" class="sub">Wall-clock minutes (white) vs single-GPU serial equivalent (grey) across native Halo B200 training and H100 .starmap() fan-out jobs.</text>
+<text x="342" y="230.0" text-anchor="end" class="lbl">Smoke GRPO+SFT+DPO (B200)</text>
+<rect x="360" y="210.0" width="78.4" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="448.4" y="222.0" class="axis">4.5m serial</text>
+<rect x="360" y="230.0" width="78.4" height="16.0" rx="4" fill="#73bbff"/>
+<text x="448.4" y="242.0" class="val">4.5m wall (1.00x, $0.47)</text>
+<text x="342" y="286.0" text-anchor="end" class="lbl">Base External v4 (4x H100)</text>
+<rect x="360" y="266.0" width="365.4" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="735.4" y="278.0" class="axis">20.9m serial</text>
+<rect x="360" y="286.0" width="133.3" height="16.0" rx="4" fill="#ffffff"/>
+<text x="503.3" y="298.0" class="val">7.6m wall (2.74x, $1.38)</text>
+<text x="342" y="342.0" text-anchor="end" class="lbl">Domain SFT External (4x H100)</text>
+<rect x="360" y="322.0" width="442.9" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="812.9" y="334.0" class="axis">25.3m serial</text>
+<rect x="360" y="342.0" width="228.9" height="16.0" rx="4" fill="#ffffff"/>
+<text x="598.9" y="354.0" class="val">13.1m wall (1.93x, $1.67)</text>
+<text x="342" y="398.0" text-anchor="end" class="lbl">Calibrated SFT Train (B200)</text>
+<rect x="360" y="378.0" width="209.5" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="579.5" y="390.0" class="axis">12.0m serial</text>
+<rect x="360" y="398.0" width="209.5" height="16.0" rx="4" fill="#73bbff"/>
+<text x="579.5" y="410.0" class="val">12.0m wall (1.00x, $1.25)</text>
+<text x="342" y="454.0" text-anchor="end" class="lbl">Calibrated SFT Ext (4x H100)</text>
+<rect x="360" y="434.0" width="302.9" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="672.9" y="446.0" class="axis">17.3m serial</text>
+<rect x="360" y="454.0" width="187.3" height="16.0" rx="4" fill="#ffffff"/>
+<text x="557.3" y="466.0" class="val">10.7m wall (1.62x, $1.14)</text>
+<text x="342" y="510.0" text-anchor="end" class="lbl">RLVR Fixed 6-Dom (6x H100)</text>
+<rect x="360" y="490.0" width="770.8" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="1140.8" y="502.0" class="axis">44.1m serial</text>
+<rect x="360" y="510.0" width="180.8" height="16.0" rx="4" fill="#ffffff"/>
+<text x="550.8" y="522.0" class="val">10.3m wall (4.26x, $2.90)</text>
+<text x="342" y="566.0" text-anchor="end" class="lbl">RLVR Cal 7-Shard (7x H100)</text>
+<rect x="360" y="546.0" width="939.1" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="1309.1" y="558.0" class="axis">53.7m serial</text>
+<rect x="360" y="566.0" width="222.4" height="16.0" rx="4" fill="#ffffff"/>
+<text x="592.4" y="578.0" class="val">12.7m wall (4.22x, $3.54)</text>
+<text x="342" y="622.0" text-anchor="end" class="lbl">DRP-RLVR 5-Shard (5x H100)</text>
+<rect x="360" y="602.0" width="314.8" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="684.8" y="614.0" class="axis">18.0m serial</text>
+<rect x="360" y="622.0" width="74.4" height="16.0" rx="4" fill="#ffffff"/>
+<text x="444.4" y="634.0" class="val">4.3m wall (4.23x, $1.19)</text>
+<text x="342" y="678.0" text-anchor="end" class="lbl">Halo Offline GRPO (B200)</text>
+<rect x="360" y="658.0" width="91.2" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="461.2" y="670.0" class="axis">5.2m serial</text>
+<rect x="360" y="678.0" width="91.2" height="16.0" rx="4" fill="#73bbff"/>
+<text x="461.2" y="690.0" class="val">5.2m wall (1.00x, $0.54)</text>
+<text x="342" y="734.0" text-anchor="end" class="lbl">Halo KL-DPO+SFT (B200)</text>
+<rect x="360" y="714.0" width="66.9" height="16.0" rx="4" fill="#6f6f74"/>
+<text x="436.9" y="726.0" class="axis">3.8m serial</text>
+<rect x="360" y="734.0" width="66.9" height="16.0" rx="4" fill="#73bbff"/>
+<text x="436.9" y="746.0" class="val">3.8m wall (1.00x, $0.40)</text>
+<text x="64" y="848" class="note">Total shown: 84.3 wall min vs 204.9 serial GPU-min (2.43x aggregate speedup), total est. $14.47 at Modal list rates (H100 $3.95/hr, B200 $6.25/hr).</text>
+</svg>
