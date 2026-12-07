@@ -1,0 +1,66 @@
+# PolicyGate v4 — Production Stage 2 Native Halo Offline GRPO on Ministral-3-8B (1x B200)
+# Launch from merged Stage 1 SFT checkpoint via --model_name_or_path=<merged_sft_dir>.
+# Uses k3 KL penalty (kl_beta: 0.05) against the adapter-disabled Stage 1 reference,
+# DAPO step-wide token-weighted normalization, quantile_norm group advantages, and
+# scheduled negative-advantage log-prob floor (-0.5 -> -3.0) to prevent collapse.
+
+model_name_or_path: /mnt/halo/merged/sft_v4
+use_liger_kernel: false
+
+# Dataset (prompt / completions / rewards / tools columns)
+dataset:
+  - /mnt/halo/data/grpo_v4_train.jsonl
+test_size: 0.05
+tools_field: tools
+
+# Offline GRPO hyperparameters
+loss_type: dapo
+advantage_method: quantile_norm
+kl_beta: 0.05
+min_log_prob: -3.0
+initial_min_log_prob: -0.5
+drop_degenerate_groups: true
+best_completion_emphasis: 1.5
+policy_gradient_formulation: prob_weighted
+
+# LoRA targeting language_model layers only (preserves Pixtral vision tower & projector)
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# Training (effective batch = 2 x 8 = 16 rollout rows per optimizer step)
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 2
+gradient_accumulation_steps: 8
+num_train_epochs: 2.0
+learning_rate: 1.0e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+max_grad_norm: 1.0
+bf16: true
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+seed: 42
+
+# Sequence lengths
+max_prompt_length: 3072
+max_completion_length: 768
+
+# Output & logging
+output_dir: /mnt/halo/checkpoints/grpo_v4
+eval_strategy: epoch
+save_strategy: epoch
+save_total_limit: 3
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+generate_eval_examples: false
+
+# Data
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true

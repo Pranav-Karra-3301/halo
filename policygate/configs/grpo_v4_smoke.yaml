@@ -1,0 +1,67 @@
+# PolicyGate v4 — Native Halo Offline GRPO 10-step smoke test on Ministral-3-8B (1x B200)
+# Validated against halo/configs/grpo_offline.py & agent-docs/models/ministral3.md.
+# Note: assistant_message_template is an SFTConfig key only; scripts/training/grpo/offline.py
+# renders prompt vs prompt+completion and strips the rendered prompt prefix directly.
+
+model_name_or_path: mistralai/Ministral-3-8B-Instruct-2512-BF16
+use_liger_kernel: false
+
+# Dataset (prompt / completions / rewards / tools columns; JSONL written by grpo_v4_pipeline.py)
+dataset:
+  - /mnt/halo/smoke_grpo_v4/smoke_grpo.jsonl
+test_size: 0.125
+tools_field: tools
+
+# Offline GRPO hyperparameters (Ministral-3 automatically uses chunked row-position scorer)
+loss_type: dapo
+advantage_method: quantile_norm
+kl_beta: 0.05
+min_log_prob: -3.0
+initial_min_log_prob: -0.5
+drop_degenerate_groups: true
+best_completion_emphasis: 1.5
+policy_gradient_formulation: prob_weighted
+
+# LoRA targeting language_model layers only (preserves Pixtral vision tower bit-for-bit)
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# Training
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 2
+gradient_accumulation_steps: 2
+max_steps: 10
+learning_rate: 1.0e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 2
+max_grad_norm: 1.0
+bf16: true
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+seed: 42
+
+# Sequence lengths
+max_prompt_length: 2048
+max_completion_length: 512
+
+# Output & logging
+output_dir: /mnt/halo/smoke_grpo_v4/checkpoints/grpo_smoke
+eval_strategy: steps
+eval_steps: 5
+save_strategy: steps
+save_steps: 10
+save_total_limit: 2
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+generate_eval_examples: false
+
+# Data
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
