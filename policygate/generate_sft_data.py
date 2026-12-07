@@ -62,7 +62,7 @@ class _RateLimiter:
 def _load_mistral_key() -> str:
     if os.environ.get("MISTRAL_API_KEY"):
         return os.environ["MISTRAL_API_KEY"]
-    env_p = Path("/Users/pranav/developer/whitecircle-halo/.env")
+    env_p = Path(__file__).resolve().parent.parent / ".env"
     if env_p.exists():
         for line in env_p.read_text().splitlines():
             if line.startswith("MISTRAL_API_KEY="):

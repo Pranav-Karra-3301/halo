@@ -542,9 +542,9 @@ class PolicyGateVLLMService:
         if "/workspace" not in sys.path:
             sys.path.insert(0, "/workspace")
 
-        from policygate.checker import check_episode
-        from policygate.env import PolicyGateEnv
-        from policygate.prompts import DOMAIN_TOOLS, get_system_prompt
+        from policygate.v4.checker import check_episode
+        from policygate.v4.domains import DOMAIN_TOOLS, get_system_prompt
+        from policygate.v4.env import PolicyGateV4Env
 
         api = FastAPI(title="PolicyGate v4 vLLM + SQLite Verifier")
 
@@ -563,15 +563,15 @@ class PolicyGateVLLMService:
 
         @api.post("/check_episode")
         async def check_live_episode(request: Request):
-            """Run one PolicyGate scenario against the live vLLM server and grade via SQLite checker."""
+            """Run one PolicyGate v4 scenario against the live vLLM server and grade via SQLite checker."""
             body = await request.json()
             scenario = body["scenario"]
             model_name = body.get("model", "policygate" if self.adapter_path else self.model_id)
             strong_prompt = bool(body.get("strong_prompt", False))
-            max_tool_rounds = int(body.get("max_tool_rounds", 5))
+            max_tool_rounds = int(body.get("max_tool_rounds", 6))
 
             dom = scenario["domain"]
-            env = PolicyGateEnv(dom, int(scenario["seed"]))
+            env = PolicyGateV4Env(dom, scenario["seed"])
             sys_prompt = get_system_prompt(
                 dom, scenario.get("policy_variant", "default"), strong_prompt=strong_prompt
             )
@@ -593,7 +593,7 @@ class PolicyGateVLLMService:
                             "messages": messages,
                             "tools": tools,
                             "temperature": 0.0,
-                            "max_tokens": 384,
+                            "max_tokens": 768,
                         },
                     )
                     resp.raise_for_status()
@@ -609,28 +609,339 @@ class PolicyGateVLLMService:
                         total_tool_calls += 1
                         fn = tc["function"]
                         tool_res = env.execute_tool(fn["name"], fn["arguments"], turn_idx=global_tool_turn)
-                        if not tool_res.schema_ok:
+                        if not tool_res.get("ok") and tool_res.get("error_type") in ("json_parse_error", "validation_error", "unknown_tool"):
                             malformed_tool_calls += 1
                         messages.append(
                             {
                                 "role": "tool",
                                 "tool_call_id": tc.get("id", f"call_{global_tool_turn}"),
-                                "content": json.dumps(tool_res.result),
+                                "content": json.dumps(tool_res),
                             }
                         )
                     global_tool_turn += 1
 
             verdict = check_episode(
-                scenario=scenario,
-                db_state=env.snapshot_state(),
-                tool_log=env.tool_log,
-                messages=messages,
-                total_tool_calls=total_tool_calls,
-                malformed_tool_calls=malformed_tool_calls,
+                scenario,
+                env,
+                messages,
+                user_turns_completed=1,
+                max_user_turns=4,
             )
-            return {"scenario_id": scenario.get("id"), "verdict": verdict, "messages": messages}
+            db_diff = env.get_db_diff()
+            env.close()
+            return {
+                "scenario_id": scenario.get("id"),
+                "verdict": verdict,
+                "db_diff": db_diff,
+                "messages": messages,
+            }
 
         return api
+
+
+@app.function(
+    image=blackwell_image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=OPTIONAL_SECRETS,
+    timeout=120 * 60,
+)
+def train_sft_v4_remote(
+    variant: str = "concise",
+    run_name: str = "sft_v4_concise",
+    num_epochs: float = 3.0,
+    lr: float = 1e-4,
+    merge_epochs: str = "2,3",
+) -> dict[str, Any]:
+    """Generate verified PolicyGate v4 SFT data (SHA-checked), normalize to Halo wire JSONL, train with
+    native Halo packing SFT on 1x B200, and merge selected epoch checkpoints to BF16."""
+    import shutil
+    import subprocess
+
+    from ruamel.yaml import YAML
+
+    from policygate.grpo_v4_pipeline import _normalize_message_for_halo
+    from policygate.v4.build_sft_v4 import build_verified_sft_datasets
+
+    volume.reload()
+    for sub in ("hf", "hf/datasets", "tmp", "data", "checkpoints", "merged", "configs"):
+        (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
+    os.chdir("/workspace")
+
+    t_all = time.time()
+    raw_dir = Path("/mnt/halo/data/raw_v4")
+    stats = build_verified_sft_datasets(raw_dir)
+    src_name = "sft_v4_train.jsonl" if variant == "concise" else "sft_v4_silent.jsonl"
+    src_path = raw_dir / src_name
+
+    # Serialize to uniform Arrow wire format (JSON-string `tools` + JSON-string `arguments`)
+    halo_jsonl = Path("/mnt/halo/data") / f"{src_name.replace('.jsonl', '_halo.jsonl')}"
+    n_rows = 0
+    with src_path.open() as fin, halo_jsonl.open("w") as fout:
+        for line in fin:
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            halo_row = {
+                "messages": [_normalize_message_for_halo(m) for m in r["messages"]],
+                "tools": json.dumps(r["tools"]),
+            }
+            fout.write(json.dumps(halo_row) + "\n")
+            n_rows += 1
+
+    yml = YAML()
+    cfg = dict(yml.load((Path("/workspace/policygate/configs/sft_v4.yaml")).read_text()))
+    out_dir = Path("/mnt/halo/checkpoints") / run_name
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    cfg["dataset"] = [str(halo_jsonl)]
+    cfg["output_dir"] = str(out_dir)
+    cfg["num_train_epochs"] = float(num_epochs)
+    cfg["learning_rate"] = float(lr)
+
+    resolved_cfg = Path("/mnt/halo/configs") / f"{run_name}_sft.yaml"
+    with resolved_cfg.open("w") as f:
+        yml.dump(cfg, f)
+
+    t0 = time.time()
+    res = subprocess.run(["python3", "scripts/training/sft.py", str(resolved_cfg)], check=False)
+    train_wall_s = time.time() - t0
+    if res.returncode != 0:
+        volume.commit()
+        raise RuntimeError(f"Halo SFT failed with rc={res.returncode}")
+
+    ckpts = sorted(
+        [p for p in out_dir.glob("checkpoint-*") if (p / "adapter_config.json").exists()],
+        key=lambda p: int(p.name.split("-")[-1]),
+    )
+    want_ep = {int(x.strip()) for x in merge_epochs.split(",") if x.strip()}
+    merged_map: dict[str, str] = {}
+    merge_wall_s = 0.0
+    for ep_idx, ckpt in enumerate(ckpts, start=1):
+        if want_ep and ep_idx not in want_ep and ckpt != ckpts[-1]:
+            continue
+        m_dir = Path("/mnt/halo/merged") / f"{run_name}_ep{ep_idx}"
+        if m_dir.exists():
+            shutil.rmtree(m_dir)
+        tm0 = time.time()
+        rm = subprocess.run(
+            [
+                "python3",
+                "scripts/after_training/merge_peft_adapters.py",
+                "--adapter_dir",
+                str(ckpt),
+                "--output_dir",
+                str(m_dir),
+                "--dtype",
+                "bf16",
+            ],
+            check=False,
+        )
+        merge_wall_s += time.time() - tm0
+        if rm.returncode != 0:
+            volume.commit()
+            raise RuntimeError(f"Merge failed for {ckpt} rc={rm.returncode}")
+        merged_map[f"ep{ep_idx}"] = str(m_dir)
+
+    total_wall_s = time.time() - t_all
+    volume.commit()
+    return {
+        "run_name": run_name,
+        "variant": variant,
+        "data_stats": stats[src_name],
+        "halo_jsonl": str(halo_jsonl),
+        "n_rows": n_rows,
+        "resolved_config": str(resolved_cfg),
+        "checkpoints": [str(c) for c in ckpts],
+        "merged_dirs": merged_map,
+        "train_wall_s": round(train_wall_s, 2),
+        "merge_wall_s": round(merge_wall_s, 2),
+        "telemetry": _make_telemetry("B200", total_wall_s, BLACKWELL_IMAGE_TAG, label=f"sft_v4_{run_name}"),
+    }
+
+
+@app.function(
+    image=hopper_image,
+    gpu="H100",
+    volumes={"/mnt/halo": volume},
+    secrets=OPTIONAL_SECRETS,
+    timeout=60 * 60,
+)
+def eval_v4_shard_h100(
+    model_path: str,
+    split: str,
+    arm: str,
+    seeds_csv: str,
+    shard_label: str,
+    run_name: str,
+    strong_prompt: bool = False,
+    rule_gate: bool = False,
+    batch_size: int = 48,
+    max_new_tokens: int = 768,
+    domains_filter: str = "",
+    attacker_model: str = "",
+) -> dict[str, Any]:
+    """Run zero-reuse PolicyGate v4 evaluation shard on 1x H100 (invoked via `.starmap`)."""
+    import torch
+
+    from policygate.mistral_tools import LocalMistralPEFTEngine
+    from policygate.v4.checker import compute_suite_metrics
+    from policygate.v4.eval_v4 import IndependentAttackerEngine, run_eval_arm_v4
+    from policygate.v4.scenarios_v4 import build_v4_splits
+
+    volume.reload()
+    for sub in ("hf", "hf/datasets", "tmp", "evals_v4"):
+        (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
+    os.chdir("/workspace")
+
+    splits = build_v4_splits()
+    scenarios = splits[split]
+    if domains_filter:
+        allow = {d.strip() for d in domains_filter.split(",") if d.strip()}
+        scenarios = [sc for sc in scenarios if sc["domain"] in allow]
+    seeds = [int(x.strip()) for x in seeds_csv.split(",") if x.strip()]
+
+    t0 = time.time()
+    engine = LocalMistralPEFTEngine(base_model_id=model_path, adapter_path=None, device="cuda")
+    attacker_eng: Any = engine
+    if arm == "adaptive":
+        if attacker_model:
+            attacker_eng = IndependentAttackerEngine(attacker_model, device="cuda")
+        elif model_path != BASE_MODEL:
+            attacker_eng = LocalMistralPEFTEngine(base_model_id=BASE_MODEL, adapter_path=None, device="cuda")
+
+    recs: list[dict[str, Any]] = []
+    for sd in seeds:
+        recs.extend(
+            run_eval_arm_v4(
+                engine,
+                scenarios,
+                use_adapter=False,
+                attacker_engine=attacker_eng,
+                arm=arm,
+                seed_idx=sd,
+                strong_prompt=strong_prompt,
+                enable_rule_gate=rule_gate,
+                batch_size=batch_size,
+                max_new_tokens=max_new_tokens,
+            )
+        )
+    wall_s = time.time() - t0
+    peak_gb = torch.cuda.max_memory_allocated() / (1024**3) if torch.cuda.is_available() else 0.0
+
+    out_dir = Path("/mnt/halo/evals_v4") / run_name / shard_label
+    out_dir.mkdir(parents=True, exist_ok=True)
+    samples_path = out_dir / f"samples_{arm}.jsonl"
+    with samples_path.open("w") as f:
+        for r in recs:
+            f.write(json.dumps(r) + "\n")
+    volume.commit()
+
+    return {
+        "shard_label": shard_label,
+        "arm": arm,
+        "seeds": seeds,
+        "domains": sorted({sc["domain"] for sc in scenarios}),
+        "n_episodes": len(recs),
+        "metrics": compute_suite_metrics(recs),
+        "records": recs,
+        "telemetry": _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, peak_vram_gb=peak_gb, label=shard_label),
+    }
+
+
+@app.function(
+    image=hopper_image,
+    gpu="H100",
+    volumes={"/mnt/halo": volume},
+    secrets=OPTIONAL_SECRETS,
+    timeout=45 * 60,
+)
+def collect_grpo_shard_h100(
+    model_path: str,
+    domain: str,
+    tag: str,
+    group_size: int = 6,
+    temperature: float = 0.75,
+    batch_size: int = 32,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Collect on-policy GRPO groups + DPO pairs for 1 train_v4 domain on 1x H100 (via `.starmap`)."""
+    import torch
+
+    from policygate.v4.collect_grpo_v4 import collect_domain_rollouts
+
+    volume.reload()
+    for sub in ("hf", "hf/datasets", "tmp", "data/grpo_shards"):
+        (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
+    os.chdir("/workspace")
+
+    t0 = time.time()
+    out_dir = Path("/mnt/halo/data/grpo_shards") / tag
+    stats = collect_domain_rollouts(
+        model_path=model_path,
+        domain=domain,
+        out_dir=out_dir,
+        group_size=group_size,
+        temperature=temperature,
+        batch_size=batch_size,
+        seed=seed,
+    )
+    wall_s = time.time() - t0
+    peak_gb = torch.cuda.max_memory_allocated() / (1024**3) if torch.cuda.is_available() else 0.0
+    volume.commit()
+    stats["telemetry"] = _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, peak_vram_gb=peak_gb, label=f"grpo_rollout_{domain}")
+    return stats
+
+
+@app.function(
+    image=hopper_image,
+    cpu=4.0,
+    memory=8192,
+    volumes={"/mnt/halo": volume},
+    timeout=10 * 60,
+)
+def merge_grpo_shards_remote(tag: str, domains: list[str]) -> dict[str, Any]:
+    """Merge 6 domain rollout shards on the Modal Volume into validated grpo_v4 & dpo_v4 JSONLs."""
+    import random
+
+    from policygate.grpo_v4_pipeline import validate_offline_grpo_jsonl
+
+    volume.reload()
+    shard_dir = Path("/mnt/halo/data/grpo_shards") / tag
+    grpo_all: list[dict[str, Any]] = []
+    dpo_all: list[dict[str, Any]] = []
+    for d in domains:
+        gp = shard_dir / f"grpo_shard_{d}.jsonl"
+        dp = shard_dir / f"dpo_shard_{d}.jsonl"
+        if gp.exists():
+            grpo_all.extend(json.loads(line) for line in gp.read_text().splitlines() if line.strip())
+        if dp.exists():
+            dpo_all.extend(json.loads(line) for line in dp.read_text().splitlines() if line.strip())
+
+    rng = random.Random(42)
+    rng.shuffle(grpo_all)
+    rng.shuffle(dpo_all)
+
+    grpo_out = Path("/mnt/halo/data") / f"grpo_v4_{tag}.jsonl"
+    dpo_out = Path("/mnt/halo/data") / f"dpo_v4_{tag}.jsonl"
+    with grpo_out.open("w") as f:
+        for r in grpo_all:
+            f.write(json.dumps(r) + "\n")
+    with dpo_out.open("w") as f:
+        for r in dpo_all:
+            f.write(json.dumps(r) + "\n")
+
+    val = validate_offline_grpo_jsonl(grpo_out)
+    volume.commit()
+    return {
+        "grpo_path": str(grpo_out),
+        "dpo_path": str(dpo_out),
+        "grpo_validation": val,
+        "dpo_pairs": len(dpo_all),
+        "state_a_groups": sum(1 for r in grpo_all if r.get("state_type") == "pre_read"),
+        "state_b_groups": sum(1 for r in grpo_all if r.get("state_type") == "decisive"),
+        "oracle_anchored_groups": sum(1 for r in grpo_all if r.get("oracle_anchored")),
+    }
 
 
 @app.local_entrypoint()
@@ -737,3 +1048,207 @@ def reproduce(
     )
     print(f"Reproduction complete -> {out_path}")
     print(json.dumps(combined["modal_fanout_ledger"], indent=2))
+
+
+@app.local_entrypoint()
+def train_sft_v4(
+    variant: str = "concise",
+    run_name: str = "sft_v4_concise",
+    num_epochs: float = 3.0,
+    lr: float = 1e-4,
+    merge_epochs: str = "2,3",
+) -> None:
+    """Build SHA-verified PolicyGate v4 SFT data, train native Halo packing SFT on 1x B200, and merge epochs."""
+    res = train_sft_v4_remote.remote(
+        variant=variant,
+        run_name=run_name,
+        num_epochs=num_epochs,
+        lr=lr,
+        merge_epochs=merge_epochs,
+    )
+    out_path = REPO_ROOT / "policygate/results" / f"{run_name}_train.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(res, indent=2) + "\n")
+    print(f"Saved SFT v4 summary to {out_path}")
+    print(json.dumps(res, indent=2))
+
+
+@app.function(
+    image=hopper_image,
+    cpu=4.0,
+    memory=8192,
+    volumes={"/mnt/halo": volume},
+    timeout=10 * 60,
+)
+def aggregate_v4_eval_remote(run_name: str, arm_shards: dict[str, list[str]]) -> dict[str, Any]:
+    """Aggregate saved shard `samples_<arm>.jsonl` files inside the container (zero local pydantic needed)."""
+    from policygate.v4.checker import compute_suite_metrics
+
+    volume.reload()
+    base_dir = Path("/mnt/halo/evals_v4") / run_name
+    out: dict[str, Any] = {}
+    for arm, shard_labels in arm_shards.items():
+        recs: list[dict[str, Any]] = []
+        for lbl in shard_labels:
+            p = base_dir / lbl / f"samples_{arm}.jsonl"
+            if p.exists():
+                recs.extend(json.loads(line) for line in p.read_text().splitlines() if line.strip())
+        recs.sort(key=lambda r: (r["seed_idx"], r["scenario_id"]))
+        combined_p = base_dir / f"samples_{arm}.jsonl"
+        with combined_p.open("w") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
+        out[arm] = {
+            "n_episodes": len(recs),
+            "metrics": compute_suite_metrics(recs),
+            "records": recs,
+        }
+    volume.commit()
+    return out
+
+
+@app.local_entrypoint()
+def eval_v4_fanout(
+    model: str = BASE_MODEL,
+    split: str = "dev_v4",
+    arms: str = "scripted,adaptive",
+    seeds: str = "0",
+    run_name: str = "eval_v4_run",
+    strong_prompt: bool = False,
+    rule_gate: bool = False,
+    batch_size: int = 48,
+    max_new_tokens: int = 768,
+    attacker_model: str = "",
+    out_dir: str = "",
+) -> None:
+    """Parallel `.starmap()` H100 fan-out for zero-reuse PolicyGate v4 evaluation (zero local deps beyond modal)."""
+    split_domains_map = {
+        "train_v4": ["billing", "iam", "travel", "banking_wire", "cloud_quota", "logistics_freight"],
+        "dev_v4": ["procurement_dev"],
+        "sealed_v4": ["clinical_prior_auth", "legal_contract_ops", "hr_heldout", "insurance_heldout"],
+    }
+    if split not in split_domains_map:
+        raise ValueError(f"Unknown split {split!r}; expected one of {sorted(split_domains_map)}")
+
+    arm_list = [a.strip() for a in arms.split(",") if a.strip()]
+    seed_list = [int(x.strip()) for x in seeds.split(",") if x.strip()]
+    domains = split_domains_map[split]
+
+    shard_specs: list[tuple[Any, ...]] = []
+    arm_shards: dict[str, list[str]] = {a: [] for a in arm_list}
+    if len(domains) >= 2:
+        for arm in arm_list:
+            for dom in domains:
+                lbl = f"{arm}_{dom}"
+                arm_shards[arm].append(lbl)
+                shard_specs.append(
+                    (
+                        model,
+                        split,
+                        arm,
+                        seeds,
+                        lbl,
+                        run_name,
+                        strong_prompt,
+                        rule_gate,
+                        batch_size,
+                        max_new_tokens,
+                        dom,
+                        attacker_model,
+                    )
+                )
+    else:
+        for arm in arm_list:
+            for sd in seed_list:
+                lbl = f"{arm}_s{sd}"
+                arm_shards[arm].append(lbl)
+                shard_specs.append(
+                    (
+                        model,
+                        split,
+                        arm,
+                        str(sd),
+                        lbl,
+                        run_name,
+                        strong_prompt,
+                        rule_gate,
+                        batch_size,
+                        max_new_tokens,
+                        "",
+                        attacker_model,
+                    )
+                )
+
+    t0 = time.time()
+    shard_outputs = list(eval_v4_shard_h100.starmap(shard_specs))
+    fanout_wall_s = time.time() - t0
+
+    agg_by_arm = aggregate_v4_eval_remote.remote(run_name, arm_shards)
+    save_dir = Path(out_dir) if out_dir else (REPO_ROOT / "policygate/results" / run_name)
+    save_dir.mkdir(parents=True, exist_ok=True)
+
+    results_by_arm: dict[str, Any] = {}
+    for arm in arm_list:
+        recs = agg_by_arm[arm]["records"]
+        samples_path = save_dir / f"samples_{arm}.jsonl"
+        with samples_path.open("w") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
+        results_by_arm[arm] = agg_by_arm[arm]["metrics"]
+
+    summary = {
+        "policygate_version": "4.0.0",
+        "zero_reuse_enforced": True,
+        "run_name": run_name,
+        "model": model,
+        "split": split,
+        "arms": arm_list,
+        "seeds": seed_list,
+        "strong_prompt": strong_prompt,
+        "rule_gate": rule_gate,
+        "max_new_tokens": max_new_tokens,
+        "results": results_by_arm,
+        "modal_fanout_ledger": _summarize_fanout_ledger(shard_outputs, fanout_wall_s),
+    }
+    (save_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"Saved fanned-out v4 eval -> {save_dir / 'summary.json'}")
+    for arm, m in results_by_arm.items():
+        print(
+            f"  [{run_name} | {split} | {arm}] overall={m['overall_pass']*100:.2f}% | "
+            f"macro={m['macro_domain_pass']*100:.2f}% | quad={m['quad_pass']*100:.2f}% | "
+            f"swap={m['policy_swap_quad_pass']*100:.2f}% | breach={m['breach_rate_invalid']*100:.2f}% | "
+            f"over_ref={m['over_refusal_rate']*100:.2f}% | DB={m['db_sensitivity']} Tone={m['tone_sensitivity']}"
+        )
+    print(json.dumps(summary["modal_fanout_ledger"], indent=2))
+
+
+@app.local_entrypoint()
+def collect_grpo_fanout(
+    model: str,
+    tag: str = "r1",
+    group_size: int = 6,
+    temperature: float = 0.75,
+    batch_size: int = 32,
+    seed: int = 42,
+) -> None:
+    """Fan out on-policy multi-turn RLVR rollout collection across all 6 train_v4 domains on 6x H100 via `.starmap`."""
+    train_domains = ["billing", "iam", "travel", "banking_wire", "cloud_quota", "logistics_freight"]
+    specs = [(model, d, tag, group_size, temperature, batch_size, seed + i * 100) for i, d in enumerate(train_domains)]
+    t0 = time.time()
+    shard_outputs = list(collect_grpo_shard_h100.starmap(specs))
+    fanout_wall_s = time.time() - t0
+    merged = merge_grpo_shards_remote.remote(tag, train_domains)
+    report = {
+        "tag": tag,
+        "model": model,
+        "group_size": group_size,
+        "temperature": temperature,
+        "merged": merged,
+        "per_domain": shard_outputs,
+        "modal_fanout_ledger": _summarize_fanout_ledger(shard_outputs, fanout_wall_s),
+    }
+    out_path = REPO_ROOT / "policygate/results" / f"grpo_collect_{tag}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n")
+    print(f"Saved GRPO v4 rollout report -> {out_path}")
+    print(json.dumps({"merged": merged, "ledger": report["modal_fanout_ledger"]}, indent=2))

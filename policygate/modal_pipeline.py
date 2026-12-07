@@ -11,9 +11,10 @@ from pathlib import Path
 
 import modal
 
-REPO_ROOT = Path("/Users/pranav/developer/whitecircle-halo")
-DATA_LOCAL = Path("/Users/pranav/developer/whitecircle-halo-notes/policygate_v3_data")
-DATA_LOCAL.mkdir(parents=True, exist_ok=True)
+import os
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DATA_LOCAL = Path(os.environ.get("POLICYGATE_DATA_LOCAL", "/tmp/policygate_v3_data"))
 
 app = modal.App("policygate-v3-pipeline")
 

@@ -153,7 +153,7 @@ def add_copv_to_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data-dir", default="/Users/pranav/developer/whitecircle-halo-notes/policygate_v3_data")
+    ap.add_argument("--data-dir", default="/tmp/policygate_v3_data")
     args = ap.parse_args()
 
     ddir = Path(args.data_dir)

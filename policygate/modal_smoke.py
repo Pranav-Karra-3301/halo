@@ -3,8 +3,10 @@
 from pathlib import Path
 import modal
 
-REPO_ROOT = Path("/Users/pranav/developer/whitecircle-halo")
-NOTES_ROOT = Path("/Users/pranav/developer/whitecircle-halo-notes")
+import os
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+NOTES_ROOT = Path(os.environ.get("POLICYGATE_NOTES_ROOT", "/tmp/policygate_notes"))
 
 app = modal.App("policygate-day1-smoke")
 

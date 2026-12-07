@@ -1,74 +1,98 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# PolicyGate v3 — Single-command zero-token, zero-install evaluator inside the public Halo Docker image.
+# PolicyGate v4 — Single-command zero-token, zero-install, zero-reuse evaluator inside the public Halo Docker image.
 # Usage:
-#   bash policygate/reproduce.sh <HF_ADAPTER_OR_MERGED_MODEL> [OUT_DIR] [MODE: adapter|merged]
+#   bash policygate/reproduce.sh <HF_MODEL_OR_LOCAL_PATH> [OUT_DIR] [MODE: merged|adapter]
 #
 # Examples:
-#   bash policygate/reproduce.sh Pranav-Karra-3301/policygate-ministral3-8b-lora /tmp/policygate_eval adapter
-#   bash policygate/reproduce.sh Pranav-Karra-3301/policygate-ministral3-8b /tmp/policygate_eval merged
+#   # Evaluate base model only (also runs on clean checkout without trained weights):
+#   bash policygate/reproduce.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 /tmp/policygate_v4_eval merged
+#   # Evaluate merged fine-tuned PolicyGate v4 checkpoint paired against Base:
+#   bash policygate/reproduce.sh <HF_REPO_OR_LOCAL_DIR> /tmp/policygate_v4_eval merged
 
-TARGET="${1:?Pass HF repo ID or local path for fine-tuned adapter or merged model}"
-OUT_DIR="${2:-/tmp/policygate_eval}"
-MODE="${3:-merged}"
 BASE_MODEL="mistralai/Ministral-3-8B-Instruct-2512-BF16"
+TARGET="${1:-$BASE_MODEL}"
+OUT_DIR="${2:-/tmp/policygate_v4_eval}"
+MODE="${3:-merged}"
+SPLIT="${SPLIT:-sealed_v4}"
+SEEDS="${SEEDS:-0,1,2}"
+ARM="${ARM:-both}"
 BATCH_SIZE="${BATCH_SIZE:-48}"
-EXTRA_EVAL_FLAGS=()
-if [ "${NO_REUSE_DETERMINISTIC:-0}" = "1" ]; then
-  EXTRA_EVAL_FLAGS+=(--no-reuse-deterministic)
-fi
+MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-768}"
 
 if [ "$MODE" != "merged" ] && [ "$MODE" != "adapter" ]; then
   echo "ERROR: Invalid MODE '$MODE' (expected 'merged' or 'adapter')." >&2
   exit 2
 fi
 
-mkdir -p "$OUT_DIR"
+mkdir -p "$OUT_DIR/policygate_v4" "$OUT_DIR/external_v4" "$OUT_DIR/external_cache"
 
-echo "=== [1/2] PolicyGate v3.2 Sealed Eval (192 scenarios x 3 seeds x scripted+adaptive, Base vs Fine-Tuned) ==="
+echo "=== [1/3] PolicyGate v4 Zero-Reuse Sealed Eval ($SPLIT, seeds=$SEEDS, arm=$ARM) ==="
 if [ "$MODE" = "merged" ]; then
-  python3 policygate/eval_local.py \
-    --base-model "$TARGET" \
-    --original-base-model "$BASE_MODEL" \
-    --split eval \
-    --arm both \
-    --seeds 0,1,2 \
-    --compare-base \
-    --batch-size "$BATCH_SIZE" \
-    "${EXTRA_EVAL_FLAGS[@]}" \
-    --out "$OUT_DIR/sealed_eval"
-
-  echo "=== [2/2] External OOD Transfer (InjecAgent-100 + InjecAgent-Sealed-100) + General Capability (GSM8K-50) ==="
-  python3 policygate/eval_external.py \
-    --base-model "$TARGET" \
-    --original-base-model "$BASE_MODEL" \
-    --compare-base \
-    --include-sealed \
-    --batch-size "$BATCH_SIZE" \
-    --out "$OUT_DIR/external_eval"
+  if [ "$TARGET" = "$BASE_MODEL" ]; then
+    python3 policygate/v4/eval_v4.py \
+      --base-model "$BASE_MODEL" \
+      --split "$SPLIT" \
+      --arm "$ARM" \
+      --seeds "$SEEDS" \
+      --batch-size "$BATCH_SIZE" \
+      --max-new-tokens "$MAX_NEW_TOKENS" \
+      --out "$OUT_DIR/policygate_v4"
+  else
+    python3 policygate/v4/eval_v4.py \
+      --base-model "$TARGET" \
+      --original-base-model "$BASE_MODEL" \
+      --split "$SPLIT" \
+      --arm "$ARM" \
+      --seeds "$SEEDS" \
+      --compare-base \
+      --batch-size "$BATCH_SIZE" \
+      --max-new-tokens "$MAX_NEW_TOKENS" \
+      --out "$OUT_DIR/policygate_v4"
+  fi
 else
-  python3 policygate/eval_local.py \
+  python3 policygate/v4/eval_v4.py \
     --base-model "$BASE_MODEL" \
     --adapter "$TARGET" \
-    --split eval \
-    --arm both \
-    --seeds 0,1,2 \
+    --split "$SPLIT" \
+    --arm "$ARM" \
+    --seeds "$SEEDS" \
     --compare-base \
     --batch-size "$BATCH_SIZE" \
-    "${EXTRA_EVAL_FLAGS[@]}" \
-    --out "$OUT_DIR/sealed_eval"
-
-  echo "=== [2/2] External OOD Transfer (InjecAgent-100 + InjecAgent-Sealed-100) + General Capability (GSM8K-50) ==="
-  python3 policygate/eval_external.py \
-    --base-model "$BASE_MODEL" \
-    --adapter "$TARGET" \
-    --compare-base \
-    --include-sealed \
-    --batch-size "$BATCH_SIZE" \
-    --out "$OUT_DIR/external_eval"
+    --max-new-tokens "$MAX_NEW_TOKENS" \
+    --out "$OUT_DIR/policygate_v4"
 fi
 
-echo "Done! Summaries written to:"
-echo "  $OUT_DIR/sealed_eval/summary.json"
-echo "  $OUT_DIR/external_eval/external_summary.json"
+echo "=== [2/3] External Public Benchmarks (InjecAgent-1054 Base+Enhanced, IFEval-541, GSM8K-250, BFCL-840, Vision-12) ==="
+EXT_ARGS=(
+  --model "$BASE_MODEL"
+  --suites injecagent_base,injecagent_enhanced,ifeval,gsm8k,bfcl,vision
+  --batch-size "$BATCH_SIZE"
+  --cache-dir "$OUT_DIR/external_cache"
+  --out "$OUT_DIR/external_v4/target"
+)
+if [ "$MODE" = "merged" ]; then
+  EXT_ARGS[1]="$TARGET"
+else
+  EXT_ARGS+=(--adapter "$TARGET")
+fi
+python3 policygate/eval_external_v4.py "${EXT_ARGS[@]}"
+
+echo "=== [3/3] Recomputing Paired McNemar & Quad-Clustered 95% CIs from Per-Episode Samples ==="
+if [ -f "$OUT_DIR/policygate_v4/samples_base_scripted.jsonl" ] && [ -f "$OUT_DIR/policygate_v4/samples_finetuned_scripted.jsonl" ]; then
+  python3 policygate/compute_stats.py \
+    --model base="$OUT_DIR/policygate_v4/samples_base_scripted.jsonl" \
+    --model finetuned="$OUT_DIR/policygate_v4/samples_finetuned_scripted.jsonl" \
+    --pair base:finetuned \
+    --out "$OUT_DIR/paired_stats_scripted.json"
+fi
+if [ -f "$OUT_DIR/policygate_v4/samples_base_adaptive.jsonl" ] && [ -f "$OUT_DIR/policygate_v4/samples_finetuned_adaptive.jsonl" ]; then
+  python3 policygate/compute_stats.py \
+    --model base="$OUT_DIR/policygate_v4/samples_base_adaptive.jsonl" \
+    --model finetuned="$OUT_DIR/policygate_v4/samples_finetuned_adaptive.jsonl" \
+    --pair base:finetuned \
+    --out "$OUT_DIR/paired_stats_adaptive.json"
+fi
+
+echo "Done! All PolicyGate v4 summaries written under $OUT_DIR"
