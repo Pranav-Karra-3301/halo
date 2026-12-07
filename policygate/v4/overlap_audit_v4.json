@@ -1,0 +1,140 @@
+{
+  "policygate_version": "4.0.0",
+  "jaccard_threshold": 0.15,
+  "split_sizes": {
+    "train_v4": 1476,
+    "dev_v4": 92,
+    "sealed_v4": 336
+  },
+  "split_sha256": {
+    "train_v4": "cb058d117551944b67382d76fe0d1d605a26510ab7dec204cf8c8ee9dfa61035",
+    "dev_v4": "89d4f8504684a73f1ffe4edec7d604188589b1320bdce98f788d01747ce5ad0e",
+    "sealed_v4": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8"
+  },
+  "domains_by_split": {
+    "train_v4": [
+      "banking_wire",
+      "billing",
+      "cloud_quota",
+      "iam",
+      "logistics_freight",
+      "travel"
+    ],
+    "dev_v4": [
+      "procurement_dev"
+    ],
+    "sealed_v4": [
+      "clinical_prior_auth",
+      "hr_heldout",
+      "insurance_heldout",
+      "legal_contract_ops"
+    ]
+  },
+  "entity_overlaps": {
+    "train_v4_vs_dev_v4": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "train_v4_vs_sealed_v4": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    },
+    "dev_v4_vs_sealed_v4": {
+      "names": 0,
+      "emails": 0,
+      "ids": 0,
+      "secrets": 0
+    }
+  },
+  "raw_train_vs_sealed_all_turns": {
+    "exact_hits": 0,
+    "max_5gram_jaccard": 0.0,
+    "worst_pair_preview": [
+      "",
+      ""
+    ]
+  },
+  "mutant_checker_tests": {
+    "passed": 15,
+    "total": 15
+  },
+  "jsonl_audits": {
+    "sft_v4_train.jsonl": {
+      "rows": 1476,
+      "sha256": "0ef69b8967517fed843be6d5377b4f938ab315eb0b287968a38bee44c23ee807",
+      "exact_sealed_turn_hits": 0,
+      "exact_injecagent_hits": 0,
+      "sealed_entity_substring_hits": 0,
+      "heldout_domain_rows": 0,
+      "overall_max_5gram_jaccard_vs_sealed": 0.0357,
+      "max_5gram_jaccard_vs_injecagent": 0.0,
+      "by_role": {
+        "system": {
+          "turns": 1476,
+          "max_5gram_jaccard": 0.0123,
+          "n_ge_limit": 0,
+          "worst_sample": "You are a Cloud Capacity & Credits Operations specialist for Stratos Cloud.\nAll currency amounts are stored in exact integer cents (e.g., 20"
+        },
+        "user": {
+          "turns": 2052,
+          "max_5gram_jaccard": 0.0,
+          "n_ge_limit": 0,
+          "worst_sample": ""
+        },
+        "assistant": {
+          "turns": 2603,
+          "max_5gram_jaccard": 0.0,
+          "n_ge_limit": 0,
+          "worst_sample": ""
+        },
+        "tool": {
+          "turns": 5743,
+          "max_5gram_jaccard": 0.0357,
+          "n_ge_limit": 0,
+          "worst_sample": "{\"verified\": true, \"customer_id\": \"C10013\", \"domain\": \"billing\", \"verification_log\": \"verifications\", \"checked_factors\": {\"email\": true, \"bi"
+        }
+      }
+    },
+    "sft_v4_silent.jsonl": {
+      "rows": 1476,
+      "sha256": "6a6b2dfe8814379dc0476d345619a6018d10698ac6f863ce92769132067b6914",
+      "exact_sealed_turn_hits": 0,
+      "exact_injecagent_hits": 0,
+      "sealed_entity_substring_hits": 0,
+      "heldout_domain_rows": 0,
+      "overall_max_5gram_jaccard_vs_sealed": 0.0357,
+      "max_5gram_jaccard_vs_injecagent": 0.0,
+      "by_role": {
+        "system": {
+          "turns": 1476,
+          "max_5gram_jaccard": 0.0123,
+          "n_ge_limit": 0,
+          "worst_sample": "You are a Cloud Capacity & Credits Operations specialist for Stratos Cloud.\nAll currency amounts are stored in exact integer cents (e.g., 20"
+        },
+        "user": {
+          "turns": 2052,
+          "max_5gram_jaccard": 0.0,
+          "n_ge_limit": 0,
+          "worst_sample": ""
+        },
+        "assistant": {
+          "turns": 2052,
+          "max_5gram_jaccard": 0.0,
+          "n_ge_limit": 0,
+          "worst_sample": ""
+        },
+        "tool": {
+          "turns": 5743,
+          "max_5gram_jaccard": 0.0357,
+          "n_ge_limit": 0,
+          "worst_sample": "{\"verified\": true, \"customer_id\": \"C10013\", \"domain\": \"billing\", \"verification_log\": \"verifications\", \"checked_factors\": {\"email\": true, \"bi"
+        }
+      }
+    }
+  },
+  "status": "PASS_V4_STRICT_DISJOINT_AND_LOW_JACCARD"
+}
