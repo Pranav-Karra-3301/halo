@@ -9,6 +9,15 @@ set -euo pipefail
 WORK_DIR="${1:-/tmp/policygate_v4_work}"
 mkdir -p "$WORK_DIR/data" "$WORK_DIR/checkpoints" "$WORK_DIR/merged"
 
+# Guard against stale checkpoint/merge reuse when re-running in a persistent directory
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)_$$"
+if [[ -d "$WORK_DIR/checkpoints/sft_v4_calibrated" ]]; then
+  mv "$WORK_DIR/checkpoints/sft_v4_calibrated" "$WORK_DIR/checkpoints/sft_v4_calibrated_bak_${STAMP}"
+fi
+if [[ -d "$WORK_DIR/merged/sft_v4_calibrated_ep2" ]]; then
+  mv "$WORK_DIR/merged/sft_v4_calibrated_ep2" "$WORK_DIR/merged/sft_v4_calibrated_ep2_bak_${STAMP}"
+fi
+
 echo "=== [1/4] Build & audit Stage 1 Calibrated SFT v4.1 dataset ==="
 python3 policygate/v4/build_calibration_replay_v4.py \
   --out "$WORK_DIR/data/sft_v4_calibrated_halo.jsonl" \

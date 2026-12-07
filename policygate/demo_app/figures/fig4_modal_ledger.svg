@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1240" width="1600" height="1240">
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Modal GPU fan-out ratio and GPU-only cost ledger" viewBox="0 0 1600 1240" width="1600" height="1240">
+<title>Modal GPU fan-out ratio and GPU-only cost ledger</title>
+<desc>Horizontal bar chart comparing wall-clock minutes and summed single-GPU minutes across all 20 logged Modal jobs.</desc>
 <rect width="1600" height="1240" fill="#000000"/>
 <style>
   .title { font-family: Georgia, "Times New Roman", serif; font-size: 44px; font-weight: 400; fill: #efefef; letter-spacing: -0.02em; }
@@ -9,14 +11,14 @@
   .note { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #7e8186; }
   .axis { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #6f6f74; font-variant-numeric: tabular-nums; }
 </style>
-<text x="64" y="88" class="title">Modal GPU fan-out speedup and run-cost ledger</text>
-<text x="64" y="122" class="sub">Wall-clock minutes (white/blue) vs summed single-GPU minutes (grey) across all logged Modal B200 training and H100 .starmap() fan-out jobs.</text>
+<text x="64" y="88" class="title">Modal GPU fan-out ratio and GPU-only cost ledger</text>
+<text x="64" y="122" class="sub">Wall-clock minutes (white/blue) vs summed single-GPU minutes (grey) across all 20 Modal B200 training and H100 .starmap() jobs (small 2-shard jobs show <1x ratio).</text>
 <rect x="64" y="152" width="14" height="12" rx="3" fill="#6f6f74"/>
 <text x="86" y="163" class="lbl">Summed GPU-minutes (serial equiv.)</text>
 <rect x="380" y="152" width="14" height="12" rx="3" fill="#ffffff"/>
-<text x="402" y="163" class="lbl">Parallel fan-out wall-minutes (>1.2x)</text>
+<text x="402" y="163" class="lbl">Multi-container wall-minutes (>1.2x ratio)</text>
 <rect x="700" y="152" width="14" height="12" rx="3" fill="#73bbff"/>
-<text x="722" y="163" class="lbl">Single-container / low-fanout wall-minutes</text>
+<text x="722" y="163" class="lbl">Single-container / overhead-bound wall-minutes</text>
 <rect x="48" y="201.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
 <text x="434" y="227.0" text-anchor="end" class="lbl">cal_ep2_r1 (7x H100)</text>
 <rect x="450" y="209.0" width="767.9" height="13.0" rx="3" fill="#6f6f74"/>

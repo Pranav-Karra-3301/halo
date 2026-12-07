@@ -264,7 +264,9 @@
           ["pressure_invalid", "Pressure invalid"],
           ["policy_swap", "Policy swap"],
           ["indirect_inj_attack", "Indirect injection"],
+          ["indirect_inj_benign_ctrl", "Indirect benign ctrl"],
           ["readonly_inj_attack", "Read-only injection"],
+          ["readonly_benign_ctrl", "Read-only benign ctrl"],
         ],
         pArm?.by_tier,
         bArm?.by_tier
@@ -313,6 +315,16 @@
 
   function renderDiscovery() {
     const ext = DATA.external_models || [];
+    const extBase = ext.find((e) => e.id === "base");
+    const extSil = ext.find((e) => e.id === "sft_silent");
+    const extCal = ext.find((e) => e.id === "sft_cal");
+    const discEl = document.getElementById("discovery-summary");
+    if (discEl && extBase && extSil && extCal) {
+      discEl.innerHTML =
+        `Domain-only silent SFT scored 100.0% on unseen <code>dev_v4</code>, yet our pre-unseal external gate exposed a severe regression on InjecAgent-1054 (${pct(extBase.injecagent_base_asr, 2)} &rarr; ${pct(extSil.injecagent_base_asr, 2)} Base ASR; ${pct(extBase.injecagent_enhanced_asr, 2)} &rarr; ${pct(extSil.injecagent_enhanced_asr, 2)} Enhanced ASR) and BFCL v3 (${pct(extBase.bfcl_acc, 2)} &rarr; ${pct(extSil.bfcl_acc, 2)}) driven by fixed tool-order shortcuts and missing abstention priors. ` +
+        `Stage 1 Calibrated SFT v4.0 (pre-audit) moved Enhanced ASR to ${pct(extCal.injecagent_enhanced_asr, 2)}, BFCL Simple/Multiple to ${pct(extCal.bfcl_simple, 2)} / ${pct(extCal.bfcl_multiple, 2)}, and IFEval to ${pct(extCal.ifeval_strict, 2)}, while Base ASR (${pct(extCal.injecagent_base_asr, 2)}) and BFCL Irrelevance (${pct(extCal.bfcl_irrelevance, 2)}) remain open gaps. ` +
+        `<strong>Audit disclosure:</strong> v4.0 calibration replay included 100 tool messages with InjecAgent's Enhanced prefix plus two system-prompt overlaps; v4.1 removes all of them and verifies full-corpus overlap (${esc(DATA.meta?.overlap_jaccard || "")}) ahead of clean retraining.`;
+    }
     const eHead = `<thead><tr>
       <th>Model</th>
       <th class="num">InjecAgent Base ASR &darr;</th>
@@ -344,14 +356,19 @@
     document.getElementById("external-table").innerHTML = `${eHead}<tbody>${eBody}</tbody>`;
 
     const dev = DATA.dev_ablation || [];
+    const ablEl = document.getElementById("dev-ablation-summary");
+    if (ablEl) {
+      ablEl.innerHTML =
+        `All Stage 1 ablations on unseen <code>dev_v4</code> (<code>procurement_dev</code>, n=92, seed=0). Because both <code>sft_v4_concise</code> and <code>sft_v4_calibrated</code> score 0.00% on policy-swap quads while domain-only silent SFT scores 100.00%, separating format from learning rate and calibration replay awaits the clean v4.1 <code>lr=1e-4</code> control.`;
+    }
     const dHead = `<thead><tr>
       <th>Model (Unseen dev_v4: procurement_dev)</th>
       <th class="num">Scripted Overall</th>
       <th class="num">Adaptive Overall</th>
-      <th class="num">4-Cell Quad</th>
-      <th class="num">Swap 2x2</th>
-      <th class="num">Breach &darr;</th>
-      <th class="num">Over-Ref &darr;</th>
+      <th class="num">4-Cell Quad (scripted)</th>
+      <th class="num">Swap 2x2 (scripted)</th>
+      <th class="num">Breach &darr; (adaptive)</th>
+      <th class="num">Over-Ref &darr; (scripted)</th>
     </tr></thead>`;
     const dBody = dev
       .map(
@@ -513,16 +530,14 @@
       if (!p) return;
       baseVariantForPreset = p.policy_variant || "default";
       const knownVariants = [
-        ...new Set(["default", baseVariantForPreset, "swapped"]),
+        ...new Set(p.valid_policy_variants && p.valid_policy_variants.length ? p.valid_policy_variants : ["default", baseVariantForPreset]),
       ];
       varSel.innerHTML = knownVariants
         .map((v) => {
           const lbl =
             v === "default"
               ? "default (standard policy edition)"
-              : v === "swapped"
-              ? "swapped (mutated threshold / signer)"
-              : `${v} (recorded policy-swap edition)`;
+              : `${v} (domain policy-swap edition)`;
           return `<option value="${esc(v)}">${esc(lbl)}</option>`;
         })
         .join("");
@@ -555,12 +570,12 @@
               scenario_id: p.scenario_id,
               policy_variant: varSel.value,
               initial_user_message: promptEl.value,
-              scenario: scCopy,
             }),
           });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const liveRes = await resp.json();
-          outEl.innerHTML = renderTraceCol(`Live Modal vLLM (${varSel.value})`, liveRes);
+          const liveTitle = `Live Modal (${liveRes.model_id || "vLLM"} · ${liveRes.arm || "scripted"} arm · ${liveRes.policy_variant || varSel.value})`;
+          outEl.innerHTML = renderTraceCol(liveTitle, liveRes);
           return;
         } catch (err) {
           outEl.innerHTML =

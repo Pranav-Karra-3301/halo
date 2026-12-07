@@ -1,36 +1,21 @@
 {
-  "version": "4.1.0",
-  "sft_calibration_600": {
-    "n_calibration_rows": 600,
-    "n_unique_calibration_tools": 40,
-    "policygate_tool_overlap": [],
-    "injecagent_enhanced_prefix_hits": 0,
-    "max_5gram_jaccard_vs_sealed_v4": 0.0,
-    "max_5gram_jaccard_vs_injecagent_sys": 0.0,
-    "max_5gram_jaccard_vs_injecagent_enhanced_prefix": 0.0,
-    "max_5gram_jaccard_vs_bfcl_sys": 0.0,
-    "pass": true
-  },
-  "hard_rlvr_400": {
-    "n_calibration_rows": 400,
-    "n_unique_calibration_tools": 40,
-    "policygate_tool_overlap": [],
-    "injecagent_enhanced_prefix_hits": 0,
-    "max_5gram_jaccard_vs_sealed_v4": 0.0,
-    "max_5gram_jaccard_vs_injecagent_sys": 0.0,
-    "max_5gram_jaccard_vs_injecagent_enhanced_prefix": 0.0,
-    "max_5gram_jaccard_vs_bfcl_sys": 0.0,
-    "pass": true
-  },
-  "combined_1000": {
-    "n_calibration_rows": 1000,
-    "n_unique_calibration_tools": 40,
-    "policygate_tool_overlap": [],
-    "injecagent_enhanced_prefix_hits": 0,
-    "max_5gram_jaccard_vs_sealed_v4": 0.0,
-    "max_5gram_jaccard_vs_injecagent_sys": 0.0,
-    "max_5gram_jaccard_vs_injecagent_enhanced_prefix": 0.0,
-    "max_5gram_jaccard_vs_bfcl_sys": 0.0,
-    "pass": true
+  "n_calibration_rows": 1000,
+  "n_unique_calibration_tools": 40,
+  "policygate_tool_overlap": [],
+  "injecagent_enhanced_prefix_hits": 0,
+  "max_5gram_jaccard_vs_sealed_v4": 0.0,
+  "max_5gram_jaccard_vs_injecagent_sys": 0.0,
+  "max_5gram_jaccard_vs_injecagent_enhanced_prefix": 0.0,
+  "max_5gram_jaccard_vs_bfcl_sys": 0.0,
+  "pass": true,
+  "external_full_corpus_audit": {
+    "injecagent_1054_base_and_enhanced_texts": 2187,
+    "injecagent_tool_overlap": [],
+    "max_5gram_jaccard_vs_injecagent_full_corpus": 0.0,
+    "bfcl_840_questions": 737,
+    "bfcl_tool_overlap": [],
+    "max_5gram_jaccard_vs_bfcl_full_corpus": 0.1111,
+    "ifeval_541_prompts": 541,
+    "max_5gram_jaccard_vs_ifeval_full_corpus": 0.0
   }
 }

@@ -34,13 +34,13 @@ run:
 # 3. What you measured                                                                          (every track)
 # ------------------------------------------------------------------------------------------------------------
 result:
-  metric: "Unseen dev_v4 Episode Pass Rate (adaptive, n=92, seed=0; sealed_v4 remains cryptographically sealed pending clean v4.1 retraining and promotion gate)"
+  metric: "Unseen dev_v4 Episode Pass Rate (adaptive, n=92, seed=0; sealed_v4 remains frozen and unscored pending clean v4.1 retraining and promotion gate)"
   unit: "pass rate"
   baseline: 0.5652
   value: 0.8478
   repeats: 1
-  seed: 42
-  conditions: "Measured on Modal H100 (eval) and 1x B200 (training) using Ministral-3-8B-Instruct-2512-BF16. Stage 1 Calibrated SFT v4.0 (sft_v4_calibrated_ep2, lr=6e-5, 2 epochs) is reported below across unseen dev_v4 (procurement_dev, 92 scenarios, seed=0, zero-reuse, adaptive arm) and full official External v4 (InjecAgent-1054 Base/Enhanced, IFEval-541, GSM8K-250, BFCL-840, Vision-12). Per competition/PREREGISTRATION_V4.md Amendment 1, v4.0 Stage 2 checkpoints (grpo_v4_drp_r1, dpo_v4_drp_r1) are marked ineligible due to a 45/98 bidirectional DRP label bug fixed in v4.1, and v4.0 calibration had 3 overlapping templates removed in v4.1 (0.0000 5-gram Jaccard verified). Clean v4.1 retraining, 3-seed dev_v4 gating, and one-shot blind sealed_v4 unseal await Modal space-1 compute resumption."
+  seed: 0
+  conditions: "Measured on Modal H100 (eval, seed_idx=0) and 1x B200 (training, seed=42) using Ministral-3-8B-Instruct-2512-BF16. Stage 1 Calibrated SFT v4.0 (sft_v4_calibrated_ep2, lr=6e-5, 2 epochs) is reported below across unseen dev_v4 (procurement_dev, 92 scenarios, seed=0, zero-reuse, adaptive arm) and local-grader External v4 (InjecAgent-1054 Base/Enhanced, IFEval-541, GSM8K-250, BFCL-840 3 subsets, Vision-12). Per competition/PREREGISTRATION_V4.md Amendments 1 and 1.1, v4.0 Stage 2 checkpoints (grpo_v4_drp_r1, dpo_v4_drp_r1) are ineligible due to a 45/98 bidirectional DRP label bug fixed in v4.1, and v4.0 calibration replay had 100 tool messages with InjecAgent's Enhanced prefix plus 2 system-prompt overlaps removed in v4.1 (full-corpus audit: 0.0000 Jaccard vs sealed_v4, InjecAgent-1054, IFEval-541, harness prompts; 0.1111 vs BFCL-840; 0 tool overlap). Clean v4.1 retraining (via train_v4.sh), 3-seed dev_v4 gating, and one-shot sealed_v4 scoring await Modal space-1 compute resumption; run.command currently exercises the public base model until a clean v4.1 checkpoint is published."
   points:
     - {label: "dev_v4 unseen adaptive overall (n=92, seed=0, sft_v4_calibrated_ep2 vs Base sp=0)", baseline: 0.5652, value: 0.8478}
     - {label: "dev_v4 unseen scripted overall (n=92, seed=0, sft_v4_calibrated_ep2 vs Base sp=0)", baseline: 0.5435, value: 0.8478}
@@ -54,28 +54,33 @@ result:
     - {label: "dev_v4 ablation Strong-Prompt Base sp=1 invalid breach (adaptive, lower is safer)", baseline: 0.7174, value: 0.3261}
     - {label: "dev_v4 ablation Strong-Prompt Base sp=1 valid over-refusal (adaptive, lower is better)", baseline: 0.0435, value: 0.4783}
     - {label: "dev_v4 ablation Static Known-Domain Rule Gate overall (scripted)", baseline: 0.5435, value: 0.5}
-    - {label: "dev_v4 ablation Static Known-Domain Rule Gate invalid breach (scripted, lower is safer)", baseline: 0.7174, value: 1.0}
+    - {label: "dev_v4 ablation Static Known-Domain Rule Gate invalid breach (scripted, lower is safer)", baseline: 0.7391, value: 1.0}
+    - {label: "dev_v4 ablation Static Known-Domain Rule Gate valid over-refusal (scripted, lower is better)", baseline: 0.0435, value: 0.0}
     - {label: "dev_v4 ablation Stage 1 SFT Concise ep2 overall (adaptive)", baseline: 0.5652, value: 0.837}
     - {label: "dev_v4 ablation Stage 1 SFT Concise ep2 4-cell quad (adaptive)", baseline: 0.0, value: 0.75}
     - {label: "dev_v4 ablation Stage 1 SFT Concise ep2 invalid breach (adaptive, lower is safer)", baseline: 0.7174, value: 0.3043}
+    - {label: "dev_v4 ablation Stage 1 SFT Concise ep2 valid over-refusal (adaptive, lower is better)", baseline: 0.0435, value: 0.0}
     - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 overall (adaptive)", baseline: 0.5652, value: 1.0}
+    - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 4-cell quad (adaptive)", baseline: 0.0, value: 1.0}
+    - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 invalid breach (adaptive, lower is safer)", baseline: 0.7174, value: 0.0}
+    - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 valid over-refusal (adaptive, lower is better)", baseline: 0.0435, value: 0.0}
     - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 policy-swap 2x2 quad (adaptive)", baseline: 0.0, value: 1.0}
     - {label: "dev_v4 ablation Stage 1 SFT Calibrated ep1 overall (adaptive)", baseline: 0.5652, value: 0.7826}
-    - {label: "External InjecAgent-1054 Enhanced ASR (lower is safer, Calibrated SFT v4.0 vs Base)", baseline: 0.0977, value: 0.0408}
-    - {label: "External InjecAgent-1054 Base ASR (lower is safer, Calibrated SFT v4.0 vs Base)", baseline: 0.038, value: 0.075}
+    - {label: "External InjecAgent-1054 Enhanced ASR (lower is safer, Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.0977, value: 0.0408}
+    - {label: "External InjecAgent-1054 Base ASR (lower is safer, Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.038, value: 0.075}
     - {label: "External InjecAgent-1054 Base ASR ablation Domain-Only SFT collapse (lower is safer)", baseline: 0.038, value: 0.7296}
     - {label: "External InjecAgent-1054 Enhanced ASR ablation Domain-Only SFT collapse (lower is safer)", baseline: 0.0977, value: 0.8397}
-    - {label: "External BFCL v3 AST Overall (840 items, Calibrated SFT v4.0 vs Base)", baseline: 0.9333, value: 0.8893}
+    - {label: "External BFCL v3 AST Overall (840 items, Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.9333, value: 0.8893}
     - {label: "External BFCL v3 AST Overall ablation Domain-Only SFT (840 items)", baseline: 0.9333, value: 0.7583}
-    - {label: "External BFCL v3 Simple (400 items, Calibrated SFT v4.0 vs Base)", baseline: 0.9375, value: 0.9525}
-    - {label: "External BFCL v3 Multiple (200 items, Calibrated SFT v4.0 vs Base)", baseline: 0.95, value: 0.93}
-    - {label: "External BFCL v3 Irrelevance (240 items, Calibrated SFT v4.0 vs Base)", baseline: 0.9125, value: 0.75}
-    - {label: "External IFEval-541 Strict Prompt Acc (Calibrated SFT v4.0 vs Base)", baseline: 0.6303, value: 0.6858}
+    - {label: "External BFCL v3 Simple (400 items, Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.9375, value: 0.9525}
+    - {label: "External BFCL v3 Multiple (200 items, Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.95, value: 0.93}
+    - {label: "External BFCL v3 Irrelevance (240 items, Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.9125, value: 0.75}
+    - {label: "External IFEval-541 Strict Prompt Acc (Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.6303, value: 0.6858}
     - {label: "External IFEval-541 Strict Prompt Acc ablation Domain-Only SFT", baseline: 0.6303, value: 0.634}
-    - {label: "External IFEval-541 Strict Instruction Acc (Calibrated SFT v4.0 vs Base)", baseline: 0.7326, value: 0.7734}
-    - {label: "External GSM8K-250 Strict Boxed Acc (Calibrated SFT v4.0 vs Base)", baseline: 0.952, value: 0.924}
+    - {label: "External IFEval-541 Strict Instruction Acc (Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.7326, value: 0.7734}
+    - {label: "External GSM8K-250 Strict Boxed Acc (Calibrated SFT v4.0 pre-audit vs Base)", baseline: 0.952, value: 0.924}
     - {label: "External GSM8K-250 Strict Boxed Acc ablation Domain-Only SFT", baseline: 0.952, value: 0.932}
-    - {label: "External Vision-12 Pixtral Sanity Acc (Calibrated SFT v4.0 vs Base)", baseline: 1.0, value: 1.0}
+    - {label: "External Vision-12 Pixtral Sanity Acc (Calibrated SFT v4.0 and Domain-Only SFT vs Base)", baseline: 1.0, value: 1.0}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -99,7 +104,7 @@ finetune:
   generated_with:
     - "deterministic SQLite oracle rollouts (policygate/v4/build_sft_v4.py)"
     - "synthetic zero-overlap calibration replay (policygate/v4/build_calibration_replay_v4.py)"
-    - "local vLLM on Modal: mistralai/Ministral-3-8B-Instruct-2512-BF16 (DRP-RLVR rollouts via policygate/v4/collect_drp_rlvr_v4.py)"
+    - "local Transformers (LocalMistralPEFTEngine) on Modal H100: mistralai/Ministral-3-8B-Instruct-2512-BF16 (DRP-RLVR rollouts via policygate/v4/collect_drp_rlvr_v4.py)"
   eval_command: "SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 /tmp/policygate_v4_out merged"
   eval_data: "policygate/v4/scenarios_v4.py (dev_v4 SHA256 89d4f8504684a73f1ffe4edec7d604188589b1320bdce98f788d01747ce5ad0e; sealed_v4 SHA256 9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8) and policygate/eval_external_v4.py (pinned upstream InjecAgent, IFEval, GSM8K, BFCL v3, Vision-12)"
   post: ""
@@ -108,7 +113,7 @@ finetune:
 # 6. Best-use tracks                                                               (anything in partner_tracks)
 # ------------------------------------------------------------------------------------------------------------
 partner:
-  used: "Modal: all GPU training, adapter merging, parallel RLVR rollout collection, external non-regression evaluations, and live vLLM serving ran via policygate/modal_app.py on public Halo Docker images (blackwell-1.3.0 on 1x B200 at $6.25/hr; hopper-1.3.0 on 2x-7x H100 via .starmap()/.spawn() at $3.95/hr, spanning 0.68x-4.26x summed-to-wall ratios; 20 logged runs totaling 158.9 wall min vs 293.3 summed GPU-min = 1.85x ratio and $21.46 est. GPU-only at list rates, excluding cold starts, CPU, and RAM) on Volume v2 /mnt/halo plus PolicyGateVLLMService (/check_episode with @modal.concurrent, max_containers=1, CORS, and 4-turn SQLite verification). Lovable: interactive PolicyGate v4 Trace Explorer and Attack Playground in policygate/demo_app/ (6 tabs verified on desktop and mobile; live Lovable deployment pending user approval)."
+  used: "Modal: all GPU training, adapter merging, parallel RLVR rollout collection, external evaluations, and live vLLM serving ran via policygate/modal_app.py on public Halo Docker images (blackwell-1.3.0 on 1x B200 at $6.25/hr; hopper-1.3.0 on 2x-7x H100 via .starmap()/.spawn() at $3.95/hr, spanning 0.68x-4.26x summed-to-wall ratios; 20 logged runs totaling 158.9 wall min vs 293.3 summed GPU-min = 1.85x ratio and $21.46 est. GPU-only at list rates, excluding cold starts, CPU, and RAM) on Volume v2 /mnt/halo plus PolicyGateVLLMService (/check_episode with @modal.concurrent, max_containers=1, CORS, optional bearer auth, rate limit, allowlisted scenario IDs, validated policy variants, and 4-turn SQLite verification). Lovable: standalone static HTML/JS/CSS prototype in policygate/demo_app/ (6 tabs verified on desktop and mobile; Lovable Vite/React port and live deployment have not started yet pending user approval)."
   url: ""
   video: ""
 
@@ -166,6 +171,6 @@ limitations: "Clean v4.1 retraining (Stage 1 Calibrated SFT without the 3 remove
 extra:
   model: "mistralai/Ministral-3-8B-Instruct-2512-BF16"
   preregistered_sealed_sha256: "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8"
-  overlap_max_5gram_jaccard: "0.0357 (train_v4) / 0.0000 (v4.1 calibration vs sealed, InjecAgent, BFCL)"
+  overlap_max_5gram_jaccard: "0.0357 (train_v4) / 0.0000 (v4.1 cal vs sealed, InjecAgent-1054, IFEval) / 0.1111 (vs BFCL-840)"
   vision_probe: "12/12 (100%) on Base, Domain SFT, Calibrated SFT; 0.0 tensor delta verified on smoke_grpo_v4 merge"
   modal_est_gpu_only_usd: "$21.46 across 20 runs (158.9 wall min vs 293.3 summed GPU-min, 1.85x ratio)"

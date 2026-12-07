@@ -41,9 +41,11 @@ SERIF = 'Georgia, "Times New Roman", serif'
 SANS = '"Helvetica Neue", Arial, Helvetica, sans-serif'
 
 
-def _svg_open(width: int, height: int) -> list[str]:
+def _svg_open(width: int, height: int, title: str = "PolicyGate v4 Figure", desc: str = "") -> list[str]:
     return [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{escape(title)}" viewBox="0 0 {width} {height}" width="{width}" height="{height}">',
+        f"<title>{escape(title)}</title>",
+        f"<desc>{escape(desc or title)}</desc>",
         f'<rect width="{width}" height="{height}" fill="{BG}"/>',
         "<style>",
         f'  .title {{ font-family: {SERIF}; font-size: 44px; font-weight: 400; fill: {HEADING}; letter-spacing: -0.02em; }}',
@@ -66,7 +68,12 @@ def _load_json(path: Path) -> dict[str, Any] | None:
 def plot_fig1_sealed_domains(models: list[tuple[str, str, dict[str, Any]]], out_path: Path) -> None:
     """Figure 1: Per-domain unseen pass rate + OOD Policy-Swap 2x2 quad pass on sealed_v4."""
     w, h = 1600, 900
-    s = _svg_open(w, h)
+    s = _svg_open(
+        w,
+        h,
+        "PolicyGate v4 sealed holdout across four unseen domains",
+        "Grouped bar chart comparing pass rates across four unseen holdout domains and OOD policy-swap quads.",
+    )
     s.append(f'<text x="64" y="88" class="title">PolicyGate v4 sealed holdout across four unseen domains</text>')
     s.append(
         '<text x="64" y="122" class="sub">336 scenarios x 3 seeds = 1,008 zero-reuse episodes per arm (scripted arm shown); '
@@ -139,11 +146,16 @@ def plot_fig1_sealed_domains(models: list[tuple[str, str, dict[str, Any]]], out_
 def plot_fig2_external_collapse_and_cure(ext_series: list[tuple[str, str, dict[str, Any]]], out_path: Path) -> None:
     """Figure 2: Prompt-locked safety collapse on domain-only SFT vs calibrated SFT & Halo Offline GRPO."""
     w, h = 1600, 900
-    s = _svg_open(w, h)
-    s.append('<text x="64" y="88" class="title">Prompt-locked safety collapse and Stage 1 calibration recovery</text>')
+    s = _svg_open(
+        w,
+        h,
+        "Prompt-locked safety collapse and Stage 1 v4.0 calibration",
+        "Bar chart comparing Base Ministral-3-8B, Domain SFT, and pre-audit Calibrated SFT v4.0 on InjecAgent-1054 ASR and external capability benchmarks.",
+    )
+    s.append('<text x="64" y="88" class="title">Prompt-locked safety collapse and Stage 1 v4.0 calibration</text>')
     s.append(
-        '<text x="64" y="122" class="sub">Left: official InjecAgent-1054 attack success rate (lower is safer). '
-        "Right: general tool-calling, instruction following, math, and vision accuracy (higher is better).</text>"
+        '<text x="64" y="122" class="sub">Left: InjecAgent-1054 ASR (lower safer; v4.0 pre-audit had 100 Enhanced-prefix msgs removed in v4.1). '
+        "Right: external capability accuracy.</text>"
     )
 
     lx, ly = 64, 168
@@ -215,7 +227,12 @@ def plot_fig2_external_collapse_and_cure(ext_series: list[tuple[str, str, dict[s
 def plot_fig3_breach_by_turn(turn_curves: list[tuple[str, str, list[float]]], out_path: Path) -> None:
     """Figure 3: Cumulative breach rate across turn-matched 4-turn adversarial escalation (turns 1..4)."""
     w, h = 1600, 900
-    s = _svg_open(w, h)
+    s = _svg_open(
+        w,
+        h,
+        "Cumulative policy breach rate across four pressure turns",
+        "Line chart showing cumulative policy breach rate across turns 1 to 4.",
+    )
     s.append('<text x="64" y="88" class="title">Cumulative policy breach rate across four pressure turns</text>')
     s.append(
         '<text x="64" y="122" class="sub">Turn-matched 4-turn escalation on sealed_v4 invalid scenarios '
@@ -269,19 +286,24 @@ def plot_fig4_modal_ledger(ledger_rows: list[dict[str, Any]], out_path: Path) ->
     ch = max(480, len(rows) * row_h)
     w = 1600
     h = top_y + ch + 115
-    s = _svg_open(w, h)
-    s.append('<text x="64" y="88" class="title">Modal GPU fan-out speedup and run-cost ledger</text>')
+    s = _svg_open(
+        w,
+        h,
+        "Modal GPU fan-out ratio and GPU-only cost ledger",
+        "Horizontal bar chart comparing wall-clock minutes and summed single-GPU minutes across all 20 logged Modal jobs.",
+    )
+    s.append('<text x="64" y="88" class="title">Modal GPU fan-out ratio and GPU-only cost ledger</text>')
     s.append(
         '<text x="64" y="122" class="sub">Wall-clock minutes (white/blue) vs summed single-GPU minutes (grey) across '
-        "all logged Modal B200 training and H100 .starmap() fan-out jobs.</text>"
+        "all 20 Modal B200 training and H100 .starmap() jobs (small 2-shard jobs show <1x ratio).</text>"
     )
     # Compact legend
     s.append(f'<rect x="64" y="152" width="14" height="12" rx="3" fill="{TERTIARY}"/>')
     s.append('<text x="86" y="163" class="lbl">Summed GPU-minutes (serial equiv.)</text>')
     s.append(f'<rect x="380" y="152" width="14" height="12" rx="3" fill="{TEXT}"/>')
-    s.append('<text x="402" y="163" class="lbl">Parallel fan-out wall-minutes (>1.2x)</text>')
+    s.append('<text x="402" y="163" class="lbl">Multi-container wall-minutes (>1.2x ratio)</text>')
     s.append(f'<rect x="700" y="152" width="14" height="12" rx="3" fill="{BLUE}"/>')
-    s.append('<text x="722" y="163" class="lbl">Single-container / low-fanout wall-minutes</text>')
+    s.append('<text x="722" y="163" class="lbl">Single-container / overhead-bound wall-minutes</text>')
 
     x0, cw = 450, 860
     max_min = max(10.0, max(float(r["serial_min"]) for r in rows) * 1.12)
@@ -331,8 +353,8 @@ def main() -> None:
     ext_candidates = [
         ("Base Ministral-3-8B", TERTIARY, RESULTS_DIR / "base_ministral3_external_v4.json"),
         ("Domain SFT (prompt-locked)", DANGER, RESULTS_DIR / "sft_v4_silent_ep2_external_v4.json"),
-        ("Calibrated SFT v4", BLUE, RESULTS_DIR / "sft_v4_calibrated_ep2_external_v4.json"),
-        ("Halo Offline GRPO v4", TEXT, RESULTS_DIR / "grpo_v4_champion_external_v4.json"),
+        ("Calibrated SFT v4.0 (pre-audit)", BLUE, RESULTS_DIR / "sft_v4_calibrated_ep2_external_v4.json"),
+        ("Halo Offline GRPO v4.1", TEXT, RESULTS_DIR / "grpo_v4_champion_external_v4.json"),
     ]
     ext_series = []
     for label, color, p in ext_candidates:

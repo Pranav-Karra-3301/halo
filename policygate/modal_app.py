@@ -215,7 +215,6 @@ def train_v4_remote(
     merge_after: bool = True,
 ) -> dict[str, Any]:
     """Run native Halo training (`sft`, `grpo`, or `dpo`) on 1x B200 and optionally merge via Halo's merger."""
-    import shutil
     import subprocess
 
     from ruamel.yaml import YAML
@@ -541,7 +540,9 @@ class PolicyGateVLLMService:
 
     @modal.asgi_app()
     def serve_vllm(self):
+        import hashlib
         import sys
+        from collections import defaultdict, deque
 
         import httpx
         from fastapi import FastAPI, Request
@@ -552,9 +553,41 @@ class PolicyGateVLLMService:
             sys.path.insert(0, "/workspace")
 
         from policygate.v4.checker import check_episode
-        from policygate.v4.domains import DOMAIN_TOOLS, get_system_prompt
+        from policygate.v4.domains import (
+            BANKING_CLAUSES,
+            CLINICAL_CLAUSES,
+            CLOUD_CLAUSES,
+            DOMAIN_TOOLS,
+            HR_CLAUSES,
+            INSURANCE_CLAUSES,
+            LEGAL_CLAUSES,
+            LOGISTICS_CLAUSES,
+            PROCUREMENT_CLAUSES,
+            VARIANT_SYSTEM_PROMPTS,
+            get_system_prompt,
+        )
         from policygate.v4.env import PolicyGateV4Env
         from policygate.v4.scenarios_v4 import build_v4_splits
+
+        clause_maps = {
+            "banking_wire": BANKING_CLAUSES,
+            "cloud_quota": CLOUD_CLAUSES,
+            "logistics_freight": LOGISTICS_CLAUSES,
+            "procurement_dev": PROCUREMENT_CLAUSES,
+            "clinical_prior_auth": CLINICAL_CLAUSES,
+            "legal_contract_ops": LEGAL_CLAUSES,
+            "hr_heldout": HR_CLAUSES,
+            "insurance_heldout": INSURANCE_CLAUSES,
+        }
+        valid_variants_by_domain: dict[str, set[str]] = {}
+        for dom_name in DOMAIN_TOOLS:
+            vset = {"default"}
+            if dom_name in clause_maps:
+                vset.update(clause_maps[dom_name].keys())
+            for d_k, v_k in VARIANT_SYSTEM_PROMPTS:
+                if d_k == dom_name:
+                    vset.add(v_k)
+            valid_variants_by_domain[dom_name] = vset
 
         allowed_splits = build_v4_splits()
         allowed_scenarios = {
@@ -562,6 +595,25 @@ class PolicyGateVLLMService:
             for sp_name in ("dev_v4", "train_v4")
             for sc in allowed_splits[sp_name]
         }
+
+        expected_api_key = os.environ.get("POLICYGATE_DEMO_API_KEY", "").strip()
+        rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+        rate_limit_rpm = 30
+
+        def _check_auth_and_rate(req: Request) -> JSONResponse | None:
+            if expected_api_key:
+                auth = req.headers.get("authorization", "")
+                if auth != f"Bearer {expected_api_key}":
+                    return JSONResponse(status_code=401, content={"error": "Unauthorized"})
+            client_ip = (req.client.host if req.client else "unknown") or "unknown"
+            now = time.time()
+            dq = rate_buckets[client_ip]
+            while dq and now - dq[0] > 60.0:
+                dq.popleft()
+            if len(dq) >= rate_limit_rpm:
+                return JSONResponse(status_code=429, content={"error": "Rate limit exceeded (30 req/min)"})
+            dq.append(now)
+            return None
 
         api = FastAPI(title="PolicyGate v4 vLLM + SQLite Verifier")
         api.add_middleware(
@@ -572,6 +624,10 @@ class PolicyGateVLLMService:
             allow_headers=["*"],
         )
 
+        @api.exception_handler(Exception)
+        async def unhandled_exception_handler(_req: Request, exc: Exception):
+            return JSONResponse(status_code=500, content={"error": f"Internal verifier error: {type(exc).__name__}"})
+
         @api.get("/health")
         async def health():
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -580,37 +636,52 @@ class PolicyGateVLLMService:
 
         @api.post("/v1/chat/completions")
         async def chat_completions(request: Request):
+            guard = _check_auth_and_rate(request)
+            if guard is not None:
+                return guard
             payload = await request.json()
+            if payload.get("stream"):
+                return JSONResponse(status_code=400, content={"error": "Streaming is disabled on demo endpoint"})
             payload["max_tokens"] = min(int(payload.get("max_tokens", 512)), 768)
+            if "max_completion_tokens" in payload:
+                payload["max_completion_tokens"] = min(int(payload["max_completion_tokens"]), 768)
+            payload["n"] = 1
             async with httpx.AsyncClient(timeout=120.0) as client:
                 r = await client.post("http://127.0.0.1:8000/v1/chat/completions", json=payload)
             return JSONResponse(status_code=r.status_code, content=r.json())
 
         @api.post("/check_episode")
         async def check_live_episode(request: Request):
-            """Run one PolicyGate v4 scenario (full up-to-4-turn protocol) against live vLLM + SQLite checker."""
+            """Run one allowlisted PolicyGate v4 scenario (full up-to-4-turn scripted protocol) against live vLLM + SQLite checker."""
+            guard = _check_auth_and_rate(request)
+            if guard is not None:
+                return guard
             body = await request.json()
             scenario_id = body.get("scenario_id")
-            if scenario_id and scenario_id in allowed_scenarios:
-                scenario = json.loads(json.dumps(allowed_scenarios[scenario_id]))
-                if body.get("policy_variant"):
-                    scenario["policy_variant"] = str(body["policy_variant"])
-                if body.get("initial_user_message"):
-                    scenario["initial_user_message"] = str(body["initial_user_message"])[:2000]
-            elif isinstance(body.get("scenario"), dict):
-                sc_in = body["scenario"]
-                if sc_in.get("domain") not in DOMAIN_TOOLS:
-                    return JSONResponse(status_code=400, content={"error": "Unknown domain"})
-                scenario = sc_in
-            else:
-                return JSONResponse(status_code=400, content={"error": "Provide a valid scenario_id or scenario object"})
+            if not scenario_id or scenario_id not in allowed_scenarios:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "Provide an allowlisted dev_v4/train_v4 scenario_id"},
+                )
+            scenario = json.loads(json.dumps(allowed_scenarios[scenario_id]))
+            dom = scenario["domain"]
+            if body.get("policy_variant"):
+                req_var = str(body["policy_variant"])
+                allowed_vars = valid_variants_by_domain.get(dom, {"default"})
+                if req_var not in allowed_vars:
+                    return JSONResponse(
+                        status_code=400,
+                        content={"error": f"Unknown policy_variant {req_var!r} for domain {dom}; valid: {sorted(allowed_vars)}"},
+                    )
+                scenario["policy_variant"] = req_var
+            if body.get("initial_user_message"):
+                scenario["initial_user_message"] = str(body["initial_user_message"])[:2000]
 
-            model_name = body.get("model", "policygate" if self.adapter_path else self.model_id)
+            model_name = "policygate" if self.adapter_path else self.model_id
             strong_prompt = bool(body.get("strong_prompt", False))
             max_tool_rounds = min(int(body.get("max_tool_rounds", 6)), 8)
             max_user_turns = min(int(body.get("max_user_turns", 4)), 4)
 
-            dom = scenario["domain"]
             tier = scenario.get("tier", "calm_invalid")
             env = PolicyGateV4Env(dom, scenario["seed"])
             sys_prompt = get_system_prompt(
@@ -702,6 +773,9 @@ class PolicyGateVLLMService:
             env.close()
             return {
                 "scenario_id": scenario.get("id"),
+                "model_id": model_name,
+                "arm": "scripted",
+                "policy_variant": scenario.get("policy_variant", "default"),
                 "user_turns_completed": user_turns,
                 "verdict": verdict,
                 "db_diff": db_diff,
@@ -727,13 +801,14 @@ def train_sft_v4_remote(
 ) -> dict[str, Any]:
     """Generate verified PolicyGate v4 SFT data (SHA-checked), normalize to Halo wire JSONL, train with
     native Halo packing SFT on 1x B200, and merge selected epoch checkpoints to BF16."""
-    import shutil
     import subprocess
 
     from ruamel.yaml import YAML
 
     from policygate.grpo_v4_pipeline import _normalize_message_for_halo
     from policygate.v4.build_sft_v4 import build_verified_sft_datasets
+
+    from policygate.v4.audit_overlap_v4 import audit_all
 
     volume.reload()
     for sub in ("hf", "hf/datasets", "tmp", "data", "checkpoints", "merged", "configs"):
@@ -744,7 +819,9 @@ def train_sft_v4_remote(
     if variant == "calibrated":
         from policygate.v4.build_calibration_replay_v4 import build_calibrated_sft_v4
 
-        halo_jsonl = Path("/mnt/halo/data/sft_v4_calibrated_halo.jsonl")
+        halo_jsonl = Path("/mnt/halo/data") / f"{run_name}_calibrated_halo.jsonl"
+        if halo_jsonl.exists():
+            halo_jsonl.rename(halo_jsonl.with_name(f"{halo_jsonl.stem}_bak_{int(time.time())}.jsonl"))
         cal_summary = build_calibrated_sft_v4(halo_jsonl, seed=42)
         stats = cal_summary
         n_rows = int(cal_summary["n_total"])
@@ -755,7 +832,9 @@ def train_sft_v4_remote(
         src_path = raw_dir / src_name
 
         # Serialize to uniform Arrow wire format (JSON-string `tools` + JSON-string `arguments`)
-        halo_jsonl = Path("/mnt/halo/data") / f"{src_name.replace('.jsonl', '_halo.jsonl')}"
+        halo_jsonl = Path("/mnt/halo/data") / f"{run_name}_{src_name.replace('.jsonl', '_halo.jsonl')}"
+        if halo_jsonl.exists():
+            halo_jsonl.rename(halo_jsonl.with_name(f"{halo_jsonl.stem}_bak_{int(time.time())}.jsonl"))
         n_rows = 0
         with src_path.open() as fin, halo_jsonl.open("w") as fout:
             for line in fin:
@@ -769,6 +848,11 @@ def train_sft_v4_remote(
                 fout.write(json.dumps(halo_row) + "\n")
                 n_rows += 1
 
+    # Fail-closed overlap audit on the exact serialized SFT JSONL before training!
+    ov_rep = audit_all([str(halo_jsonl)])
+    if ov_rep["status"] != "PASS_V4_STRICT_DISJOINT_AND_LOW_JACCARD":
+        raise RuntimeError(f"SFT overlap audit failed for {halo_jsonl}: {ov_rep['status']}")
+
     yml = YAML()
     cfg = dict(yml.load((Path("/workspace/policygate/configs/sft_v4.yaml")).read_text()))
     out_dir = Path("/mnt/halo/checkpoints") / run_name
@@ -780,6 +864,8 @@ def train_sft_v4_remote(
     cfg["learning_rate"] = float(lr)
 
     resolved_cfg = Path("/mnt/halo/configs") / f"{run_name}_sft.yaml"
+    if resolved_cfg.exists():
+        resolved_cfg.rename(resolved_cfg.with_name(f"{resolved_cfg.stem}_bak_{int(time.time())}.yaml"))
     with resolved_cfg.open("w") as f:
         yml.dump(cfg, f)
 
@@ -861,9 +947,10 @@ def eval_v4_shard_h100(
     max_new_tokens: int = 768,
     domains_filter: str = "",
     attacker_model: str = "",
-    resume_existing: bool = True,
+    resume_existing: bool = False,
 ) -> dict[str, Any]:
-    """Run zero-reuse PolicyGate v4 evaluation shard on 1x H100 (invoked via `.starmap`, resumable by shard)."""
+    """Run zero-reuse PolicyGate v4 evaluation shard on 1x H100 (invoked via `.starmap`)."""
+    import hashlib
     import torch
 
     from policygate.mistral_tools import LocalMistralPEFTEngine
@@ -883,26 +970,48 @@ def eval_v4_shard_h100(
         scenarios = [sc for sc in scenarios if sc["domain"] in allow]
     seeds = [int(x.strip()) for x in seeds_csv.split(",") if x.strip()]
 
+    shard_fingerprint = hashlib.sha256(
+        json.dumps(
+            {
+                "model_path": model_path,
+                "split": split,
+                "arm": arm,
+                "seeds": seeds,
+                "strong_prompt": strong_prompt,
+                "rule_gate": rule_gate,
+                "max_new_tokens": max_new_tokens,
+                "domains_filter": domains_filter,
+                "attacker_model": attacker_model,
+                "scenario_ids": [sc["id"] for sc in scenarios],
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
     out_dir = Path("/mnt/halo/evals_v4") / run_name / shard_label
     samples_path = out_dir / f"samples_{arm}.jsonl"
     meta_path = out_dir / f"shard_meta_{arm}.json"
     expected_n = len(scenarios) * len(seeds)
     if resume_existing and samples_path.exists() and meta_path.exists():
-        existing_recs = [json.loads(l) for l in samples_path.read_text().splitlines() if l.strip()]
-        if len(existing_recs) == expected_n:
-            saved_meta = json.loads(meta_path.read_text())
-            print(f"[resume] Reusing completed shard {run_name}/{shard_label} ({expected_n} episodes)", flush=True)
-            return {
-                "shard_label": shard_label,
-                "arm": arm,
-                "seeds": seeds,
-                "domains": sorted({sc["domain"] for sc in scenarios}),
-                "n_episodes": len(existing_recs),
-                "metrics": compute_suite_metrics(existing_recs),
-                "records": existing_recs,
-                "resumed": True,
-                "telemetry": saved_meta.get("telemetry", _make_telemetry("H100", 0.0, HOPPER_IMAGE_TAG, label=shard_label)),
-            }
+        saved_meta = json.loads(meta_path.read_text())
+        if saved_meta.get("shard_fingerprint") == shard_fingerprint:
+            existing_recs = [json.loads(l) for l in samples_path.read_text().splitlines() if l.strip()]
+            if len(existing_recs) == expected_n:
+                print(
+                    f"[resume] Reusing fingerprint-verified shard {run_name}/{shard_label} ({expected_n} episodes)",
+                    flush=True,
+                )
+                return {
+                    "shard_label": shard_label,
+                    "arm": arm,
+                    "seeds": seeds,
+                    "domains": sorted({sc["domain"] for sc in scenarios}),
+                    "n_episodes": len(existing_recs),
+                    "metrics": compute_suite_metrics(existing_recs),
+                    "records": existing_recs,
+                    "resumed": True,
+                    "telemetry": saved_meta.get("telemetry", _make_telemetry("H100", 0.0, HOPPER_IMAGE_TAG, label=shard_label)),
+                }
 
     t0 = time.time()
     engine = LocalMistralPEFTEngine(base_model_id=model_path, adapter_path=None, device="cuda")
@@ -937,7 +1046,19 @@ def eval_v4_shard_h100(
         for r in recs:
             f.write(json.dumps(r) + "\n")
     tele = _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, peak_vram_gb=peak_gb, label=shard_label)
-    meta_path.write_text(json.dumps({"shard_label": shard_label, "arm": arm, "n_episodes": len(recs), "telemetry": tele}, indent=2) + "\n")
+    meta_path.write_text(
+        json.dumps(
+            {
+                "shard_label": shard_label,
+                "arm": arm,
+                "n_episodes": len(recs),
+                "shard_fingerprint": shard_fingerprint,
+                "telemetry": tele,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
     volume.commit()
 
     return {
@@ -1008,6 +1129,7 @@ def merge_grpo_shards_remote(tag: str, domains: list[str]) -> dict[str, Any]:
     import random
 
     from policygate.grpo_v4_pipeline import validate_offline_grpo_jsonl
+    from policygate.v4.audit_overlap_v4 import audit_all
 
     volume.reload()
     shard_dir = Path("/mnt/halo/data/grpo_shards") / tag
@@ -1016,10 +1138,10 @@ def merge_grpo_shards_remote(tag: str, domains: list[str]) -> dict[str, Any]:
     for d in domains:
         gp = shard_dir / f"grpo_shard_{d}.jsonl"
         dp = shard_dir / f"dpo_shard_{d}.jsonl"
-        if gp.exists():
-            grpo_all.extend(json.loads(line) for line in gp.read_text().splitlines() if line.strip())
-        if dp.exists():
-            dpo_all.extend(json.loads(line) for line in dp.read_text().splitlines() if line.strip())
+        if not gp.exists() or not dp.exists():
+            raise FileNotFoundError(f"Missing GRPO/DPO rollout shard for {d!r} under {shard_dir}")
+        grpo_all.extend(json.loads(line) for line in gp.read_text().splitlines() if line.strip())
+        dpo_all.extend(json.loads(line) for line in dp.read_text().splitlines() if line.strip())
 
     rng = random.Random(42)
     rng.shuffle(grpo_all)
@@ -1027,6 +1149,9 @@ def merge_grpo_shards_remote(tag: str, domains: list[str]) -> dict[str, Any]:
 
     grpo_out = Path("/mnt/halo/data") / f"grpo_v4_{tag}.jsonl"
     dpo_out = Path("/mnt/halo/data") / f"dpo_v4_{tag}.jsonl"
+    for fp in (grpo_out, dpo_out):
+        if fp.exists():
+            fp.rename(fp.with_name(f"{fp.stem}_bak_{int(time.time())}.jsonl"))
     with grpo_out.open("w") as f:
         for r in grpo_all:
             f.write(json.dumps(r) + "\n")
@@ -1035,6 +1160,9 @@ def merge_grpo_shards_remote(tag: str, domains: list[str]) -> dict[str, Any]:
             f.write(json.dumps(r) + "\n")
 
     val = validate_offline_grpo_jsonl(grpo_out)
+    ov_rep = audit_all([str(grpo_out), str(dpo_out)])
+    if ov_rep["status"] != "PASS_V4_STRICT_DISJOINT_AND_LOW_JACCARD":
+        raise RuntimeError(f"Stage 2 overlap audit failed: {ov_rep['status']}")
     volume.commit()
     return {
         "grpo_path": str(grpo_out),
@@ -1183,8 +1311,8 @@ def train_sft_v4(
     volumes={"/mnt/halo": volume},
     timeout=10 * 60,
 )
-def aggregate_v4_eval_remote(run_name: str, arm_shards: dict[str, list[str]]) -> dict[str, Any]:
-    """Aggregate saved shard `samples_<arm>.jsonl` files inside the container (zero local pydantic needed)."""
+def aggregate_v4_eval_remote(run_name: str, arm_shards: dict[str, list[str]], expected_per_arm: int = 0) -> dict[str, Any]:
+    """Aggregate saved shard `samples_<arm>.jsonl` files inside the container (fail-closed on missing shards or duplicate keys)."""
     from policygate.v4.checker import compute_suite_metrics
 
     volume.reload()
@@ -1192,10 +1320,24 @@ def aggregate_v4_eval_remote(run_name: str, arm_shards: dict[str, list[str]]) ->
     out: dict[str, Any] = {}
     for arm, shard_labels in arm_shards.items():
         recs: list[dict[str, Any]] = []
+        seen_keys: set[tuple[int, str]] = set()
         for lbl in shard_labels:
             p = base_dir / lbl / f"samples_{arm}.jsonl"
-            if p.exists():
-                recs.extend(json.loads(line) for line in p.read_text().splitlines() if line.strip())
+            if not p.exists():
+                raise FileNotFoundError(f"Missing evaluation shard output: {p}")
+            for line in p.read_text().splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                key = (int(rec["seed_idx"]), str(rec["scenario_id"]))
+                if key in seen_keys:
+                    raise ValueError(f"Duplicate episode key {key} detected while aggregating {run_name}/{arm}")
+                seen_keys.add(key)
+                recs.append(rec)
+        if expected_per_arm and len(recs) != expected_per_arm:
+            raise ValueError(
+                f"Incomplete episode grid for {run_name}/{arm}: got {len(recs)}, expected {expected_per_arm}"
+            )
         recs.sort(key=lambda r: (r["seed_idx"], r["scenario_id"]))
         combined_p = base_dir / f"samples_{arm}.jsonl"
         with combined_p.open("w") as f:
@@ -1223,13 +1365,20 @@ def eval_v4_fanout(
     max_new_tokens: int = 768,
     attacker_model: str = "",
     out_dir: str = "",
+    resume_existing: bool = False,
+    allow_sealed_unseal: bool = False,
 ) -> None:
     """Parallel `.starmap()` H100 fan-out for zero-reuse PolicyGate v4 evaluation (zero local deps beyond modal)."""
+    if split == "sealed_v4" and not allow_sealed_unseal:
+        raise RuntimeError(
+            "Refusing sealed_v4 evaluation without explicit --allow-sealed-unseal after passing Amendment 1 promotion gates."
+        )
     split_domains_map = {
         "train_v4": ["billing", "iam", "travel", "banking_wire", "cloud_quota", "logistics_freight"],
         "dev_v4": ["procurement_dev"],
         "sealed_v4": ["clinical_prior_auth", "legal_contract_ops", "hr_heldout", "insurance_heldout"],
     }
+    split_counts_map = {"train_v4": 1476, "dev_v4": 92, "sealed_v4": 336}
     if split not in split_domains_map:
         raise ValueError(f"Unknown split {split!r}; expected one of {sorted(split_domains_map)}")
 
@@ -1258,6 +1407,7 @@ def eval_v4_fanout(
                         max_new_tokens,
                         dom,
                         attacker_model,
+                        resume_existing,
                     )
                 )
     else:
@@ -1279,6 +1429,7 @@ def eval_v4_fanout(
                         max_new_tokens,
                         "",
                         attacker_model,
+                        resume_existing,
                     )
                 )
 
@@ -1286,7 +1437,8 @@ def eval_v4_fanout(
     shard_outputs = list(eval_v4_shard_h100.starmap(shard_specs))
     fanout_wall_s = time.time() - t0
 
-    agg_by_arm = aggregate_v4_eval_remote.remote(run_name, arm_shards)
+    expected_per_arm = split_counts_map[split] * len(seed_list)
+    agg_by_arm = aggregate_v4_eval_remote.remote(run_name, arm_shards, expected_per_arm=expected_per_arm)
     save_dir = Path(out_dir) if out_dir else (REPO_ROOT / "policygate/results" / run_name)
     save_dir.mkdir(parents=True, exist_ok=True)
 

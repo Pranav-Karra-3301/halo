@@ -331,11 +331,14 @@ def _extract_jsonl_turns_by_role(row: dict[str, Any]) -> dict[str, list[str]]:
             elif isinstance(comp, str) and comp.strip():
                 by_role["assistant"].append(comp.strip())
     raw_tools = row.get("tools")
-    if isinstance(raw_tools, str) and raw_tools.strip():
-        try:
+    if isinstance(raw_tools, str):
+        if raw_tools.strip():
+            # Fail loud on malformed JSON tool definitions (never silently skip!)
             raw_tools = json.loads(raw_tools)
-        except json.JSONDecodeError:
+        else:
             raw_tools = []
+    elif raw_tools is not None and not isinstance(raw_tools, list):
+        raise ValueError(f"Expected tools to be list or JSON string, got {type(raw_tools).__name__}")
     for tool_def in raw_tools or []:
         if isinstance(tool_def, dict):
             fn = tool_def.get("function", tool_def)
@@ -445,6 +448,9 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
         if not jp.exists():
             raise FileNotFoundError(f"Requested JSONL input does not exist: {jp}")
         rows = [json.loads(l) for l in jp.read_text().splitlines() if l.strip()]
+        if not rows:
+            raise ValueError(f"Requested JSONL input is empty (0 rows): {jp}")
+        audit_key = str(jp.resolve()) if jp.name in jsonl_audits else jp.name
         exact_sealed_hits = 0
         exact_inj_hits = 0
         sealed_entity_hits = 0
@@ -494,8 +500,13 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
                         max_j_bfcl_sys = round(jbs, 4)
 
         overall_max_j = max(s["max_5gram_jaccard"] for s in role_stats.values())
-        jsonl_audits[jp.name] = {
+        total_surfaces = sum(s["turns"] for s in role_stats.values())
+        if total_surfaces == 0:
+            raise ValueError(f"Requested JSONL input yielded 0 audited text surfaces: {jp}")
+        jsonl_audits[audit_key] = {
+            "path": str(jp),
             "rows": len(rows),
+            "total_surfaces": total_surfaces,
             "sha256": hashlib.sha256(jp.read_bytes()).hexdigest(),
             "exact_sealed_turn_hits": exact_sealed_hits,
             "exact_injecagent_hits": exact_inj_hits,
@@ -515,12 +526,15 @@ def audit_all(jsonl_paths: list[str], jaccard_limit: float = 0.15) -> dict[str, 
         and mutants["passed"] == mutants["total"]
         and all(v == 0 for pair in overlaps.values() for v in pair.values())
         and all(
-            a["exact_sealed_turn_hits"] == 0
+            a["rows"] > 0
+            and a["total_surfaces"] > 0
+            and a["exact_sealed_turn_hits"] == 0
             and a["exact_injecagent_hits"] == 0
             and a["injecagent_enhanced_prefix_hits"] == 0
             and a["sealed_entity_substring_hits"] == 0
             and a["heldout_domain_rows"] == 0
             and a["overall_max_5gram_jaccard_vs_sealed"] < jaccard_limit
+            and a["max_5gram_jaccard_vs_injecagent"] < jaccard_limit
             and a["max_5gram_jaccard_vs_injecagent_sys"] < jaccard_limit
             and a["max_5gram_jaccard_vs_bfcl_sys"] < jaccard_limit
             for a in jsonl_audits.values()

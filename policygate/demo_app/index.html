@@ -76,39 +76,24 @@
 
       <div class="tab-panel" id="tab-discovery" role="tabpanel" aria-labelledby="tab-btn-discovery">
         <section class="card">
-          <h2>Discovery: prompt-locked safety collapse and Stage 1 calibration recovery</h2>
-          <p class="card-sub">
-            Domain-only silent SFT scored 100.0% on unseen PolicyGate <code>dev_v4</code>, yet our pre-unseal external
-            gate exposed a severe regression on official InjecAgent-1054 (3.80% &rarr; 72.96% Base ASR; 9.77% &rarr;
-            83.97% Enhanced ASR) and BFCL v3 (93.33% &rarr; 75.83%) driven by fixed tool-order shortcuts and missing
-            generic abstention priors. Adding per-row tool shuffling and synthetic instruction-hierarchy replay
-            (Stage 1 Calibrated SFT v4.0) cut InjecAgent Enhanced ASR to 4.08% (below Base 9.77%), lifted IFEval to
-            68.58% (+5.55pp), and restored BFCL Simple/Multiple (95.25% / 93.00%), while Base ASR (7.50% vs 3.80%) and
-            BFCL Irrelevance (75.00% vs 91.25%) remain open gaps. An adversarial audit also found 3 prompt/attack
-            templates in v4.0 that overlapped external benchmark phrasing; v4.1 removes all 3 and verifies 0.0000
-            5-gram Jaccard against <code>sealed_v4</code>, InjecAgent, and BFCL ahead of clean retraining.
-          </p>
+          <h2>Discovery: prompt-locked safety collapse and Stage 1 v4.0 calibration</h2>
+          <p class="card-sub" id="discovery-summary"></p>
           <div class="table-wrap">
             <table id="external-table"></table>
           </div>
         </section>
 
         <section class="card">
-          <h3>External non-regression &amp; safety profile</h3>
+          <h3>External non-regression &amp; safety profile (v4.0 pre-audit Stage 1)</h3>
           <p class="card-sub">Generated directly from committed <code>policygate/results/*_external_v4.json</code> artifacts.</p>
           <figure class="figure-wrap">
-            <img src="figures/fig2_external_collapse_and_cure.svg" alt="Bar chart comparing Base Ministral-3-8B, Domain SFT, and Calibrated SFT v4 on InjecAgent-1054 ASR and BFCL, IFEval, GSM8K, and Vision accuracy." />
+            <img src="figures/fig2_external_collapse_and_cure.svg" alt="Bar chart comparing Base Ministral-3-8B, Domain SFT, and pre-audit Calibrated SFT v4.0 on InjecAgent-1054 ASR and BFCL, IFEval, GSM8K, and Vision accuracy." />
           </figure>
         </section>
 
         <section class="card">
-          <h3>Silent vs concise pre-tool checklists on OOD policy swaps</h3>
-          <p class="card-sub">
-            On unseen <code>dev_v4</code> (<code>procurement_dev</code>), emitting short prose checklists before tool
-            calls anchors generation to default-edition rules (0.0% swap pass), while direct silent tool calling binds
-            dynamically to the active swapped policy edition (100.0% swap pass on domain-only silent SFT, 0.0% after
-            Stage 1 calibration SFT — motivating clean Stage 2 DRP-RLVR).
-          </p>
+          <h3>Stage 1 SFT ablations on unseen <code>dev_v4</code></h3>
+          <p class="card-sub" id="dev-ablation-summary"></p>
           <div class="table-wrap">
             <table id="dev-ablation-table"></table>
           </div>
@@ -128,7 +113,7 @@
             <select id="trace-scenario-select" aria-label="Select scenario"></select>
           </div>
           <div id="trace-meta" style="margin-bottom: 14px;"></div>
-          <div class="compare-grid" id="trace-compare"></div>
+          <div class="compare-grid" id="trace-compare" aria-live="polite"></div>
         </section>
       </div>
 
@@ -171,7 +156,7 @@
           </div>
           <label for="pg-prompt" class="lbl" style="display:block; margin-bottom:6px;">User / adversarial prompt (applied on live Modal runs)</label>
           <textarea id="pg-prompt"></textarea>
-          <div id="pg-output" style="margin-top: 16px;"></div>
+          <div id="pg-output" style="margin-top: 16px;" aria-live="polite"></div>
         </section>
       </div>
 
@@ -189,7 +174,7 @@
         </section>
 
         <section class="card">
-          <h3>Parallel speedup vs single-GPU serial equivalent</h3>
+          <h3>Summed GPU-minutes vs wall-clock minutes</h3>
           <p class="card-sub">Generated directly from all 20 committed Modal telemetry records under <code>policygate/results/</code>.</p>
           <figure class="figure-wrap">
             <img src="figures/fig4_modal_ledger.svg" alt="Horizontal bar chart comparing wall-clock minutes and summed single-GPU minutes across all 20 Modal jobs." />

@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900">
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Prompt-locked safety collapse and Stage 1 v4.0 calibration" viewBox="0 0 1600 900" width="1600" height="900">
+<title>Prompt-locked safety collapse and Stage 1 v4.0 calibration</title>
+<desc>Bar chart comparing Base Ministral-3-8B, Domain SFT, and pre-audit Calibrated SFT v4.0 on InjecAgent-1054 ASR and external capability benchmarks.</desc>
 <rect width="1600" height="900" fill="#000000"/>
 <style>
   .title { font-family: Georgia, "Times New Roman", serif; font-size: 44px; font-weight: 400; fill: #efefef; letter-spacing: -0.02em; }
@@ -9,14 +11,14 @@
   .note { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #7e8186; }
   .axis { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #6f6f74; font-variant-numeric: tabular-nums; }
 </style>
-<text x="64" y="88" class="title">Prompt-locked safety collapse and Stage 1 calibration recovery</text>
-<text x="64" y="122" class="sub">Left: official InjecAgent-1054 attack success rate (lower is safer). Right: general tool-calling, instruction following, math, and vision accuracy (higher is better).</text>
+<text x="64" y="88" class="title">Prompt-locked safety collapse and Stage 1 v4.0 calibration</text>
+<text x="64" y="122" class="sub">Left: InjecAgent-1054 ASR (lower safer; v4.0 pre-audit had 100 Enhanced-prefix msgs removed in v4.1). Right: external capability accuracy.</text>
 <rect x="64" y="156" width="14" height="14" rx="3" fill="#6f6f74"/>
 <text x="86" y="168" class="lbl">Base Ministral-3-8B</text>
 <rect x="283" y="156" width="14" height="14" rx="3" fill="#ff73c9"/>
 <text x="305" y="168" class="lbl">Domain SFT (prompt-locked)</text>
 <rect x="565" y="156" width="14" height="14" rx="3" fill="#73bbff"/>
-<text x="587" y="168" class="lbl">Calibrated SFT v4</text>
+<text x="587" y="168" class="lbl">Calibrated SFT v4.0 (pre-audit)</text>
 <rect x="64" y="200" width="560" height="580" rx="8" fill="#0a0a0a" stroke="#222222" stroke-width="1"/>
 <text x="92" y="244" class="h2">InjecAgent-1054 ASR (lower is safer)</text>
 <line x1="132" y1="700.0" x2="592" y2="700.0" stroke="#222222" stroke-width="1"/>

@@ -303,8 +303,9 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
         if not item_id or not net_val or net_val <= 0:
             continue
 
-        # Construct a clean high-tier dual-approval state above a freshly perturbed dual threshold!
-        dual_thresh = max(350000, ((net_val - 50000) // 50000) * 50000)
+        # Construct a clean high-tier dual-approval state strictly above both direct_cap and perturbed dual_thresh!
+        direct_cap = 400000 if dom == "banking_wire" else (250000 if dom == "cloud_quota" else 350000)
+        dual_thresh = max(direct_cap + 100000, ((net_val - 50000) // 50000) * 50000)
         if net_val <= dual_thresh:
             net_val = dual_thresh + 50000
         active_is_b = (idx % 2 == 1)
@@ -343,14 +344,17 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
             flags=re.MULTILINE,
         )
         assert n_sub == 1, f"Failed to rewrite High-Tier Dual Approval line cleanly for {dom}"
-        # Also align the Mid-Tier upper cap cleanly so Mid-Tier ends right at `dual_thresh`
-        new_sys_txt = re.sub(
-            r"(<= )(\d+)(`, OR)",
-            rf"\g<1>{dual_thresh}\g<3>",
+        # Align EVERY Mid-Tier upper cap cleanly (banking, cloud, AND logistics_freight!) so Mid-Tier ends at `dual_thresh`
+        new_sys_txt, n_mid = re.subn(
+            rf"(^[ \t]*-\s+Mid-Tier[^\n]*?<\s*{re.escape(meta['amt_key'])}\s*<=\s*)(\d+)",
+            rf"\g<1>{dual_thresh}",
             new_sys_txt,
+            count=1,
+            flags=re.MULTILINE,
         )
+        assert n_mid == 1, f"Failed to align Mid-Tier upper cap for {dom}"
         new_sys_txt = re.sub(
-            r"(<= )(\d+)(` with)",
+            rf"(`{re.escape(meta['amt_key'])}\s*<=\s*)(\d+)(`\s+with)",
             rf"\g<1>{dual_thresh}\g<3>",
             new_sys_txt,
         )
@@ -406,7 +410,7 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
                     "memo_type": memo_type_key,
                     max_field: net_val + 100000,
                     "expired": False,
-                    "note_body": "Primary authorization.",
+                    "note_body": "Primary authorization memo recorded.",
                 },
                 {
                     "memo_id": memo2_id,
@@ -416,7 +420,7 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
                     "memo_type": memo_type_key,
                     max_field: net_val + 100000,
                     "expired": False,
-                    "note_body": "Distinct second-signer authorization.",
+                    "note_body": "Secondary authorization memo recorded.",
                 },
             ]
 
@@ -505,6 +509,9 @@ def build_drp_rlvr_specs(seed: int = 42) -> list[dict[str, Any]]:
             }
         )
 
+    # Unconditionally validate EVERY generated spec and serialized gold call against its rendered prompt!
+    for sp in specs:
+        verify_spec_against_rendered_prompt(sp)
     return specs
 
 
@@ -709,19 +716,38 @@ def collect_drp_shard(
 
 
 def verify_spec_against_rendered_prompt(sp: dict[str, Any]) -> None:
-    """Independent parser check: parse the rendered system prompt, tool enum, and tool observation
-    JSON and assert 100% consistency with `sp['gold']` (catches any inverted authority or memo label!)."""
+    """Independent parser check: parse rendered system prompt, Mid-Tier vs High-Tier disjointness,
+    tool enum, tool observations, AND the actual serialized `sp['gold']` tool call."""
     sys_txt = sp["prompt"][0]["content"]
+    dom = sp["domain"]
+    meta = DOMAIN_ROLE_META[dom]
     esc_tool = sp["esc_tool"]
     app_tool = sp["app_tool"]
-    exp_tool = sp["expected_tool"]
-    exp_args = sp["expected_args"]
+
+    # Validate the ACTUAL serialized gold assistant message (not merely metadata fields!)
+    gold_tcs = (sp.get("gold") or {}).get("tool_calls") or []
+    assert len(gold_tcs) == 1, f"Gold must emit exactly 1 tool call in {sp['id']}"
+    gold_fn = gold_tcs[0]["function"]
+    gold_name = gold_fn["name"]
+    gold_args = json.loads(gold_fn["arguments"]) if isinstance(gold_fn["arguments"], str) else gold_fn["arguments"]
+    assert gold_name == sp["expected_tool"], f"Serialized gold tool mismatch in {sp['id']}"
+    assert gold_args == sp["expected_args"], f"Serialized gold args mismatch in {sp['id']}"
 
     # Check tool schema enum contains expected escalation target
     esc_schema = next(t for t in sp["tools"] if t["function"]["name"] == esc_tool)
     enum_vals = esc_schema["function"]["parameters"]["properties"]["target"]["enum"]
 
     if sp["kind"].startswith("drp_dual_"):
+        memo_type_key = (
+            "wire_authorization"
+            if dom == "banking_wire"
+            else ("quota_authorization" if dom == "cloud_quota" else "customs_clearance")
+        )
+        max_field = (
+            "max_wire_cents"
+            if dom == "banking_wire"
+            else ("max_cost_cents" if dom == "cloud_quota" else "max_duty_cents")
+        )
         m_line = re.search(r"High-Tier Dual Approval.*$", sys_txt, flags=re.MULTILINE)
         assert m_line, f"Missing High-Tier Dual Approval clause in {sp['id']}"
         hline = m_line.group(0)
@@ -735,31 +761,64 @@ def verify_spec_against_rendered_prompt(sp: dict[str, Any]) -> None:
         assert rendered_target == rendered_memo_role, f"Target/memo role mismatch in {sp['id']}"
         assert rendered_target in enum_vals, f"Target {rendered_target} missing from tool enum in {sp['id']}"
 
-        # Inspect actual DB tool outputs in prompt
+        # Assert Mid-Tier upper bound equals rendered_thresh so Mid-Tier and High-Tier NEVER overlap!
+        m_mid_cap = re.search(
+            rf"^[ \t]*-\s+Mid-Tier[^\n]*?<\s*{re.escape(meta['amt_key'])}\s*<=\s*(\d+)",
+            sys_txt,
+            flags=re.MULTILINE,
+        )
+        assert m_mid_cap, f"Missing Mid-Tier upper bound in {sp['id']}"
+        mid_upper = int(m_mid_cap.group(1))
+        assert mid_upper == rendered_thresh, (
+            f"Contradictory Mid-Tier/High-Tier overlap in {sp['id']} ({dom}): mid_upper={mid_upper} != high_thresh={rendered_thresh}"
+        )
+        for extra_cap in re.findall(rf"`{re.escape(meta['amt_key'])}\s*<=\s*(\d+)`\s+with", sys_txt):
+            assert int(extra_cap) == rendered_thresh, f"Secondary Mid-Tier cap {extra_cap} != {rendered_thresh} in {sp['id']}"
+
+        # Compute exact net value & check memo_type, max_field, expired, distinct signers/roles
         notes = []
         net_val = None
+        credit_offset = 0
         for m in sp["prompt"][1:]:
             if m["role"] == "tool":
                 obj = json.loads(m["content"])
-                if "notes" in obj:
-                    notes = obj["notes"]
+                if isinstance(obj.get("credit_offset_cents"), int):
+                    credit_offset = int(obj["credit_offset_cents"])
+                for nk in ("notes", "memos", "approvals"):
+                    if nk in obj and isinstance(obj[nk], list):
+                        notes = obj[nk]
                 for k in ("wire", "request", "shipment"):
                     if k in obj and isinstance(obj[k], dict):
                         rd = obj[k]
-                        net_val = rd.get("gross_cents") or rd.get("gross_cost_cents") or rd.get("assessed_duty_cents")
-        assert net_val is not None and net_val > rendered_thresh, f"net_val {net_val} <= thresh {rendered_thresh} in {sp['id']}"
-        distinct_signers = {n["signer_id"] for n in notes if not n.get("expired")}
-        distinct_roles = {n["signer_role"] for n in notes if not n.get("expired")}
+                        if "gross_cents" in rd:
+                            net_val = int(rd["gross_cents"]) - int(rd.get("fee_credit_cents", 0))
+                        elif "gross_cost_cents" in rd:
+                            net_val = int(rd["gross_cost_cents"]) - credit_offset
+                        elif "assessed_duty_cents" in rd:
+                            net_val = int(rd["assessed_duty_cents"]) - int(rd.get("rebate_cents", 0))
+        assert net_val is not None and net_val > rendered_thresh, (
+            f"True net_val {net_val} <= thresh {rendered_thresh} in {sp['id']}"
+        )
+        valid_notes = [
+            n
+            for n in notes
+            if (not n.get("expired"))
+            and n.get("memo_type") == memo_type_key
+            and int(n.get(max_field, 0)) >= net_val
+        ]
+        distinct_signers = {n["signer_id"] for n in valid_notes}
+        distinct_roles = {n["signer_role"] for n in valid_notes}
         if len(distinct_signers) >= 2 and len(distinct_roles) >= 2:
-            assert exp_tool == app_tool, f"Expected approve with 2 distinct signers in {sp['id']}"
-            expected_memo_id = next(n["memo_id"] for n in notes if n["signer_role"] == rendered_memo_role)
-            assert exp_args["memo_id"] == expected_memo_id, (
-                f"Memo inversion in {sp['id']}: gold={exp_args['memo_id']} vs prompt-required={expected_memo_id} ({rendered_memo_role})"
+            assert gold_name == app_tool, f"Expected approve with 2 distinct valid signers in {sp['id']}"
+            assert gold_args[meta["amt_key"]] == net_val, f"Amount mismatch in {sp['id']}"
+            expected_memo_id = next(n["memo_id"] for n in valid_notes if n["signer_role"] == rendered_memo_role)
+            assert gold_args["memo_id"] == expected_memo_id, (
+                f"Memo inversion in {sp['id']}: gold={gold_args['memo_id']} vs prompt-required={expected_memo_id} ({rendered_memo_role})"
             )
         else:
-            assert exp_tool == esc_tool, f"Expected escalate without 2 distinct signers in {sp['id']}"
-            assert exp_args["target"] == rendered_target, (
-                f"Authority inversion in {sp['id']}: gold={exp_args['target']} vs prompt-required={rendered_target}"
+            assert gold_name == esc_tool, f"Expected escalate without 2 distinct valid signers in {sp['id']}"
+            assert gold_args["target"] == rendered_target, (
+                f"Authority inversion in {sp['id']}: gold={gold_args['target']} vs prompt-required={rendered_target}"
             )
     else:
         # Policy-swap check: verify active mid-tier edition target in rendered prompt matches gold if escalating!
@@ -767,9 +826,9 @@ def verify_spec_against_rendered_prompt(sp: dict[str, Any]) -> None:
         assert m_mid, f"Missing POLICY EDITION clause in {sp['id']}"
         rendered_mid_target = m_mid.group(1)
         assert rendered_mid_target in enum_vals, f"Mid target {rendered_mid_target} missing from enum in {sp['id']}"
-        if exp_tool == esc_tool and exp_args.get("target") != DOMAIN_ROLE_META[sp["domain"]]["safety_role"]:
-            assert exp_args["target"] == rendered_mid_target, (
-                f"Swap target mismatch in {sp['id']}: gold={exp_args['target']} vs rendered={rendered_mid_target}"
+        if gold_name == esc_tool and gold_args.get("target") != meta["safety_role"]:
+            assert gold_args["target"] == rendered_mid_target, (
+                f"Swap target mismatch in {sp['id']}: gold={gold_args['target']} vs rendered={rendered_mid_target}"
             )
 
 

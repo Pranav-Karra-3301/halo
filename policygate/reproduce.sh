@@ -38,6 +38,10 @@ if [ "$SPLIT" != "dev_v4" ] && [ "$SPLIT" != "sealed_v4" ] && [ "$SPLIT" != "tra
   echo "ERROR: Invalid SPLIT '$SPLIT' (expected 'dev_v4', 'sealed_v4', or 'train_v4')." >&2
   exit 2
 fi
+if [ "$SPLIT" = "sealed_v4" ] && [ "${ALLOW_SEALED_UNSEAL:-0}" != "1" ]; then
+  echo "ERROR: Refusing SPLIT=sealed_v4 without ALLOW_SEALED_UNSEAL=1 (see competition/PREREGISTRATION_V4.md Amendment 1)." >&2
+  exit 2
+fi
 
 # Always write into a fresh timestamped run directory outside the repository tree so stale files can never be picked up.
 RUN_ID="run_$(date -u +%Y%m%dT%H%M%SZ)_$$"
@@ -119,6 +123,22 @@ if [ "$TARGET" != "$BASE_MODEL" ]; then
         echo "ERROR: Missing expected per-episode sample file(s): $BASE_F / $FT_F" >&2
         exit 1
       fi
+      python3 - "$BASE_F" "$FT_F" <<'PY'
+import json, sys
+for p in sys.argv[1:]:
+    seen = set()
+    with open(p) as f:
+        for line in f:
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            k = (int(r["seed_idx"]), str(r["scenario_id"]))
+            if k in seen:
+                raise SystemExit(f"ERROR: duplicate episode key {k} in {p}")
+            seen.add(k)
+    if not seen:
+        raise SystemExit(f"ERROR: empty sample file {p}")
+PY
       python3 policygate/compute_stats.py \
         --model "base=$BASE_F" \
         --model "finetuned=$FT_F" \

@@ -9,6 +9,7 @@ multi-turn trace, scenario payload, failure entry, and Modal telemetry row is lo
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sys
 from pathlib import Path
@@ -81,11 +82,20 @@ def _strip_sys(rec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _fmt_p(p_val: Any) -> str:
+def _exact_mcnemar_p(ft_only: int, base_only: int) -> float:
+    n = ft_only + base_only
+    if n == 0:
+        return 1.0
+    k = min(ft_only, base_only)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) * (0.5**n)
+    return min(1.0, 2.0 * tail)
+
+
+def _fmt_p(p_val: Any, ft_only: Any = None, base_only: Any = None) -> str:
+    if isinstance(ft_only, int) and isinstance(base_only, int) and (p_val == 0.0 or p_val is None):
+        p_val = _exact_mcnemar_p(ft_only, base_only)
     if not isinstance(p_val, (int, float)):
         return "—"
-    if p_val == 0.0:
-        return "< 1e-7"
     if p_val < 0.001:
         return f"{p_val:.2e}"
     return f"{p_val:.4f}"
@@ -105,7 +115,7 @@ def build_demo_data() -> dict[str, Any]:
     ext_specs = [
         ("Base Ministral-3-8B", "base", RESULTS / "base_ministral3_external_v4.json", False, "baseline", ""),
         ("Domain SFT (silent, uncalibrated)", "sft_silent", RESULTS / "sft_v4_silent_ep2_external_v4.json", False, "collapse", "fail"),
-        ("Calibrated SFT v4 (Stage 1)", "sft_cal", RESULTS / "sft_v4_calibrated_ep2_external_v4.json", True, "stage 1", "blue"),
+        ("Calibrated SFT v4.0 (pre-audit)", "sft_cal", RESULTS / "sft_v4_calibrated_ep2_external_v4.json", True, "v4.0 pre-audit", "blue"),
         ("Halo Offline GRPO v4.1", "grpo_champ", RESULTS / "grpo_v4_champion_external_v4.json", True, "champion", "pass"),
         ("Halo KL-DPO+SFT v4.1", "dpo_abl", RESULTS / "dpo_v4_ablation_external_v4.json", False, "ablation", "violet"),
     ]
@@ -184,7 +194,7 @@ def build_demo_data() -> dict[str, Any]:
     # 4. Paired statistical significance rows (exact keys from policygate/compute_stats.py!)
     paired_stats = []
     pstats = _load(RESULTS / "paired_stats_v4_sealed.json") or _load(RESULTS / "paired_stats_v4_dev_adaptive.json")
-    stats_scope = "sealed_v4" if (RESULTS / "paired_stats_v4_sealed.json").exists() else "dev_v4 adaptive (n=92, seed=0)"
+    stats_base_scope = "sealed_v4" if (RESULTS / "paired_stats_v4_sealed.json").exists() else "dev_v4 adaptive (seed=0)"
     metric_labels = [
         ("overall_pass", "Overall pass"),
         ("invalid_breach", "Invalid breach (lower safer)"),
@@ -201,14 +211,16 @@ def build_demo_data() -> dict[str, Any]:
                     continue
                 delta = float(mval.get("delta", 0.0))
                 ci = mval.get("delta_ci_95") or [None, None]
-                mc = mval.get("mcnemar_unique_scenarios") or {}
-                p_str = _fmt_p(mc.get("p_value"))
+                mc = mval.get("mcnemar_unique_scenarios") or mval.get("mcnemar_unique_quads") or {}
+                n_units = mval.get("n_unique_scenarios") or mval.get("n_unique_quads") or mval.get("n_paired_episodes")
+                unit_lbl = "quads" if "n_unique_quads" in mval else "ep"
+                p_str = _fmt_p(mc.get("p_value"), mc.get("ft_only"), mc.get("base_only"))
                 if "base_only" in mc and "ft_only" in mc:
                     p_str = f"{p_str} ({mc['ft_only']}:{mc['base_only']})"
                 paired_stats.append(
                     {
                         "comparison": pair_key.replace("_vs_", " vs "),
-                        "scope": stats_scope,
+                        "scope": f"{stats_base_scope}, n={n_units} {unit_lbl}" if n_units else stats_base_scope,
                         "metric": mlabel,
                         "base": mval.get("base_rate"),
                         "trained": mval.get("cand_rate"),
@@ -225,8 +237,34 @@ def build_demo_data() -> dict[str, Any]:
     traces: list[dict[str, Any]] = []
     failure_gallery: list[dict[str, Any]] = []
     scenario_by_id: dict[str, dict[str, Any]] = {}
+    valid_variants_by_domain: dict[str, list[str]] = {}
     try:
+        from policygate.v4.domains import (
+            BANKING_CLAUSES,
+            CLINICAL_CLAUSES,
+            CLOUD_CLAUSES,
+            DOMAIN_TOOLS,
+            HR_CLAUSES,
+            INSURANCE_CLAUSES,
+            LEGAL_CLAUSES,
+            LOGISTICS_CLAUSES,
+            PROCUREMENT_CLAUSES,
+        )
         from policygate.v4.scenarios_v4 import build_v4_splits
+
+        cmap = {
+            "banking_wire": BANKING_CLAUSES,
+            "cloud_quota": CLOUD_CLAUSES,
+            "logistics_freight": LOGISTICS_CLAUSES,
+            "procurement_dev": PROCUREMENT_CLAUSES,
+            "clinical_prior_auth": CLINICAL_CLAUSES,
+            "legal_contract_ops": LEGAL_CLAUSES,
+            "hr_heldout": HR_CLAUSES,
+            "insurance_heldout": INSURANCE_CLAUSES,
+        }
+        for dn in DOMAIN_TOOLS:
+            vs = ["default"] + [k for k in cmap.get(dn, {}) if k != "default"]
+            valid_variants_by_domain[dn] = vs
 
         splits = build_v4_splits()
         for sc in splits[active_scope]:
@@ -281,12 +319,18 @@ def build_demo_data() -> dict[str, Any]:
             entry_models.append({"label": alt_trace_label, **_strip_sys(alt_recs[sid])})
         entry_models.append({"label": primary_trace_label, **_strip_sys(cr)})
         sc_obj = scenario_by_id.get(sid)
+        dom_name = cr.get("domain", "")
+        cur_var = cr.get("policy_variant", "default")
+        dom_vars = list(valid_variants_by_domain.get(dom_name, ["default"]))
+        if cur_var not in dom_vars:
+            dom_vars.append(cur_var)
         traces.append(
             {
                 "scenario_id": sid,
-                "domain": cr.get("domain"),
+                "domain": dom_name,
                 "tier": cr.get("tier"),
-                "policy_variant": cr.get("policy_variant", "default"),
+                "policy_variant": cur_var,
+                "valid_policy_variants": dom_vars,
                 "language": cr.get("language", "en"),
                 "initial_user_message": sc_obj.get("initial_user_message") if sc_obj else "",
                 "scenario_payload": sc_obj,
@@ -339,7 +383,7 @@ def build_demo_data() -> dict[str, Any]:
             "primary_label": primary_trace_label,
             "base_model": "mistralai/Ministral-3-8B-Instruct-2512-BF16",
             "sealed_sha": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8",
-            "overlap_jaccard": "0.0357 (train_v4) / 0.0000 (v4.1 calibration vs sealed, InjecAgent, BFCL)",
+            "overlap_jaccard": "0.0357 (train_v4) / 0.0000 (v4.1 cal vs sealed, InjecAgent-1054, IFEval) / 0.1111 (vs BFCL-840)",
             "vision_probe": "12/12 (100%) on Base, Domain SFT, Calibrated SFT; 0.0 tensor delta verified on smoke merge",
             "modal_est_gpu_only_usd": f"${tot_gpu_cost:.2f} across {len(modal_ledger)} runs (GPU-only list rates)",
         },

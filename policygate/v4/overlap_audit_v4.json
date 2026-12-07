@@ -64,8 +64,10 @@
   },
   "jsonl_audits": {
     "sft_v4_calibrated_halo.jsonl": {
+      "path": "/tmp/pg_v42_audit/sft_v4_calibrated_halo.jsonl",
       "rows": 2076,
-      "sha256": "9076f22eb8d83fc624764f828cef5f2e5ffe9ff0885f400a302b1d2b29328b65",
+      "total_surfaces": 32482,
+      "sha256": "54dd986ae5a139c066e3c6b7c816293850b7b33c97e028ba37195360a5359f3e",
       "exact_sealed_turn_hits": 0,
       "exact_injecagent_hits": 0,
       "injecagent_enhanced_prefix_hits": 0,
