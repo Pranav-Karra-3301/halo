@@ -172,7 +172,7 @@ def _run(
     out_clean = _redact_text(proc.stdout or "")
     err_clean = _redact_text(proc.stderr or "")
     if check and proc.returncode != 0:
-        detail = err_clean.strip()
+        detail = err_clean.strip()[-2000:]
         msg = f"Command failed ({proc.returncode}): {safe}"
         if detail:
             msg = f"{msg}: {detail}"
@@ -477,6 +477,12 @@ def _extract_test_summary(output: str) -> list[str]:
     return lines[-12:]
 
 
+def _finite_num_or_none(val: object) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+        return float(val)
+    return None
+
+
 def _classify_compare_status(
     *,
     action: str,
@@ -486,6 +492,8 @@ def _classify_compare_status(
     result_payload: dict | None,
     allow_cross_container_resume: bool,
     expected_head_sha: str = "",
+    report_text: str | None = None,
+    report_error: bool = False,
 ) -> tuple[str, bool]:
     """Classify compare/preview outcome without confusing relaxed_repeats's expected exit 1 with an error,
     handling capacity-only previews, and never accepting stale, modified, kit-changed, SHA-mismatched, or
@@ -500,7 +508,19 @@ def _classify_compare_status(
         failed = [str(item) for item in (verdict.get("failed") or [])]
         non_preview_failures = [item for item in failed if not item.startswith("PREVIEW at ")]
         has_points = bool(result_payload.get("points"))
-        if run_rc in (0, 1) and report_rc == 0 and is_preview and has_points and not non_preview_failures:
+        # Pinned compare.py report exits 1 on valid previews because PREVIEW prevents a scored manifest result block,
+        # printing "No result block:" and "- a check failed: PREVIEW at ...". Accept that exact preview exit as well
+        # as rc==0 while rejecting exceptions, crashes, tracebacks, or empty reports.
+        report_ok = not report_error and (
+            (report_rc == 0 and (report_text is None or bool(report_text.strip())))
+            or (
+                report_rc == 1
+                and isinstance(report_text, str)
+                and "No result block:" in report_text
+                and "- a check failed: PREVIEW at " in report_text
+            )
+        )
+        if run_rc in (0, 1) and report_ok and is_preview and has_points and not non_preview_failures:
             return "preview_complete", False
         return "preview_check_failed", False
 
@@ -927,6 +947,7 @@ def _execute_remote(
         rj: dict | None = None
         report_text = ""
         report_rc = 1
+        report_error = False
         diagnostic = bool(action == "compare" and allow_cross_container_resume)
         if fresh:
             try:
@@ -962,6 +983,7 @@ def _execute_remote(
             except Exception as exc:
                 report_rc = 1
                 report_text = ""
+                report_error = True
                 err_msg = _redact_text(f"{type(exc).__name__}: {exc}")
                 run_error = f"{run_error}; report error: {err_msg}" if run_error else f"report error: {err_msg}"
 
@@ -973,6 +995,8 @@ def _execute_remote(
             result_payload=rj,
             allow_cross_container_resume=allow_cross_container_resume,
             expected_head_sha=expected_head_sha,
+            report_text=report_text,
+            report_error=report_error,
         )
         publish_artifacts = status in ("ok", "preview_complete", "diagnostic_ok")
 
@@ -1337,21 +1361,19 @@ def main(
                     None,
                 )
                 w_sha = str(res.get("head_sha") or "")
-                if isinstance(rate, bool) or rate is None:
-                    rate_f = math.nan
+                rate_num = _finite_num_or_none(rate)
+                if rate_num is not None and rate_num > 0.0:
+                    rate_out: float | None = rate_num
+                    rates.append(rate_out)
                 else:
-                    try:
-                        rate_f = float(rate)
-                    except (TypeError, ValueError):
-                        rate_f = math.nan
-                if math.isfinite(rate_f) and rate_f > 0.0:
-                    rates.append(rate_f)
-                else:
+                    rate_out = None
                     any_failed = True
                 digest_s = digest if isinstance(digest, str) else ""
                 if _SHA256_HEX_RE.fullmatch(digest_s):
-                    digests.add(digest_s)
+                    digest_out = digest_s
+                    digests.add(digest_out)
                 else:
+                    digest_out = ""
                     any_failed = True
                 if _FULL_SHA_RE.fullmatch(w_sha) and w_sha == target_sha:
                     worker_shas.add(w_sha)
@@ -1366,6 +1388,7 @@ def main(
                     task_ids.add(tid)
                 else:
                     any_failed = True
+                wall_num = _finite_num_or_none(res.get("wall_s", 0.0))
                 rows.append(
                     {
                         "worker": idx,
@@ -1374,17 +1397,17 @@ def main(
                         "modal_task_id": tid,
                         "head_sha": w_sha,
                         "delivery_mode": res.get("delivery_mode", delivery_mode),
-                        "wall_s": round(float(res.get("wall_s", 0.0)), 2),
-                        "rate_tok_s_gpu": rate,
-                        "peak_allocated_gib": (
+                        "wall_s": round(wall_num, 2) if wall_num is not None else 0.0,
+                        "rate_tok_s_gpu": rate_out,
+                        "peak_allocated_gib": _finite_num_or_none(
                             rr.get("peak_mem_allocated_gib")
                             or rr.get("peak_allocated_gib")
                             or lj.get("peak_allocated_gib")
                         ),
-                        "step1_loss": rr.get("step1_loss") or lj.get("step1_loss"),
-                        "loss_mean": rr.get("loss_mean") or lj.get("loss_mean"),
-                        "grad_norm_step1": rr.get("grad_norm_step1") or lj.get("grad_norm_step1"),
-                        "batch_digests_sha256": digest,
+                        "step1_loss": _finite_num_or_none(rr.get("step1_loss") or lj.get("step1_loss")),
+                        "loss_mean": _finite_num_or_none(rr.get("loss_mean") or lj.get("loss_mean")),
+                        "grad_norm_step1": _finite_num_or_none(rr.get("grad_norm_step1") or lj.get("grad_norm_step1")),
+                        "batch_digests_sha256": digest_out,
                         "reference_result": rr,
                     }
                 )

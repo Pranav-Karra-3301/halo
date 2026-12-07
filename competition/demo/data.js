@@ -17,7 +17,7 @@ window.OPT_INKLING_DATA = {
     "wave2Commit": "2caff3b52198a52878c2c2263340d87056f687b1",
     "wave3PreviewCommit": "b7383ab2aeeb48295597a87e359de9bf85437b8d",
     "wave3PreviewCommitNote": "Synthetic dirty-mode commit created by modal_bench.py prior to e5c8bcf5 (not in git history).",
-    "wave3HeadCommit": "b90885473c9ba5b20d8614cd26cc6eb52a8682ea",
+    "wave3HeadCommit": "2dbf7375b342837db0dab0fdd101eea059597983",
     "wave3OfficialCommit": null,
     "wave3OfficialRepeats": null,
     "wave3OfficialProvenance": null,
@@ -783,7 +783,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
       "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
       "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.7 b9088547 re-run pending space-1)."
+      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.8 2dbf7375 re-run pending space-1)."
     },
     {
       "id": "frozen_ce",
@@ -792,7 +792,7 @@ window.OPT_INKLING_DATA = {
       "impact": "Combined stack cuts 4k x 7 VRAM 171.5 -> 90.3/90.7 GiB & unlocks 32k; compaction saves 42.3 ms (+1.5%)",
       "prScope": "PR 7: Trainer frozen-head chunked CE",
       "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
-      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors explicit user liger_kernel_config.fused_linear_cross_entropy=false in both dispatch.py and preloaded-model DistributedSFTTrainer.__init__ before normalization while preserving eligibility across reused training_args). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
+      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors explicit user liger_kernel_config.fused_linear_cross_entropy=false in both dispatch.py and preloaded-model DistributedSFTTrainer.__init__ before normalization while tracking in-place mutations on reused training_args). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
       "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3 hardening adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, pre-Liger non-long target rejection, and load/preloaded/reused-args opt-out tests (pending GPU re-run)."
     }
   ],
@@ -1097,6 +1097,7 @@ window.OPT_INKLING_DATA = {
     "measuredModeledUsd": 40.91,
     "estimatedModeledUsd": 23.22,
     "variance5": {
+      "status": "ok",
       "point": "4096x1",
       "calls": 5,
       "uniqueGpus": 4,
@@ -1106,6 +1107,7 @@ window.OPT_INKLING_DATA = {
       "meanRate": 6150.05,
       "stdRate": 1056.73,
       "cvPct": 17.18,
+      "batchDigest4k": "979e095fce3753e625767aaad8a5210691398d2d988b078601aea163f21d0756",
       "costUsd": 1.99,
       "runs": [
         {

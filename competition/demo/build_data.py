@@ -48,10 +48,39 @@ def _require_int(val: object, label: str) -> int:
     return val
 
 
+def _require_finite_num(val: object, label: str, *, allow_zero: bool = True) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{label} must be a finite number (got {val!r}).")
+    f = float(val)
+    if not math.isfinite(f) or (f < 0.0 if allow_zero else f <= 0.0):
+        raise ValueError(
+            f"{label} must be a finite {'non-negative' if allow_zero else 'positive'} number (got {val!r})."
+        )
+    return f
+
+
+def _opt_finite_num(val: object, digits: int, *, strict: bool) -> float | None:
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        if strict:
+            raise ValueError(f"expected finite numeric value, got {val!r}")
+        return None
+    f = float(val)
+    if not math.isfinite(f):
+        if strict:
+            raise ValueError(f"non-finite numeric value {val!r}")
+        return None
+    return round(f, digits)
+
+
 def _norm_dir(val: object, label: str) -> str:
     if not isinstance(val, str) or not val.strip():
         raise ValueError(f"{label} has missing or blank dir={val!r}.")
-    norm = posixpath.normpath(val.strip().replace("\\", "/"))
+    collapsed = re.sub(r"/+", "/", val.strip().replace("\\", "/"))
+    norm = posixpath.normpath(collapsed)
+    if norm.startswith("//"):
+        norm = "/" + norm.lstrip("/")
     if norm in ("", ".", ".."):
         raise ValueError(f"{label} has invalid normalized dir={val!r}.")
     return norm
@@ -390,9 +419,69 @@ def _validate_official_result(
         "noise_margin",
         "checks",
     )
+
+    def _validate_side_launches(pt: dict, side: str, launches: list, reps: list) -> None:
+        for idx_l, entry in enumerate(launches):
+            if not isinstance(entry, dict):
+                raise ValueError(f"--w3-official point {pt['key']!r} has malformed {side}_launches entry #{idx_l}.")
+            nd = _norm_dir(entry.get("dir"), f"--w3-official point {pt['key']!r} {side}_launches[{idx_l}]")
+            if nd in seen_launch_dirs or nd in seen_probe_dirs:
+                raise ValueError(f"--w3-official point {pt['key']!r} reuses launch/probe dir={entry.get('dir')!r}.")
+            seen_launch_dirs.add(nd)
+            for lnum_key in (
+                "peak_mem_allocated_gib",
+                "peak_mem_reserved_gib",
+                "time_to_window_s",
+                "time_to_first_step_s",
+                "step1_loss",
+                "loss_mean",
+                "step1_grad_norm",
+                "grad_norm_median",
+            ):
+                lv = entry.get(lnum_key)
+                if lv is not None:
+                    _require_finite_num(lv, f"--w3-official point {pt['key']!r} {side}_launches[{idx_l}].{lnum_key}")
+        l_rates = [entry.get("tokens_per_second_per_gpu") for entry in launches]
+        if len(l_rates) != repeats or any(not _is_finite_pos(v) for v in l_rates):
+            raise ValueError(f"--w3-official point {pt['key']!r} has malformed {side}_launches records.")
+        if any(abs(float(a) - float(b)) > 1e-2 for a, b in zip(sorted(l_rates), sorted(reps), strict=True)):
+            raise ValueError(f"--w3-official point {pt['key']!r} {side}_launches do not match {side}_repeats.")
+        # Cross-check point-level VRAM and timing aggregates against pinned judging.py:513,526 formulas.
+        l_peaks = [entry.get("peak_mem_allocated_gib") for entry in launches]
+        pt_peak = pt.get(f"{side}_peak_allocated_gib")
+        if any(v is not None for v in l_peaks):
+            if any(v is None for v in l_peaks) or pt_peak is None:
+                raise ValueError(
+                    f"--w3-official point {pt['key']!r} {side}_peak_allocated_gib disagrees with {side}_launches."
+                )
+            exp_peak = max(float(v) for v in l_peaks)
+            if abs(float(pt_peak) - exp_peak) > 1e-2:
+                raise ValueError(
+                    f"--w3-official point {pt['key']!r} {side}_peak_allocated_gib={pt_peak} != max(launches) {exp_peak:.4f}."
+                )
+        elif pt_peak is not None:
+            raise ValueError(
+                f"--w3-official point {pt['key']!r} records {side}_peak_allocated_gib without launch peaks."
+            )
+        for tkey in ("time_to_window_s", "time_to_first_step_s"):
+            l_vals = [entry.get(tkey) for entry in launches]
+            pt_val = pt.get(f"{side}_{tkey}")
+            exp_val = None if any(v is None for v in l_vals) else statistics.median(float(v) for v in l_vals)
+            if exp_val is None:
+                if pt_val is not None:
+                    raise ValueError(
+                        f"--w3-official point {pt['key']!r} records {side}_{tkey}={pt_val!r} despite incomplete launches."
+                    )
+            elif pt_val is None or abs(float(pt_val) - exp_val) > 1e-2:
+                raise ValueError(
+                    f"--w3-official point {pt['key']!r} {side}_{tkey}={pt_val!r} != median(launches) {exp_val:.4f}."
+                )
+
     for pt in by_key.values():
         pt_seq_str, _, pt_batch_str = pt["key"].partition("x")
         pt_seq, pt_batch = int(pt_seq_str), int(pt_batch_str)
+        if pt_seq not in w3_max_by_seq:
+            raise ValueError(f"--w3-official point {pt['key']!r} has seq={pt_seq} missing from max_batch.")
         if pt.get("fit_problems"):
             raise ValueError(f"--w3-official point {pt['key']!r} has fit_problems: {pt['fit_problems']!r}.")
         base_fits = pt.get("base_fits")
@@ -421,6 +510,7 @@ def _validate_official_result(
                 raise ValueError(
                     f"--w3-official point {pt['key']!r} marks head_fits=false despite recording {leaked_head}."
                 )
+
         if head_fits:
             for opt_key in ("head_peak_allocated_gib", "head_time_to_window_s", "head_time_to_first_step_s"):
                 if pt.get(opt_key) is not None and not _is_finite_pos(pt.get(opt_key)):
@@ -435,22 +525,7 @@ def _validate_official_result(
                 raise ValueError(
                     f"--w3-official point {pt['key']!r} has {len(head_launches)} head_launches, expected {repeats}."
                 )
-            hl_dirs: list[str] = []
-            for idx_l, entry in enumerate(head_launches):
-                if not isinstance(entry, dict):
-                    raise ValueError(f"--w3-official point {pt['key']!r} has malformed head_launches entry #{idx_l}.")
-                nd = _norm_dir(entry.get("dir"), f"--w3-official point {pt['key']!r} head_launches[{idx_l}]")
-                if nd in seen_launch_dirs or nd in seen_probe_dirs:
-                    raise ValueError(
-                        f"--w3-official point {pt['key']!r} reuses launch/probe dir={entry.get('dir')!r}."
-                    )
-                seen_launch_dirs.add(nd)
-                hl_dirs.append(nd)
-            hl_rates = [entry.get("tokens_per_second_per_gpu") for entry in head_launches if isinstance(entry, dict)]
-            if len(hl_rates) != repeats or any(not _is_finite_pos(v) for v in hl_rates):
-                raise ValueError(f"--w3-official point {pt['key']!r} has malformed head_launches records.")
-            if any(abs(float(a) - float(b)) > 1e-2 for a, b in zip(sorted(hl_rates), sorted(head_reps), strict=True)):
-                raise ValueError(f"--w3-official point {pt['key']!r} head_launches do not match head_repeats.")
+            _validate_side_launches(pt, "head", head_launches, head_reps)
             head_rate = pt.get("head_rate")
             if not _is_finite_pos(head_rate) or abs(float(head_rate) - statistics.median(head_reps)) > 1e-2:
                 raise ValueError(f"--w3-official point {pt['key']!r} head_rate does not match median(head_repeats).")
@@ -468,22 +543,7 @@ def _validate_official_result(
                 raise ValueError(
                     f"--w3-official point {pt['key']!r} has {len(base_launches)} base_launches, expected {repeats}."
                 )
-            bl_dirs: list[str] = []
-            for idx_l, entry in enumerate(base_launches):
-                if not isinstance(entry, dict):
-                    raise ValueError(f"--w3-official point {pt['key']!r} has malformed base_launches entry #{idx_l}.")
-                nd = _norm_dir(entry.get("dir"), f"--w3-official point {pt['key']!r} base_launches[{idx_l}]")
-                if nd in seen_launch_dirs or nd in seen_probe_dirs:
-                    raise ValueError(
-                        f"--w3-official point {pt['key']!r} reuses launch/probe dir={entry.get('dir')!r}."
-                    )
-                seen_launch_dirs.add(nd)
-                bl_dirs.append(nd)
-            bl_rates = [entry.get("tokens_per_second_per_gpu") for entry in base_launches if isinstance(entry, dict)]
-            if len(bl_rates) != repeats or any(not _is_finite_pos(v) for v in bl_rates):
-                raise ValueError(f"--w3-official point {pt['key']!r} has malformed base_launches records.")
-            if any(abs(float(a) - float(b)) > 1e-2 for a, b in zip(sorted(bl_rates), sorted(base_reps), strict=True)):
-                raise ValueError(f"--w3-official point {pt['key']!r} base_launches do not match base_repeats.")
+            _validate_side_launches(pt, "base", base_launches, base_reps)
             base_rate = pt.get("base_rate")
             head_rate = pt.get("head_rate")
             speedup = pt.get("speedup")
@@ -824,7 +884,7 @@ def build(
     fanout_cpu_h = 0.0
     fanout_b200_h = 0.0
     for sh in fanout["shards"]:
-        w = float(sh["wall_s"])
+        w = _require_finite_num(sh.get("wall_s"), f"fanout shard {sh.get('shard')!r} wall_s")
         hw = sh["hardware"]
         cost_exact = w / 3600.0 * hw_map[hw]
         fanout_het_exact += cost_exact
@@ -844,13 +904,17 @@ def build(
             }
         )
     fanout_het_usd = round(fanout_het_exact, 2)
-    fanout_homo_2xb200_exact = float(fanout["sequential_sum_s"]) / 3600.0 * HOURLY_B200_2
+    fanout_seq_s = _require_finite_num(fanout.get("sequential_sum_s"), "fanout sequential_sum_s")
+    fanout_par_s = _require_finite_num(fanout.get("parallel_wall_s"), "fanout parallel_wall_s")
+    fanout_homo_2xb200_exact = fanout_seq_s / 3600.0 * HOURLY_B200_2
     fanout_homo_2xb200_usd = round(fanout_homo_2xb200_exact, 2)
-    var5_exact = float(var5["sequential_sum_s"]) / 3600.0 * HOURLY_B200_1
+    var5_seq_s = _require_finite_num(var5.get("sequential_sum_s"), "variance sequential_sum_s")
+    var5_par_s = _require_finite_num(var5.get("parallel_wall_s"), "variance parallel_wall_s")
+    var5_exact = var5_seq_s / 3600.0 * HOURLY_B200_1
     var5_usd = round(var5_exact, 2)
 
-    w2_wall = float(w2["wall_seconds"])
-    w3p_wall = float(w3p["wall_seconds"])
+    w2_wall = _require_finite_num(w2.get("wall_seconds"), "w2 wall_seconds")
+    w3p_wall = _require_finite_num(w3p.get("wall_seconds"), "w3p wall_seconds")
     interrupted_w3_wall = 2577.0  # 42m57s before space-1 hit spend cap
     # Recorded warm run.command check in competition/SUBMISSION.md: 135.8s base + 88.7s head = 224.5s.
     warm_smoke_wall = 135.8 + 88.7
@@ -895,8 +959,8 @@ def build(
         (
             "5-call .spawn() variance study (4096x1, e5c8bcf5)",
             "5 calls (4 B200 UUIDs)",
-            f"{var5['parallel_wall_s']:.1f} s wall ({var5['sequential_sum_s']:.1f} s sum)",
-            float(var5["sequential_sum_s"]) / 3600.0,
+            f"{var5_par_s:.1f} s wall ({var5_seq_s:.1f} s sum)",
+            var5_seq_s / 3600.0,
             0.0,
             var5_exact,
             "measured",
@@ -904,7 +968,7 @@ def build(
         (
             "5-shard .spawn() verification fan-out (e5c8bcf5)",
             "2xCPU16 + 2x(1xB200) + 1x(2xB200)",
-            f"{fanout['parallel_wall_s']:.1f} s wall ({fanout['sequential_sum_s']:.1f} s sum)",
+            f"{fanout_par_s:.1f} s wall ({fanout_seq_s:.1f} s sum)",
             fanout_b200_h,
             fanout_cpu_h,
             fanout_het_exact,
@@ -970,27 +1034,33 @@ def build(
             }
         )
 
+    var5_status = str(var5.get("status") or "ok")
+    var5_strict = var5_status == "ok"
     var5_runs = []
     for r in var5.get("runs") or []:
         rr = r.get("reference_result") if isinstance(r.get("reference_result"), dict) else {}
+        row_status = str(r.get("status") or "ok")
+        row_strict = var5_strict and row_status == "ok"
         raw_gpu = str(r.get("gpu") or "")
         gpu_short = raw_gpu.split(",")[1].strip() if "," in raw_gpu else raw_gpu
         peak_raw = rr.get("peak_mem_allocated_gib")
         if peak_raw is None:
             peak_raw = r.get("peak_allocated_gib")
+        peak_val = _opt_finite_num(peak_raw, 2, strict=row_strict)
+        last_loss_val = _opt_finite_num(rr.get("last_loss"), 5, strict=row_strict)
+        wall_val = _opt_finite_num(r.get("wall_s"), 2, strict=row_strict)
+        ttfs_val = _opt_finite_num(rr.get("time_to_first_step_s"), 1, strict=row_strict)
         var5_runs.append(
             {
                 "worker": r.get("worker"),
-                "status": str(r.get("status") or "ok"),
+                "status": row_status,
                 "gpu": gpu_short,
-                "rate": _r(r.get("rate_tok_s_gpu"), 1),
-                "peakGib": _r(peak_raw, 2) if peak_raw is not None else 0.0,
-                "step1Loss": _r(r.get("step1_loss"), 5),
-                "lastLoss": _r(rr.get("last_loss"), 5) if rr.get("last_loss") is not None else 0.0,
-                "wallS": _r(r.get("wall_s"), 2) if r.get("wall_s") is not None else 0.0,
-                "timeToFirstStepS": (
-                    _r(rr.get("time_to_first_step_s"), 1) if rr.get("time_to_first_step_s") is not None else 0.0
-                ),
+                "rate": _opt_finite_num(r.get("rate_tok_s_gpu"), 1, strict=row_strict),
+                "peakGib": peak_val if peak_val is not None else 0.0,
+                "step1Loss": _opt_finite_num(r.get("step1_loss"), 5, strict=row_strict),
+                "lastLoss": last_loss_val if last_loss_val is not None else 0.0,
+                "wallS": wall_val if wall_val is not None else 0.0,
+                "timeToFirstStepS": ttfs_val if ttfs_val is not None else 0.0,
             }
         )
 
@@ -1117,7 +1187,7 @@ def build(
                 "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
                 "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
                 "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-                "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.7 b9088547 re-run pending space-1).",
+                "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.8 2dbf7375 re-run pending space-1).",
             },
             {
                 "id": "frozen_ce",
@@ -1126,7 +1196,7 @@ def build(
                 "impact": "Combined stack cuts 4k x 7 VRAM 171.5 -> 90.3/90.7 GiB & unlocks 32k; compaction saves 42.3 ms (+1.5%)",
                 "prScope": "PR 7: Trainer frozen-head chunked CE",
                 "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
-                "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors explicit user liger_kernel_config.fused_linear_cross_entropy=false in both dispatch.py and preloaded-model DistributedSFTTrainer.__init__ before normalization while preserving eligibility across reused training_args). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
+                "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors explicit user liger_kernel_config.fused_linear_cross_entropy=false in both dispatch.py and preloaded-model DistributedSFTTrainer.__init__ before normalization while tracking in-place mutations on reused training_args). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
                 "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3 hardening adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, pre-Liger non-long target rejection, and load/preloaded/reused-args opt-out tests (pending GPU re-run).",
             },
         ],
@@ -1276,27 +1346,29 @@ def build(
             "measuredModeledUsd": round(measured_exact_usd, 2),
             "estimatedModeledUsd": round(estimated_exact_usd, 2),
             "variance5": {
+                "status": var5_status,
                 "point": var5["point"],
                 "calls": var5["workers"],
                 "uniqueGpus": var5["unique_gpus"],
-                "parallelWallS": var5["parallel_wall_s"],
-                "sequentialSumS": var5["sequential_sum_s"],
-                "wallSpeedup": round(var5["sequential_sum_s"] / var5["parallel_wall_s"], 2)
-                if var5.get("parallel_wall_s")
-                else None,
-                "meanRate": var5.get("mean_tok_s_gpu"),
-                "stdRate": var5.get("std_tok_s_gpu"),
-                "cvPct": _r(var5.get("cv_pct"), 2),
+                "parallelWallS": var5_par_s,
+                "sequentialSumS": var5_seq_s,
+                "wallSpeedup": round(var5_seq_s / var5_par_s, 2) if var5_par_s else None,
+                "meanRate": _opt_finite_num(var5.get("mean_tok_s_gpu"), 2, strict=var5_strict),
+                "stdRate": _opt_finite_num(var5.get("std_tok_s_gpu"), 2, strict=var5_strict),
+                "cvPct": _opt_finite_num(var5.get("cv_pct"), 2, strict=var5_strict),
+                "batchDigest4k": (var5.get("unique_batch_digests") or [""])[0],
                 "costUsd": var5_usd,
                 "runs": var5_runs,
             },
             "testFanout": {
-                "parallel_wall_s": fanout["parallel_wall_s"],
-                "sequential_sum_s": fanout["sequential_sum_s"],
-                "speedup_vs_sequential": fanout["speedup_vs_sequential"],
+                "parallel_wall_s": fanout_par_s,
+                "sequential_sum_s": fanout_seq_s,
+                "speedup_vs_sequential": _opt_finite_num(fanout.get("speedup_vs_sequential"), 2, strict=True),
                 "cost_usd_heterogeneous": fanout_het_usd,
                 "cost_usd_homogeneous_2xb200": fanout_homo_2xb200_usd,
-                "rightsizing_savings_pct": round((1.0 - fanout_het_exact / fanout_homo_2xb200_exact) * 100.0, 2),
+                "rightsizing_savings_pct": round((1.0 - fanout_het_exact / fanout_homo_2xb200_exact) * 100.0, 2)
+                if fanout_homo_2xb200_exact > 0
+                else 0.0,
                 "shards": fanout_shards,
             },
         },
@@ -1356,7 +1428,7 @@ if __name__ == "__main__":
         help="Path to modal_bench test_fanout JSON",
     )
     ap.add_argument("--out", type=Path, default=demo_dir / "data.js")
-    ap.add_argument("--head-sha", type=str, default="b90885473c9ba5b20d8614cd26cc6eb52a8682ea")
+    ap.add_argument("--head-sha", type=str, default="2dbf7375b342837db0dab0fdd101eea059597983")
     args = ap.parse_args()
     build(
         w2_official_path=args.w2_official,

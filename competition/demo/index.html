@@ -294,7 +294,7 @@
         <span class="pill accent">opt-inkling · sft-step-time</span>
         <span class="pill">modal partner track</span>
         <span class="pill ok" id="verdictBadge">Wave 2 official: 2.2461× (7/7 checks PASS)</span>
-        <span class="pill warn" id="statusBadge">Wave 3.7 3-rep sweep paused (space-1 cap)</span>
+        <span class="pill warn" id="statusBadge">Wave 3.8 3-rep sweep paused (space-1 cap)</span>
       </div>
       <h1>Accelerating Inkling-2-Mini LoRA SFT on NVIDIA B200</h1>
       <p class="lead" id="heroLead">
@@ -302,7 +302,7 @@
         Machines' looped 48-call MoE model inside Halo — achieving a measured <strong>2.2461×</strong> 3-repeat gain
         with 7/7 checks passing on Wave 2 (<code>2caff3b5</code>). Wave 3 Blackwell Near+Far FA4, shifted-logit
         entropy, and packed K=4 convs were previewed on synthetic dirty snapshot <code>b7383ab2</code>; the hardened
-        Wave 3.7 code commit (<code>b9088547</code>) awaits its 3-repeat sweep.
+        Wave 3.8 code commit (<code>2dbf7375</code>) awaits its 3-repeat sweep.
       </p>
       <div class="meta-line">
         <span>Team lead: <strong>@Pranav-Karra-3301</strong></span>
@@ -310,7 +310,7 @@
         <span>Base: <strong>4a6c0a60</strong></span>
         <span>Official W2 SHA: <strong id="w2ShaText">2caff3b5</strong></span>
         <span>W3 Preview (dirty): <strong id="w3pShaText">b7383ab2</strong></span>
-        <span>W3.7 Code SHA: <strong id="w3hShaText">b9088547</strong></span>
+        <span>W3.8 Code SHA: <strong id="w3hShaText">2dbf7375</strong></span>
       </div>
     </div>
 
@@ -500,15 +500,15 @@
               <li><strong>Near+Far FA4 vs historical oracle (<code>L=2,048</code>):</strong> relative L2 error roughly half of eager bf16 in the historical fp32-softmax oracle (<code>out 4.56e-3 vs 8.36e-3</code>, <code>dQ 6.31e-3 vs 1.34e-2</code>, <code>dRel 5.85e-3 vs 1.31e-2</code>); Wave 3 hardening upgrades to pure fp64 softmax, required SM100+ positive/veto and batched <code>(2, E+1)</code> FA4 assertions, explicit GPU KV-cache growth assertions, and multi-rank load warm-up matching Halo's base <code>_warm_then_join</code> contract (pending GPU re-run).</li>
               <li><strong>200,058-vocab scaled + accum CE vs fp32:</strong> <code>dHidden</code> rel L2 <code>4.56e-3</code> vs base <code>4.40e-3</code>; shifted-logit Shannon entropy with <code>(p != 0) &amp; z_valid</code> masking; non-target <code>NaN</code> propagation and wholly <code>-inf</code> rows matching <code>F.cross_entropy</code> alongside leading <code>-inf</code> tile safety; pre-Liger <code>torch.long</code> target validation; explicit user <code>liger_kernel_config.fused_linear_cross_entropy=false</code> honored at load (<code>dispatch.py</code>) and preloaded-model trainer init; bf16 autocast casting parity and fp16 autocast rejection.</li>
               <li><strong>Packed multi-doc K=4 isolation:</strong> bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test plus <code>Inf</code>-poison forward-output fallback regressions, native bf16 static-conv forward/backward cancellation witness (<code>[0,0,1,1]</code> / <code>[0,0,1/512,-1]</code> vs exact fp64 and pinned Transformers 5.24 bf16 conv + fp32 residual), and a 64k smoke check; static fallback refuses <code>seq_idx</code> or hooked/sharded weights.</li>
-              <li><strong>Wave 3 hardening (<code>b9088547</code>):</strong> shared <code>cached_on_tensor</code> with <code>is_inference_mode_enabled()</code> guard, 1D sink grid, canonical leaf <code>positions_restart</code> &amp; <code>register_fa4_determinism_check</code> wired to <code>selection.flash_attention_deterministic</code>, independent unpatched upstream decoder parity across all 6 classes (4 <code>hybrid_sliding</code>/<code>hybrid</code> Mini + 2 text), shared-fp32 bf16 static-conv witness matching Transformers 5.24.1, model-agnostic <code>sft.py</code> preserving eligibility across reused <code>training_args</code>, and deduplicated SFT miss/activation logging.</li>
+              <li><strong>Wave 3 hardening (<code>2dbf7375</code>):</strong> shared <code>cached_on_tensor</code> with <code>is_inference_mode_enabled()</code> guard, 1D sink grid, canonical leaf <code>positions_restart</code> &amp; <code>register_fa4_determinism_check</code> wired to <code>selection.flash_attention_deterministic</code>, independent unpatched upstream decoder parity across all 6 classes (4 <code>hybrid_sliding</code>/<code>hybrid</code> Mini + 2 text), shared-fp32 bf16 static-conv witness matching Transformers 5.24.1, model-agnostic <code>sft.py</code> tracking in-place mutations on reused <code>training_args</code>, and deduplicated SFT miss/activation logging.</li>
             </ul>
           </div>
           <div>
             <h3>Conventions &amp; Multi-GPU Parity</h3>
             <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted);">
-              <li><strong>Local AST convention suites (Wave 3.7 <code>b9088547</code>):</strong> pinned <code>ruff==0.9.10</code> format/check clean, link check OK, voice scan 0 over limit, exact 14 CI-hosted stdlib suites from <code>.github/workflows/lint.yml</code> on Python 3.12 + locked <code>pytest==9.0.3</code> (<strong><code>185 passed, 4,023 subtests passed</code></strong>, acyclic module graph &amp; resolved references), plus 5 extra AST suites (<code>test_mutable_module_state_names</code>, <code>test_module_names</code>, <code>test_module_docstring_length</code>, <code>test_class_forwards_through_helper</code>, <code>test_flat_rope_attributes</code>; <code>19 passed, 13 subtests</code>).</li>
+              <li><strong>Local AST convention suites (Wave 3.8 <code>2dbf7375</code>):</strong> pinned <code>ruff==0.9.10</code> format/check clean, link check OK, voice scan 0 over limit, exact 14 CI-hosted stdlib suites from <code>.github/workflows/lint.yml</code> on Python 3.12 + locked <code>pytest==9.0.3</code> (<strong><code>185 passed, 4,023 subtests passed</code></strong>, acyclic module graph &amp; resolved references), plus 5 extra AST suites (<code>test_mutable_module_state_names</code>, <code>test_module_names</code>, <code>test_module_docstring_length</code>, <code>test_class_forwards_through_helper</code>, <code>test_flat_rope_attributes</code>; <code>19 passed, 13 subtests</code>).</li>
               <li><strong>Modal 5-shard verification (reported provenance: Wave 3 <code>e5c8bcf5</code>):</strong> committed <code>studies/inkling_w3_test_fanout_v3_test_fanout.json</code> records <code>status: "ok"</code> on all 5 shards (<code>cpu_inkling_sft</code>, <code>cpu_conventions</code>, <code>gpu_residual_kernels</code>, <code>gpu_flex_and_glu</code>, <code>gpu_ep_etp_2gpu</code>); that earlier JSON did not record worker SHAs.</li>
-              <li><strong>Pending Wave 3.7 fan-out:</strong> re-running with the committed <code>modal_bench.py</code> once <code>space-1</code> re-enables will record per-shard <code>head_sha</code>, <code>summary_lines</code>, and full gzip-transferred logs for all CPU, GPU, EP=2/ETP=2, and synthetic frozen-bank suites.</li>
+              <li><strong>Pending Wave 3.8 fan-out:</strong> re-running with the committed <code>modal_bench.py</code> once <code>space-1</code> re-enables will record per-shard <code>head_sha</code>, <code>summary_lines</code>, and full gzip-transferred logs for all CPU, GPU, EP=2/ETP=2, and synthetic frozen-bank suites.</li>
             </ul>
           </div>
         </div>
@@ -548,15 +548,7 @@
       <div class="grid-2">
         <div class="card">
           <h3>5-Call <code>.spawn()</code> Cold-Launch Variance Study (<code>4096×1</code>)</h3>
-          <p style="font-size: 13.5px; color: var(--muted); margin: 0 0 12px;">
-            5 concurrent single-launch calls on <code>e5c8bcf5</code> across <strong>4 physical B200 GPU UUIDs</strong>
-            (worker 5 ran on worker 1's GPU UUID in 58.8s vs ~101s on workers 1–4, consistent with warm reuse; container ID
-            was unrecorded then, and <code>modal_bench.py</code> now uses <code>single_use_containers=True</code> and logs
-            <code>MODAL_TASK_ID</code>). Peak VRAM (<code>55.27 GiB</code>), <code>step1_loss</code> (<code>1.21077</code>),
-            and <code>batch_digests_sha256</code> matched identically (final loss <code>0.56224–0.56338</code>), while
-            cold one-shot rates spanned <strong>17.18% sample CV</strong> (Wave 2 within-host CV: <code>0.08–0.23%</code> at
-            4k×1; <code>3.33%/1.10%</code> at 1k×1).
-          </p>
+          <div id="varianceSummary" style="font-size: 13.5px; color: var(--muted); margin: 0 0 12px;"></div>
           <div class="bar-chart" id="varianceChart"></div>
         </div>
 
@@ -635,7 +627,7 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
           <li><strong>Model scale &amp; EP4/EP8:</strong> Throughput measurements cover <code>Inkling-2-Mini</code> LoRA SFT at <code>EP=1</code> on one B200. Released <code>Inkling-2-Small</code> EP4/EP8 throughput, adapter reload parity, and online/environmental GRPO were not benchmarked on this single-GPU row; <code>test_lazy_load_inkling2_frozen.py</code> provides synthetic EP2 release-layout fixture coverage only. Small's packed frozen banks run through <code>frozen_banks.py</code>, so <code>grouped_mm.py</code>'s bf16 save elision applies to bf16 expert banks only.</li>
           <li><strong>Attention fast-path boundaries:</strong> Near+Far FA4 splitting requires Blackwell CUDA (SM100+), non-deterministic mode, <code>head_dim</code> in <code>{64, 128}</code> (width 256 stays on full FlexAttention), bf16/fp16, <code>length &gt; rel_extent</code>, and unpadded single-document <code>[1, seq]</code> <code>position_ids</code>. Padded batches use <code>split(1)</code>; packed full-attention rows use single-pass FlexAttention; KV-cache decode uses eager attention.</li>
           <li><strong>Frozen-head CE boundaries:</strong> Activates under <code>use_liger_kernel: true</code> on CUDA for a frozen, bias-free, unsharded, unhooked plain <code>nn.Linear</code> head (bf16/fp32, no fp16/TP/PP/aux-loss/multimodal/<code>return_dict=False</code>/logits-reading losses). Trainable heads and <code>liger_kernel_config.fused_linear_cross_entropy: false</code> take the standard path.</li>
-          <li id="pendingLimitItem"><strong>Short-batch overhead &amp; pending Wave 3.7 sweep:</strong> With reentrant gradient checkpointing unchanged across 48 small-M MoE calls, launch latency, small-M grouped GEMMs, and host syncs dominate <code>1k×1</code> (<code>1.53×</code> W2 / <code>1.54×</code> W3 preview). Wave 3.7 code hardening (<code>b9088547</code>) passes all local checks and awaits <code>space-1</code> re-enablement for its <code>test-fanout</code> and official 3-repeat sweep.</li>
+          <li id="pendingLimitItem"><strong>Short-batch overhead &amp; pending Wave 3.8 sweep:</strong> With reentrant gradient checkpointing unchanged across 48 small-M MoE calls, launch latency, small-M grouped GEMMs, and host syncs dominate <code>1k×1</code> (<code>1.53×</code> W2 / <code>1.54×</code> W3 preview). Wave 3.8 code hardening (<code>2dbf7375</code>) passes all local checks and awaits <code>space-1</code> re-enablement for its <code>test-fanout</code> and official 3-repeat sweep.</li>
         </ul>
       </div>
     </section>
@@ -1019,8 +1011,28 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
       document.getElementById("pricingNote").textContent =
         `Published Modal list rates verified ${m.pricingDate} on modal.com/pricing: B200 $0.002081/s ($${m.rates.b200_gpu_h}/GPU-h) + CPU $0.0000131/core-s + RAM $0.00000222/GiB-s ($${m.rates.b200_1_container_h}/h for 1×B200/16CPU/128GiB, $${m.rates.b200_2_container_h}/h for 2×B200, $${m.rates.cpu16_container_h}/h for CPU16/64GiB). Requested-resource list-rate model excludes image pull and cold-start overhead and is not yet reconciled against a Modal billing CSV export; ~$${m.totalModeledUsd.toFixed(2)} sits well within Modal's $${m.creditUsd.toFixed(0)} competition credit.`;
 
-      // Modal Variance Chart (strictly the 5 cold/reused calls from variance.json — no cherry-picked bar)
+      // Modal Variance Chart (strictly the calls from variance.json — summary caption reflects live JSON status/CV)
       const v5 = m.variance5;
+      const v5Sum = document.getElementById("varianceSummary");
+      if (v5.status === "ok" && typeof v5.cvPct === "number" && Number.isFinite(v5.cvPct)) {
+        const peaks = [...new Set(v5.runs.filter(r => r.peakGib > 0).map(r => r.peakGib.toFixed(2)))];
+        const s1Losses = [...new Set(v5.runs.filter(r => typeof r.step1Loss === "number").map(r => r.step1Loss.toFixed(5)))];
+        const lastLosses = v5.runs.filter(r => r.lastLoss > 0).map(r => r.lastLoss);
+        const lastRange = lastLosses.length ? `${Math.min(...lastLosses).toFixed(5)}–${Math.max(...lastLosses).toFixed(5)}` : "n/a";
+        v5Sum.innerHTML =
+          `${v5.calls} concurrent single-launch calls across <strong>${v5.uniqueGpus} physical B200 GPU UUIDs</strong> ` +
+          `(archived <code>e5c8bcf5</code> study: worker 5 ran on worker 1's GPU UUID in 58.8s vs ~101s on workers 1–4; ` +
+          `<code>modal_bench.py</code> now uses <code>single_use_containers=True</code> and logs <code>MODAL_TASK_ID</code>). ` +
+          `Peak VRAM (<code>${peaks.join("/") || "n/a"} GiB</code>), <code>step1_loss</code> (<code>${s1Losses.join("/") || "n/a"}</code>), ` +
+          `and <code>batch_digests_sha256</code> matched identically (final loss <code>${lastRange}</code>), while ` +
+          `cold one-shot rates spanned <strong>${v5.cvPct.toFixed(2)}% sample CV</strong> ` +
+          `(Wave 2 within-host CV: <code>0.08–0.23%</code> at 4k×1; <code>3.33%/1.10%</code> at 1k×1).`;
+      } else {
+        v5Sum.innerHTML =
+          `<span class="pill warn" style="margin-right:6px;">Variance run ${v5.status || "failed"}</span>` +
+          `Pooled mean, standard deviation, and sample CV are withheld because one or more workers failed validation ` +
+          `(${v5.calls} workers requested; batch digest: <code>${v5.batchDigest4k ? v5.batchDigest4k.slice(0, 12) + "…" : "none"}</code>).`;
+      }
       const maxVar = Math.max(1, ...v5.runs.map(r => (typeof r.rate === "number" && Number.isFinite(r.rate) ? r.rate : 0)));
       document.getElementById("varianceChart").innerHTML = v5.runs.map(r => {
         const hasRate = typeof r.rate === "number" && Number.isFinite(r.rate);
