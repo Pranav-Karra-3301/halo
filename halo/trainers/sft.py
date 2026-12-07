@@ -1,6 +1,7 @@
 """TRL's SFTTrainer under the trainer spine, with tree packing, router aux-loss weighting, the CP loss and its own loss
 metrics, folded across the world once per log."""
 
+import contextlib
 import inspect
 import logging
 from collections.abc import Callable, Mapping
@@ -170,9 +171,27 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
     def __init__(self, *args, **kwargs):
         ctor_cfg = get_ctor_config(args, kwargs, _CTOR_POSITIONS)
         raw_liger = getattr(ctor_cfg, "liger_kernel_config", None)
-        explicit_flce_off = isinstance(raw_liger, Mapping) and raw_liger.get("fused_linear_cross_entropy") is False
+        synth_liger = getattr(ctor_cfg, "_sft_synthesized_liger_config", None)
+        explicit_flce_off = (
+            isinstance(raw_liger, Mapping)
+            and raw_liger is not synth_liger
+            and raw_liger.get("fused_linear_cross_entropy") is False
+        )
         _replace_chunked_nll_loss_type(ctor_cfg)
         kwargs = self._init_distributed_config(kwargs, ctor_args=args, ctor_positions=_CTOR_POSITIONS)
+        if ctor_cfg is not None:
+            post_liger = getattr(ctor_cfg, "liger_kernel_config", None)
+            if explicit_flce_off:
+                if synth_liger is not None:
+                    with contextlib.suppress(AttributeError, TypeError):
+                        ctor_cfg._sft_synthesized_liger_config = None
+            elif (
+                post_liger is not raw_liger
+                and isinstance(post_liger, Mapping)
+                and post_liger.get("fused_linear_cross_entropy") is False
+            ):
+                with contextlib.suppress(AttributeError, TypeError):
+                    ctor_cfg._sft_synthesized_liger_config = post_liger
         collator = get_ctor_arg(args, kwargs, "data_collator", _CTOR_POSITIONS)
         reject_cp_packed_collator(collator, is_cp_mode=self.parallelism_config.is_cp_mode)
         args, kwargs, rows = _hand_trl_a_row_stand_in(args, kwargs)

@@ -556,10 +556,10 @@ def check_inkling2_fused_layer_kernels() -> None:
         torch.testing.assert_close(x_edge.grad, x_ref.grad, rtol=1e-5, atol=1e-5)
 
     # Native bf16 static-conv cancellation witness: compare fused fp32 accumulation against both exact fp64 and pinned
-    # Transformers 5.24's stock path (bf16 F.conv1d + fp32 residual add and 5^-0.5 scaling before bf16 cast). Fused
-    # forward matches exact fp64 (0.000873464) to the nearest bf16 value (0.0008735657, 0 ULP) and fused last-input dx
-    # matches exact fp64 (0.0), whereas stock bf16 conv1d cancels forward to 0.0 and leaves dx = -5.1975e-5 from the
-    # bf16-vs-fp32 residual backward rounding mismatch.
+    # Transformers 5.24's stock path (one shared x.float() cast feeding bf16 F.conv1d and fp32 residual add before
+    # 5^-0.5 scaling and bf16 cast). Fused forward matches exact fp64 (0.000873464) to the nearest bf16 value
+    # (0.0008735657, 0 ULP) and fused last-input dx matches exact fp64 (0.0), whereas stock bf16 conv1d cancels
+    # forward to 0.0 and leaves dx = -5.1975e-5 from the bf16-vs-fp32 residual backward rounding mismatch.
     x_can_f = torch.tensor([[[0.0], [0.0], [1.0], [1.0]]], device=DEV, dtype=torch.bfloat16, requires_grad=True)
     w_can_f = torch.tensor([[0.0, 0.0, 1.0 / 512.0, -1.0]], device=DEV, dtype=torch.bfloat16, requires_grad=True)
     y_can_f = fused_static_short_conv_k4(x_can_f, w_can_f)
@@ -567,8 +567,11 @@ def check_inkling2_fused_layer_kernels() -> None:
 
     x_can_s = x_can_f.detach().clone().requires_grad_(True)
     w_can_s = w_can_f.detach().clone().requires_grad_(True)
-    y_conv_s = F.conv1d(x_can_s.transpose(1, 2), w_can_s.unsqueeze(1), padding=3, groups=1)[:, :, :4].transpose(1, 2)
-    y_can_s = ((y_conv_s.float() + x_can_s.float()) * (5.0**-0.5)).to(torch.bfloat16)
+    x_can_s_fp32 = x_can_s.float()
+    y_conv_s = F.conv1d(x_can_s_fp32.to(w_can_s.dtype).transpose(1, 2), w_can_s.unsqueeze(1), padding=3, groups=1)[
+        :, :, :4
+    ].transpose(1, 2)
+    y_can_s = ((y_conv_s.float() + x_can_s_fp32) * (5.0**-0.5)).to(torch.bfloat16)
     y_can_s[0, 3, 0].backward()
 
     y_can_fp64_bf16 = torch.tensor((1.0 / 512.0) / math.sqrt(5.0), device=DEV, dtype=torch.bfloat16)
