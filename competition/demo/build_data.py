@@ -9,6 +9,7 @@ Wave 3 preview, Wave 3 official), and full-precision Modal list-rate calculation
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -81,18 +82,40 @@ def _validate_official_result(
     w3o: dict,
     w2: dict,
     *,
+    w3o_bytes: bytes,
     expected_head_sha: str,
     runner_json_path: Path | None,
     local_compare_provenance: bool,
 ) -> dict:
-    """Enforce Halo's kit result-block eligibility, workload/SHA binding, and scored runner provenance."""
+    """Enforce Halo's kit result-block eligibility, pinned workload/kit/shape/repeat/verdict integrity,
+    exact SHA consistency, and cryptographic runner.json sidecar provenance."""
     if not _FULL_SHA_RE.match(expected_head_sha):
         raise ValueError(f"--head-sha must be a full 40-hex commit SHA (got {expected_head_sha!r}).")
-    for field in ("row", "base_commit", "model", "gpu_name"):
+    for field in (
+        "row",
+        "base_commit",
+        "model",
+        "gpu_name",
+        "seed",
+        "config",
+        "data_sha256",
+        "steps",
+        "method",
+        "unit",
+    ):
         if w3o.get(field) != w2.get(field):
             raise ValueError(f"--w3-official {field}={w3o.get(field)!r} does not match Wave 2 {w2.get(field)!r}.")
     if problems := _result_block_problems(w3o):
         raise ValueError("--w3-official is not kit-eligible for a result block: " + "; ".join(problems))
+    w2_kit = w2.get("kit") or {}
+    w3_kit = w3o.get("kit") or {}
+    if set(w3_kit.keys()) != set(w2_kit.keys()):
+        raise ValueError("--w3-official kit file inventory does not match pinned base kit.")
+    for kpath, w2_sha in w2_kit.items():
+        w3_sha_pair = w3_kit.get(kpath) or {}
+        if w3_sha_pair.get("base") != w2_sha.get("base") or w3_sha_pair.get("head") != w2_sha.get("base"):
+            raise ValueError(f"--w3-official kit hash for {kpath!r} does not match pinned base commit.")
+
     verdict = w3o.get("verdict") or {}
     if verdict.get("pass") is not True:
         raise ValueError("--w3-official requires verdict.pass == true.")
@@ -109,9 +132,12 @@ def _validate_official_result(
     if w3o.get("kit_modified") is not False:
         raise ValueError("--w3-official requires kit_modified == false.")
     w3_sha = str(head.get("commit") or "")
+    top_head_sha = str(w3o.get("head_commit") or "")
     w2_sha = str((w2.get("head") or {}).get("commit") or "")
     if not _FULL_SHA_RE.match(w3_sha):
         raise ValueError(f"--w3-official head.commit must be a 40-hex SHA (got {w3_sha!r}).")
+    if top_head_sha and top_head_sha != w3_sha:
+        raise ValueError(f"--w3-official head_commit {top_head_sha!r} conflicts with head.commit {w3_sha!r}.")
     if w3_sha == w2_sha:
         raise ValueError(f"--w3-official head.commit {w3_sha!r} duplicates Wave 2 official ({w2_sha!r}).")
     if w3_sha != expected_head_sha:
@@ -126,23 +152,94 @@ def _validate_official_result(
         raise ValueError(
             f"--w3-official row_points {w3_logical_keys!r} do not match required logical row {w2_logical_keys!r}."
         )
-    by_key = {pt["key"]: pt for pt in (w3o.get("points") or [])}
+    w3_points = w3o.get("points") or []
+    by_key = {pt["key"]: pt for pt in w3_points}
+    if len(by_key) != len(w3_points):
+        raise ValueError("--w3-official contains duplicate point keys.")
+    referenced_keys: set[str] = set()
     for rp in w3_row_points:
-        measured = rp.get("measured")
+        req = str(rp.get("key") or "")
+        measured = str(rp.get("measured") or "")
         if measured not in by_key:
-            raise ValueError(f"--w3-official row_point {rp['key']!r} references missing measured point {measured!r}.")
+            raise ValueError(f"--w3-official row_point {req!r} references missing measured point {measured!r}.")
+        referenced_keys.add(measured)
+        req_seq, _, req_b = req.partition("x")
+        meas_seq, _, meas_b = measured.partition("x")
+        if not req_seq or meas_seq != req_seq or not meas_b.isdigit() or int(meas_b) < 1:
+            raise ValueError(f"--w3-official row_point {req!r} has invalid measured mapping {measured!r}.")
+        if req_b != "max" and meas_b != req_b:
+            raise ValueError(f"--w3-official fixed row_point {req!r} must map to {req!r}, got {measured!r}.")
+    if set(by_key.keys()) != referenced_keys:
+        raise ValueError("--w3-official points do not match the referenced row_points measured keys.")
 
+    required_checks = set(next((pt["checks"].keys() for pt in w2["points"] if pt.get("checks")), ()))
+    common_fit_pts: list[dict] = []
     for pt in by_key.values():
         if pt.get("fit_problems"):
             raise ValueError(f"--w3-official point {pt['key']!r} has fit_problems: {pt['fit_problems']!r}.")
-        if pt.get("base_fits") and pt.get("head_fits", pt.get("head_rate") is not None):
+        base_fits = bool(pt.get("base_fits"))
+        head_fits = bool(pt.get("head_fits", pt.get("head_rate") is not None))
+        if base_fits and not head_fits:
+            raise ValueError(f"--w3-official point {pt['key']!r} regressed to head OOM where base fits.")
+        if head_fits:
+            head_reps = pt.get("head_repeats") or []
+            if len(head_reps) < repeats or any(
+                not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0 for v in head_reps
+            ):
+                raise ValueError(
+                    f"--w3-official point {pt['key']!r} has invalid/short head_repeats (len={len(head_reps)}, expected >= {repeats})."
+                )
+            head_rate = pt.get("head_rate")
+            if not isinstance(head_rate, (int, float)) or abs(float(head_rate) - statistics.median(head_reps)) > 1e-2:
+                raise ValueError(f"--w3-official point {pt['key']!r} head_rate does not match median(head_repeats).")
+        if base_fits and head_fits:
+            base_reps = pt.get("base_repeats") or []
+            if len(base_reps) < repeats or any(
+                not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0 for v in base_reps
+            ):
+                raise ValueError(
+                    f"--w3-official point {pt['key']!r} has invalid/short base_repeats (len={len(base_reps)}, expected >= {repeats})."
+                )
+            base_rate = pt.get("base_rate")
+            head_rate = pt.get("head_rate")
+            speedup = pt.get("speedup")
+            if not (
+                isinstance(base_rate, (int, float))
+                and isinstance(head_rate, (int, float))
+                and isinstance(speedup, (int, float))
+            ):
+                raise ValueError(f"--w3-official common-fit point {pt['key']!r} is missing positive rates/speedup.")
+            if abs(float(base_rate) - statistics.median(base_reps)) > 1e-2:
+                raise ValueError(f"--w3-official point {pt['key']!r} base_rate does not match median(base_repeats).")
+            if abs(float(speedup) - (float(head_rate) / float(base_rate))) > 1e-3:
+                raise ValueError(f"--w3-official point {pt['key']!r} speedup does not match head_rate / base_rate.")
             checks = pt.get("checks")
-            if not isinstance(checks, dict) or not checks:
-                raise ValueError(f"--w3-official common-fit point {pt['key']!r} is missing its checks dict.")
+            if not isinstance(checks, dict) or not (required_checks <= set(checks.keys())):
+                missing_chk = sorted(required_checks - set(checks.keys() if isinstance(checks, dict) else ()))
+                raise ValueError(f"--w3-official point {pt['key']!r} is missing required check(s): {missing_chk}.")
             failed_checks = [k for k, v in checks.items() if not isinstance(v, dict) or v.get("pass") is not True]
             if failed_checks:
                 raise ValueError(f"--w3-official point {pt['key']!r} has failing check(s): {failed_checks}.")
+            common_fit_pts.append(pt)
 
+    if not common_fit_pts:
+        raise ValueError("--w3-official has zero common-fit points.")
+    exp_measured = len(common_fit_pts)
+    exp_outside_noise = sum(1 for pt in common_fit_pts if not pt.get("within_noise"))
+    exp_gain = _geomean([1.0 if pt.get("within_noise") else float(pt["speedup"]) for pt in common_fit_pts])
+    if int(verdict.get("points_measured") or 0) != exp_measured:
+        raise ValueError(
+            f"--w3-official verdict.points_measured={verdict.get('points_measured')} != recomputed {exp_measured}."
+        )
+    if int(verdict.get("points_outside_noise") or 0) != exp_outside_noise:
+        raise ValueError(
+            f"--w3-official verdict.points_outside_noise={verdict.get('points_outside_noise')} "
+            f"!= recomputed {exp_outside_noise}."
+        )
+    if abs(float(verdict.get("gain") or 0.0) - exp_gain) > 5e-4:
+        raise ValueError(f"--w3-official verdict.gain={verdict.get('gain')} != recomputed {exp_gain:.4f}.")
+
+    result_sha256 = hashlib.sha256(w3o_bytes).hexdigest()
     if runner_json_path is not None:
         if not runner_json_path.is_file():
             raise FileNotFoundError(f"--w3-runner-json not found: {runner_json_path}")
@@ -158,6 +255,11 @@ def _validate_official_result(
             )
         if meta.get("fresh_result") is not True:
             raise ValueError("runner.json requires fresh_result == true.")
+        if meta.get("result_sha256") != result_sha256:
+            raise ValueError(
+                f"runner.json result_sha256={meta.get('result_sha256')!r} does not match "
+                f"result.json sha256 {result_sha256!r}."
+            )
         if meta.get("delivery_mode") not in ("bundle", "repo"):
             raise ValueError(
                 f"runner.json delivery_mode={meta.get('delivery_mode')!r} is not clean ('bundle'/'repo')."
@@ -173,9 +275,10 @@ def _validate_official_result(
             "deliveryMode": meta["delivery_mode"],
             "modalTaskId": meta.get("modal_task_id", ""),
             "runnerSha256": meta.get("runner_sha256", ""),
+            "resultSha256": result_sha256,
         }
     if local_compare_provenance:
-        return {"source": "local_compare", "deliveryMode": "local_clean_checkout"}
+        return {"source": "local_compare", "deliveryMode": "local_clean_checkout", "resultSha256": result_sha256}
     raise ValueError(
         "--w3-official requires scored-run provenance: provide --w3-runner-json (or a sibling runner.json from "
         "modal_bench.py), or pass --local-compare-provenance for a direct single-node compare.py run."
@@ -200,9 +303,11 @@ def _row_point_roles(result: dict | None) -> tuple[set[str], set[str]]:
     return max_keys, fixed_keys
 
 
-def _series_entry(pt: dict | None, *, status: str, is_max: bool, is_fixed: bool) -> dict:
+def _series_entry(pt: dict | None, *, seq: int, batch: int, status: str, is_max: bool, is_fixed: bool) -> dict:
+    base_label = f"{seq // 1024}k x {batch}"
     if pt is None:
         return {
+            "label": base_label,
             "base": None,
             "head": None,
             "speedup": None,
@@ -228,7 +333,9 @@ def _series_entry(pt: dict | None, *, status: str, is_max: bool, is_fixed: bool)
     else:
         checks_passed = None
         checks_total = None
+    series_label = f"{base_label} (max)" if (is_max and not is_fixed) else base_label
     return {
+        "label": series_label,
         "base": _r(pt.get("base_rate")),
         "head": _r(pt.get("head_rate")),
         "speedup": _r(pt.get("speedup"), 4),
@@ -281,10 +388,12 @@ def build(
             sibling = w3_official_path.parent / "runner.json"
             if sibling.is_file():
                 resolved_runner = sibling
-        w3o = json.loads(w3_official_path.read_text())
+        w3o_bytes = w3_official_path.read_bytes()
+        w3o = json.loads(w3o_bytes.decode("utf-8"))
         w3o_provenance = _validate_official_result(
             w3o,
             w2,
+            w3o_bytes=w3o_bytes,
             expected_head_sha=current_head_sha,
             runner_json_path=resolved_runner,
             local_compare_provenance=local_compare_provenance,
@@ -299,8 +408,16 @@ def build(
     w3p_max, w3p_fixed = _row_point_roles(w3p)
     w3o_max, w3o_fixed = _row_point_roles(w3o)
 
-    w2_base_rates = [pt["base_rate"] for pt in w2["points"] if pt.get("base_fits") and pt.get("base_rate")]
-    w2_head_rates = [pt["head_rate"] for pt in w2["points"] if pt.get("base_fits") and pt.get("head_rate")]
+    w2_common = [
+        pt
+        for pt in w2["points"]
+        if pt.get("base_fits")
+        and pt.get("head_fits", pt.get("head_rate") is not None)
+        and pt.get("base_rate")
+        and pt.get("head_rate")
+    ]
+    w2_base_rates = [pt["base_rate"] for pt in w2_common]
+    w2_head_rates = [pt["head_rate"] for pt in w2_common]
     w2_base_gm = round(_geomean(w2_base_rates), 1)
     w2_head_gm = round(_geomean(w2_head_rates), 1)
     w2_gain = round(float(w2["verdict"]["gain"]), 4)
@@ -311,8 +428,16 @@ def build(
     w3o_ready = w3o is not None
     if w3o_ready:
         assert w3o is not None
-        w3o_base_rates = [pt["base_rate"] for pt in w3o["points"] if pt.get("base_fits") and pt.get("base_rate")]
-        w3o_head_rates = [pt["head_rate"] for pt in w3o["points"] if pt.get("base_fits") and pt.get("head_rate")]
+        w3o_common = [
+            pt
+            for pt in w3o["points"]
+            if pt.get("base_fits")
+            and pt.get("head_fits", pt.get("head_rate") is not None)
+            and pt.get("base_rate")
+            and pt.get("head_rate")
+        ]
+        w3o_base_rates = [pt["base_rate"] for pt in w3o_common]
+        w3o_head_rates = [pt["head_rate"] for pt in w3o_common]
         w3o_base_gm = round(_geomean(w3o_base_rates), 1)
         w3o_head_gm = round(_geomean(w3o_head_rates), 1)
         w3o_raw_gm_ratio = round(_geomean(w3o_head_rates) / _geomean(w3o_base_rates), 4)
@@ -342,21 +467,35 @@ def build(
     for key in all_keys:
         seq_str, batch_str = key.split("x")
         seq, batch = int(seq_str), int(batch_str)
-        label = f"{seq // 1024}k x {batch}" + (" (max)" if batch > 1 else "")
         points.append(
             {
                 "id": key,
-                "label": label,
+                "label": f"{seq // 1024}k x {batch}",
                 "seq": seq,
                 "batch": batch,
                 "w2": _series_entry(
-                    w2_by_key.get(key), status="official", is_max=key in w2_max, is_fixed=key in w2_fixed
+                    w2_by_key.get(key),
+                    seq=seq,
+                    batch=batch,
+                    status="official",
+                    is_max=key in w2_max,
+                    is_fixed=key in w2_fixed,
                 ),
                 "w3Preview": _series_entry(
-                    w3p_by_key.get(key), status="preview", is_max=key in w3p_max, is_fixed=key in w3p_fixed
+                    w3p_by_key.get(key),
+                    seq=seq,
+                    batch=batch,
+                    status="preview",
+                    is_max=key in w3p_max,
+                    is_fixed=key in w3p_fixed,
                 ),
                 "w3Official": _series_entry(
-                    w3o_by_key.get(key), status="official", is_max=key in w3o_max, is_fixed=key in w3o_fixed
+                    w3o_by_key.get(key),
+                    seq=seq,
+                    batch=batch,
+                    status="official",
+                    is_max=key in w3o_max,
+                    is_fixed=key in w3o_fixed,
                 ),
             }
         )
@@ -612,8 +751,8 @@ def build(
                 "impact": "Disabling slows 4k x 7 by +838.7 ms (+29.3%)",
                 "prScope": "PR 2: Token-major K=4 convs (unpacked + packed)",
                 "sensitive": "No",
-                "summary": "Runs causal K=4 depthwise convolutions directly on token-major [B, L, C] tensors with no transposes, fp32 input copies, or 4x unfold buffers, accumulating in fp32 rather than double-rounded bf16 conv1d. Packed fallbacks select valid taps via torch.where (immune to 0*Inf=NaN) and refuse explicit seq_idx or hooked/sharded weights.",
-                "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test (plus Inf-poison fallback regressions and a 64k forward/backward smoke check); finite grads on static, dynamic, and input weights.",
+                "summary": "Runs causal K=4 depthwise convolutions directly on token-major [B, L, C] tensors with no transposes, fp32 input copies, or 4x unfold buffers, accumulating in fp32 rather than double-rounded bf16 conv1d. Packed fallbacks select valid taps via torch.where (isolating forward outputs from prior-document Inf) and refuse explicit seq_idx or hooked/sharded weights.",
+                "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test, Inf-poison forward fallback regressions, native bf16 static-conv cancellation witness ([0,0,1,1] / [0,0,1/512,-1]), and a 64k forward/backward smoke check; finite grads on static, dynamic, and input weights.",
             },
             {
                 "id": "l2_clip",
@@ -632,8 +771,8 @@ def build(
                 "impact": "Microbenchmarked 16k full attn 4.70x | 4k x 7 full 1.95x | sliding 1.33x",
                 "prScope": "PR 4: Relative attention + Blackwell FA4 split",
                 "sensitive": "No",
-                "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart.",
-                "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.3 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto dispatch assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run).",
+                "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4 wired to selection.flash_attention_deterministic via configure_fa4_determinism_check, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart; warms single-rank CUDA SFT runs at DistributedSFTTrainer.__init__.",
+                "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.4 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run).",
             },
             {
                 "id": "gates",
@@ -643,7 +782,7 @@ def build(
                 "prScope": "PR 5: Fused decoder elementwise ops",
                 "sensitive": "No",
                 "summary": "Fuses sigmoid*attn_out, dual RMSNorm+cat, tanh message mixing, weighted RMSNorm+bf16 cast, and fp32/bf16 residual adds inside upstream-parameter-guarded decoder forwards while leaving every linear projection module intact for PEFT and FSDP2 hooks.",
-                "verification": "Independent unpatched upstream decoder-layer parity test across all 6 Inkling 2 / Loop classes (outputs, input grads, and parameter grads, pending GPU re-run); zero torch.distributed imports in halo/models/ (100% acyclic layer graph).",
+                "verification": "Independent unpatched upstream decoder-layer parity test across all 6 Inkling 2 / Loop classes (4 hybrid_sliding/hybrid Mini classes + 2 text classes asserted before numerical checks, covering outputs, input grads, and parameter grads, pending GPU re-run); zero torch.distributed imports in halo/models/ (100% acyclic layer graph).",
             },
             {
                 "id": "moe_glu",
@@ -653,7 +792,7 @@ def build(
                 "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
                 "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
                 "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-                "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.3 c233a1d1 re-run pending space-1).",
+                "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.4 34138a5d re-run pending space-1).",
             },
             {
                 "id": "frozen_ce",
@@ -662,8 +801,8 @@ def build(
                 "impact": "Combined stack cuts 4k x 7 VRAM 171.5 -> 90.3/90.7 GiB & unlocks 32k; compaction saves 42.3 ms (+1.5%)",
                 "prScope": "PR 7: Trainer frozen-head chunked CE",
                 "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
-                "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback, opts out via liger_kernel_config.fused_linear_cross_entropy=false). Compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting semantics while rejecting fp16 autocast on both bf16 and fp32 operands, handles leading -inf tiles, and computes shifted-logit Shannon entropy.",
-                "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.3 adds shared-param unequal-microbatch, fp16-autocast rejection, and leading -inf tile tests (pending GPU re-run).",
+                "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors user liger_kernel_config.fused_linear_cross_entropy=false before applier filtering). Compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast via shared supports_frozen_head_ce_operands, rejects non-long targets, propagates non-target NaNs while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
+                "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.4 adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, non-target NaN propagation, float-target rejection, and Liger opt-out tests (pending GPU re-run).",
             },
         ],
         # Every profile bar shows strictly CUDA kernel time (ms) so all 4 shapes share one apples-to-apples unit;
@@ -890,7 +1029,7 @@ if __name__ == "__main__":
         help="Path to modal_bench test_fanout JSON",
     )
     ap.add_argument("--out", type=Path, default=demo_dir / "data.js")
-    ap.add_argument("--head-sha", type=str, default="c233a1d1d4b28095e7fdf290107be042e043fc55")
+    ap.add_argument("--head-sha", type=str, default="34138a5d669027191948b8cd7f010c106369bbf1")
     args = ap.parse_args()
     build(
         w2_official_path=args.w2_official,

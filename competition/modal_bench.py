@@ -1,7 +1,7 @@
 """Portable Modal runner for Halo reference benchmarks, data prep, variance studies, and sharded tests.
 
 Requires Python 3.11.4+ (for ``tarfile.extractall(..., filter="data")``; Halo's host uses 3.12+)
-and ``modal>=1.0`` (for ``single_use_containers=True``).
+and ``modal>=1.3`` (for ``single_use_containers=True``).
 """
 
 from __future__ import annotations
@@ -19,9 +19,28 @@ import subprocess
 import sys
 import tarfile
 import time
+import uuid
 from pathlib import Path
 
 import modal
+
+
+def _require_modal_min_version(min_ver: tuple[int, int] = (1, 3)) -> None:
+    raw = str(getattr(modal, "__version__", "") or "")
+    parts: list[int] = []
+    for tok in raw.split("."):
+        m = re.match(r"^(\d+)", tok)
+        if not m:
+            break
+        parts.append(int(m.group(1)))
+    if len(parts) >= 2 and tuple(parts[:2]) < min_ver:
+        raise RuntimeError(
+            f"competition/modal_bench.py requires modal>={min_ver[0]}.{min_ver[1]} "
+            f"(for single_use_containers=True), found modal=={raw!r}; upgrade with: pip install -U 'modal>=1.3'"
+        )
+
+
+_require_modal_min_version()
 
 DEFAULT_BASE_COMMIT = "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
 UPSTREAM_REPO = "https://github.com/whitecircle/halo.git"
@@ -30,10 +49,10 @@ HALO_IMAGE_TAG = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 _RUN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _URL_CRED_RE = re.compile(r"(https?://)([^/@\s]+@)")
 _BEARER_CRED_RE = re.compile(r"(Authorization:\s*Bearer\s+|Bearer\s+)[^\s\"']+", re.IGNORECASE)
-_TOKEN_PREFIX_RE = re.compile(r"\b(ghp|gho|ghu|ghs|ghr|hf)_[A-Za-z0-9_]{16,}\b")
+_TOKEN_PREFIX_RE = re.compile(r"\b(github_pat|ghp|gho|ghu|ghs|ghr|hf)_[A-Za-z0-9_]{16,}\b")
 # Match sensitive file basenames only (never "token", which collides with tokenizer_*.py).
 _SECRET_BASENAME_RE = re.compile(
-    r"^(\.env(\.|$)|\.envrc$|\.netrc$|id_rsa(\.|$)|id_ed25519(\.|$))|"
+    r"^(\.env(\.|$)|\.envrc$|\.netrc$|\.pypirc$|\.npmrc$|id_rsa(\.|$)|id_ed25519(\.|$)|id_ecdsa(\.|$))|"
     r"\.(pem|key|p12|pfx)$|(^|[._-])(secret|credential)s?([._-]|$)",
     re.IGNORECASE,
 )
@@ -294,11 +313,10 @@ def _vol_data_root(base_commit: str) -> Path:
 
 
 def _stage_ref_root_local(base_commit: str, row_id: str, include_prep: bool) -> Path:
-    """Stage row reference data onto local ``/tmp/ref-root`` so kit hard links stay on one filesystem."""
+    """Stage row reference data strictly from the base-scoped Volume root onto ``/tmp/ref-root`` so kit hard links
+    stay on one filesystem and scored runs never inherit unscoped or another base's canonical data."""
     volume.reload()
     vol_root = _vol_data_root(base_commit)
-    # Fall back read-only to legacy un-scoped /mnt/halo/ref-data if base-scoped dir is empty (preserves warm cache).
-    legacy_root = Path("/mnt/halo/ref-data")
     vol_root.mkdir(parents=True, exist_ok=True)
     local_root = Path("/tmp/ref-root")
     if local_root.exists():
@@ -310,8 +328,6 @@ def _stage_ref_root_local(base_commit: str, row_id: str, include_prep: bool) -> 
         rel_paths.extend((Path("data") / "samples", Path("preparation"), Path("models")))
     for rel in rel_paths:
         src = vol_root / rel
-        if not src.exists() and (legacy_root / rel).exists():
-            src = legacy_root / rel
         if src.exists():
             shutil.copytree(src, local_root / rel, symlinks=True)
     return local_root
@@ -339,6 +355,20 @@ def _sync_ref_root_back(base_commit: str, local_root: Path, row_id: str, include
                     copied = True
     if copied:
         volume.commit()
+
+
+def _redact_logs_under(root: Path) -> None:
+    """Redact credentials in text ``*.log`` files under ``root`` before archiving or syncing."""
+    for path in sorted(root.rglob("*.log")):
+        if path.is_file() and path.stat().st_size <= 15 * 1024 * 1024:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+            redacted = _redact_text(raw)
+            if redacted != raw:
+                path.write_text(redacted, encoding="utf-8")
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
 
 
 def _pack_dir_tar(root: Path, max_file_mb: int = 15) -> bytes:
@@ -583,17 +613,28 @@ def _execute_remote(
     side: str = "head",
     allow_cross_container_resume: bool = False,
     return_log: bool = False,
+    require_data: bool = False,
 ) -> dict:
     t0 = time.monotonic()
     modal_task_id = os.environ.get("MODAL_TASK_ID", "")
+    invocation_id = uuid.uuid4().hex[:12]
     if action == "warm-cache":
         cached_repo = _ensure_cached_base_repo(base_commit)
         model_info = _warm_row_model_snapshot(cached_repo, base_commit, row_id)
+        volume.reload()
+        data_dir = _vol_data_root(base_commit) / "data" / row_id
+        data_present = data_dir.exists() and any(data_dir.iterdir())
+        if require_data and not data_present:
+            raise FileNotFoundError(
+                f"Base-scoped canonical data missing at {data_dir}; run --action data --base-commit {base_commit} first."
+            )
         return {
             "status": "ok",
             "base_commit": base_commit,
             "row_id": row_id,
             "model_warm": model_info,
+            "base_scoped_data_present": data_present,
+            "data_root": str(_vol_data_root(base_commit)),
             "modal_task_id": modal_task_id,
             "runner_sha256": runner_sha256,
             "wall_s": round(time.monotonic() - t0, 2),
@@ -638,7 +679,7 @@ def _execute_remote(
         if not cmd.strip():
             raise ValueError("--cmd is required for action=shell")
         proc = _run(["bash", "-lc", cmd], cwd=work, env=env, check=False, capture=True, stream=True)
-        out_text = proc.stdout or ""
+        out_text = _redact_text(proc.stdout or "")
         payload = {
             "status": "ok" if proc.returncode == 0 else "failed",
             "returncode": proc.returncode,
@@ -651,7 +692,7 @@ def _execute_remote(
             "summary_lines": _extract_test_summary(out_text),
         }
         if return_log:
-            # Gzip full output (zero character truncation) for faithful per-shard log retention.
+            # Gzip full redacted output (zero character truncation) for faithful per-shard log retention.
             payload["log_gz"] = gzip.compress(out_text.encode("utf-8"))
         return payload
 
@@ -697,6 +738,22 @@ def _execute_remote(
     else:
         local_out.mkdir(parents=True, exist_ok=True)
 
+    # Atomic claim marker for fresh non-resumed runs to surface concurrent same-run-name writers.
+    claim_file = vol_out / ".invocation_claim"
+    if not resume:
+        vol_out.mkdir(parents=True, exist_ok=True)
+        if not overwrite:
+            try:
+                with open(claim_file, "x", encoding="utf-8") as cf:
+                    cf.write(f"{invocation_id} {modal_task_id}\n")
+            except FileExistsError as exc:
+                raise FileExistsError(
+                    f"Concurrent writer already claimed {vol_out}; use a distinct --run-name or pass --overwrite."
+                ) from exc
+        else:
+            claim_file.write_text(f"{invocation_id} {modal_task_id}\n", encoding="utf-8")
+        volume.commit()
+
     def _write_runner_meta(meta: dict) -> None:
         text = json.dumps(meta, indent=2) + "\n"
         (local_out / "runner.json").write_text(text)
@@ -719,8 +776,7 @@ def _execute_remote(
         if point:
             measure_cmd += ["--point", point]
         proc = _run(measure_cmd, cwd=work, env=env, check=True, capture=True, stream=True)
-        if side == "base":
-            _sync_ref_root_back(base_commit, local_root, row_id, include_prep=include_prep)
+        _redact_logs_under(local_out)
         metrics = _parse_measure_output(proc.stdout or "")
         launch_json = next(local_out.rglob("launch.json"), None)
         if launch_json and launch_json.exists():
@@ -743,12 +799,14 @@ def _execute_remote(
             "row_id": row_id,
             "point": point,
             "base_commit": base_commit,
+            "data_root": str(_vol_data_root(base_commit)),
             "head_sha": head_sha,
             "expected_head_sha": expected_head_sha,
             "delivery_mode": delivery_mode,
             "uploaded_untracked_files": uploaded_untracked,
             "gpu": gpu_info,
             "modal_task_id": modal_task_id,
+            "invocation_id": invocation_id,
             "image": HALO_IMAGE_TAG,
             "runner_sha256": runner_sha256,
             "wall_s": time.monotonic() - t0,
@@ -793,21 +851,24 @@ def _execute_remote(
 
         result_file = local_out / "result.json"
         pre_mtime_ns = result_file.stat().st_mtime_ns if result_file.exists() else None
-        run_rc = 0
+        pre_sha = _file_sha256(result_file)
+        run_rc = 1
+        run_error = ""
         try:
             proc_run = _run(run_cmd, cwd=work, env=env, check=False, capture=False, stream=True)
             run_rc = proc_run.returncode
-        finally:
-            if vol_out.exists():
-                shutil.rmtree(vol_out)
-            vol_out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(local_out, vol_out, symlinks=True)
-            volume.commit()
+        except Exception as exc:
+            run_error = f"{type(exc).__name__}: {exc}"
 
-        fresh = result_file.exists() and (pre_mtime_ns is None or result_file.stat().st_mtime_ns > pre_mtime_ns)
+        _redact_logs_under(local_out)
+        post_sha = _file_sha256(result_file)
+        fresh = result_file.exists() and (
+            pre_mtime_ns is None or result_file.stat().st_mtime_ns > pre_mtime_ns or post_sha != pre_sha
+        )
         rj: dict | None = None
         report_text = ""
         report_rc = 1
+        diagnostic = bool(action == "compare" and allow_cross_container_resume)
         if fresh:
             try:
                 loaded = json.loads(result_file.read_text())
@@ -825,8 +886,17 @@ def _execute_remote(
             )
             report_rc = rep_proc.returncode
             report_text = rep_proc.stdout or ""
+            if diagnostic:
+                # Explicitly mark diagnostic reports and withhold an unmarked YAML result block from export.
+                cutoff = report_text.find("\nresult:\n")
+                summary_only = report_text[:cutoff] if cutoff != -1 else report_text
+                report_text = (
+                    "[DIAGNOSTIC CROSS-CONTAINER RESUME — NOT VALID FOR SCORING]\n"
+                    "(Manifest result block withheld; run a single-container compare for scored results.)\n\n"
+                    + summary_only.strip()
+                    + "\n"
+                )
             (local_out / "report.txt").write_text(report_text)
-            (vol_out / "report.txt").write_text(report_text)
 
         status, verdict_pass = _classify_compare_status(
             action=action,
@@ -841,30 +911,39 @@ def _execute_remote(
         meta = {
             "action": action,
             "status": status,
-            "diagnostic": bool(action == "compare" and allow_cross_container_resume),
+            "diagnostic": diagnostic,
             "row_id": row_id,
             "base_commit": base_commit,
+            "data_root": str(_vol_data_root(base_commit)),
             "run_returncode": run_rc,
+            "run_error": run_error,
             "report_returncode": report_rc,
             "verdict_pass": verdict_pass,
             "fresh_result": fresh,
+            "result_sha256": post_sha if fresh else "",
             "head_sha": head_sha,
             "expected_head_sha": expected_head_sha,
             "delivery_mode": delivery_mode,
             "uploaded_untracked_files": uploaded_untracked,
             "gpu": gpu_info,
             "modal_task_id": modal_task_id,
+            "invocation_id": invocation_id,
             "image": HALO_IMAGE_TAG,
             "runner_sha256": runner_sha256,
             "cross_container_resume": allow_cross_container_resume,
             "wall_s": time.monotonic() - t0,
         }
-        # Never keep or pack stale result.json/report.txt when execution failed without writing fresh output.
+        # Publish to the Volume ONLY after classification so failed/stale runs never commit old result.json/report.txt.
         if fresh:
+            if vol_out.exists():
+                shutil.rmtree(vol_out)
+            vol_out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(local_out, vol_out, symlinks=True)
             _write_runner_meta(meta)
             volume.commit()
             tar_payload = _pack_dir_tar(local_out)
         else:
+            vol_out.mkdir(parents=True, exist_ok=True)
             for stale_name in ("result.json", "report.txt"):
                 (vol_out / stale_name).unlink(missing_ok=True)
             _write_runner_meta(meta)
@@ -934,9 +1013,15 @@ def _bundle_local_worktree(
     ).stdout.strip()
     changed_tracked = _git_nul_paths(worktree, ["diff", "--name-only", "-z", base_commit])
     if not status:
-        secret_hits = sorted({rel for rel in changed_tracked if _is_secret_filename(rel)})
+        # Screen every path touched by any commit in the bundle range (catches secrets added then deleted).
+        bundle_history = _git_nul_paths(
+            worktree, ["log", "--name-only", "--pretty=format:", "-z", f"{base_commit}..HEAD"]
+        )
+        secret_hits = sorted({rel for rel in (*changed_tracked, *bundle_history) if _is_secret_filename(rel)})
         if secret_hits:
-            raise ValueError(f"Refusing to bundle potential secret file(s) changed since base: {secret_hits}.")
+            raise ValueError(
+                f"Refusing to bundle potential secret file(s) in {base_commit[:12]}..HEAD: {secret_hits}."
+            )
         if head_sha == base_commit:
             return b"", b"", b"", "bundle", base_commit, []
         bundle_path = Path(f"/tmp/halo-bundle-{os.getpid()}.bundle")
@@ -1097,22 +1182,41 @@ def main(
         dest = out_root / f"{resolved_run_name}_variance.json"
         if dest.exists() and not overwrite:
             raise FileExistsError(f"Output file {dest} already exists; pass --overwrite or a new --run-name.")
-        _emit("Warming shared Volume base-repo and model snapshot once via CPU16 before .spawn() fan-out...")
-        warm_res = run_cpu16.remote(action="warm-cache", run_name=f"{resolved_run_name}_warm", **common)
+        if repo and ref and not _FULL_SHA_RE.match(ref):
+            raise ValueError(
+                f"--action variance with --repo requires a pinned 40-hex commit SHA for --ref (got {ref!r}) so "
+                "parallel workers cannot fetch different commits."
+            )
+        _emit("Warming shared Volume base-repo, model snapshot, and verifying base-scoped data once via CPU16...")
+        warm_res = run_cpu16.remote(
+            action="warm-cache", run_name=f"{resolved_run_name}_warm", require_data=True, **common
+        )
         t_start = time.monotonic()
-        handles = [
-            (i, run_b200_isolated.spawn(action="measure", run_name=f"{resolved_run_name}_w{i}", **common))
-            for i in range(1, workers + 1)
-        ]
+        handles: list[tuple[int, object | None, str]] = []
+        for i in range(1, workers + 1):
+            try:
+                handles.append(
+                    (i, run_b200_isolated.spawn(action="measure", run_name=f"{resolved_run_name}_w{i}", **common), "")
+                )
+            except Exception as exc:
+                handles.append((i, None, f"spawn error: {exc}"))
         rates = []
         digests = set()
+        worker_shas = set()
         gpu_uuids = []
         task_ids = set()
         rows = []
         any_failed = False
-        for idx, h in handles:
+        for idx, h, spawn_err in handles:
+            if h is None:
+                any_failed = True
+                rows.append({"worker": idx, "status": "error", "error": spawn_err, "wall_s": 0.0})
+                continue
             try:
                 res = h.get()
+                st = str(res.get("status", "failed"))
+                if st != "ok":
+                    any_failed = True
                 m = res.get("metrics") or {}
                 rr = m.get("reference_result") or {}
                 lj = m.get("launch_json") or {}
@@ -1120,20 +1224,29 @@ def main(
                 digest = (
                     rr.get("batch_digests_sha256") or lj.get("batch_digests_sha256") or m.get("batch_digests_sha256")
                 )
+                w_sha = str(res.get("head_sha") or "")
                 if rate is not None:
                     rates.append(float(rate))
+                else:
+                    any_failed = True
                 if digest:
                     digests.add(str(digest))
+                else:
+                    any_failed = True
+                if w_sha:
+                    worker_shas.add(w_sha)
+                else:
+                    any_failed = True
                 gpu_uuids.append(res.get("gpu", ""))
                 if res.get("modal_task_id"):
                     task_ids.add(str(res["modal_task_id"]))
                 rows.append(
                     {
                         "worker": idx,
-                        "status": str(res.get("status", "ok")),
+                        "status": st,
                         "gpu": res.get("gpu", ""),
                         "modal_task_id": res.get("modal_task_id", ""),
-                        "head_sha": res.get("head_sha", ""),
+                        "head_sha": w_sha,
                         "delivery_mode": res.get("delivery_mode", delivery_mode),
                         "wall_s": round(float(res.get("wall_s", 0.0)), 2),
                         "rate_tok_s_gpu": rate,
@@ -1152,6 +1265,8 @@ def main(
             except Exception as exc:
                 any_failed = True
                 rows.append({"worker": idx, "status": "error", "error": str(exc), "wall_s": 0.0})
+        if len(worker_shas) != 1 or len(digests) != 1 or len(rates) != workers:
+            any_failed = True
         wall_total = time.monotonic() - t_start
         mean_r = statistics.mean(rates) if rates else math.nan
         std_r = statistics.stdev(rates) if len(rates) > 1 else 0.0
@@ -1164,6 +1279,7 @@ def main(
             "workers": workers,
             "single_use_containers": True,
             "delivery_mode": delivery_mode,
+            "unique_head_shas": sorted(worker_shas),
             "image": HALO_IMAGE_TAG,
             "runner_sha256": runner_hash,
             "warm_cache_s": warm_res.get("wall_s", 0.0),
@@ -1212,7 +1328,8 @@ def main(
                 "tests/cpu/trainers/test_sft_trainer_multi_document_rows.py "
                 "tests/cpu/trainers/test_sft_trl_loss_inputs.py "
                 "tests/cpu/kernels/test_clamped_glu_variants.py "
-                "tests/cpu/kernels/test_grouped_mm_backward.py",
+                "tests/cpu/kernels/test_grouped_mm_backward.py "
+                "tests/cpu/conventions/test_mutable_module_state_names.py",
             ),
             (
                 "cpu_conventions_hosted",
@@ -1232,8 +1349,7 @@ def main(
                 "tests/cpu/conventions/test_package_inits.py "
                 "tests/cpu/conventions/test_references_resolve.py "
                 "tests/cpu/conventions/test_sensitive_label.py "
-                "tests/cpu/conventions/test_test_conventions.py "
-                "tests/cpu/conventions/test_mutable_module_state_names.py",
+                "tests/cpu/conventions/test_test_conventions.py",
             ),
             ("gpu_residual_kernels", "b200x1", run_b200, "python tests/gpu/models/test_inkling2_block_residual.py"),
             (
@@ -1255,24 +1371,36 @@ def main(
                 "--family inkling2_loop",
             ),
         ]
-        handles = [
-            (
-                name,
-                hw,
-                shard_cmd,
-                fn.spawn(
+        handles_f: list[tuple[str, str, str, object | None, str]] = []
+        for name, hw, fn, shard_cmd in shards:
+            try:
+                h = fn.spawn(
                     action="shell",
                     run_name=f"{resolved_run_name}_{name}",
                     **{**common, "cmd": shard_cmd, "return_log": True},
-                ),
-            )
-            for name, hw, fn, shard_cmd in shards
-        ]
+                )
+                handles_f.append((name, hw, shard_cmd, h, ""))
+            except Exception as exc:
+                handles_f.append((name, hw, shard_cmd, None, f"Worker spawn error on shard {name}: {exc}"))
         logs_dir.mkdir(parents=True, exist_ok=True)
         rows = []
         any_failed = False
-        for name, hw, shard_cmd, h in handles:
+        for name, hw, shard_cmd, h, spawn_err in handles_f:
             log_file = logs_dir / f"{name}.log"
+            if h is None:
+                any_failed = True
+                log_file.write_text(spawn_err + "\n")
+                rows.append(
+                    {
+                        "shard": name,
+                        "hardware": hw,
+                        "status": "error",
+                        "error": spawn_err,
+                        "wall_s": 0.0,
+                        "log_file": str(log_file.relative_to(out_root)),
+                    }
+                )
+                continue
             try:
                 res = h.get()
                 wall_s = round(float(res.get("wall_s", 0.0)), 2)
@@ -1280,7 +1408,7 @@ def main(
                 if st != "ok":
                     any_failed = True
                 log_gz = res.get("log_gz") or b""
-                full_log = gzip.decompress(log_gz).decode("utf-8", errors="replace") if log_gz else ""
+                full_log = _redact_text(gzip.decompress(log_gz).decode("utf-8", errors="replace")) if log_gz else ""
                 log_file.write_text(full_log)
                 rows.append(
                     {

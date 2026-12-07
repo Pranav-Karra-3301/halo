@@ -294,7 +294,7 @@
         <span class="pill accent">opt-inkling · sft-step-time</span>
         <span class="pill">modal partner track</span>
         <span class="pill ok" id="verdictBadge">Wave 2 official: 2.2461× (7/7 checks PASS)</span>
-        <span class="pill warn" id="statusBadge">Wave 3.3 3-rep sweep paused (space-1 cap)</span>
+        <span class="pill warn" id="statusBadge">Wave 3.4 3-rep sweep paused (space-1 cap)</span>
       </div>
       <h1>Accelerating Inkling-2-Mini LoRA SFT on NVIDIA B200</h1>
       <p class="lead" id="heroLead">
@@ -302,7 +302,7 @@
         Machines' looped 48-call MoE model inside Halo — delivering a verified <strong>2.2461×</strong> 3-repeat gain
         with 7/7 checks passing on Wave 2 (<code>2caff3b5</code>). Wave 3 Blackwell Near+Far FA4, shifted-logit
         entropy, and packed K=4 convs were previewed on synthetic dirty snapshot <code>b7383ab2</code>; the hardened
-        Wave 3.3 code commit (<code>c233a1d1</code>) awaits its 3-repeat sweep.
+        Wave 3.4 code commit (<code>34138a5d</code>) awaits its 3-repeat sweep.
       </p>
       <div class="meta-line">
         <span>Team lead: <strong>@Pranav-Karra-3301</strong></span>
@@ -310,7 +310,7 @@
         <span>Base: <strong>4a6c0a60</strong></span>
         <span>Official W2 SHA: <strong id="w2ShaText">2caff3b5</strong></span>
         <span>W3 Preview (dirty): <strong id="w3pShaText">b7383ab2</strong></span>
-        <span>W3.3 Code SHA: <strong id="w3hShaText">c233a1d1</strong></span>
+        <span>W3.4 Code SHA: <strong id="w3hShaText">34138a5d</strong></span>
       </div>
     </div>
 
@@ -320,8 +320,11 @@
     <section id="benchmarks">
       <h2>1. Reference Benchmark Explorer (<code>inkling2-mini-sft-lora-1gpu</code>)</h2>
       <p class="section-desc">
-        All values are generated directly from committed raw JSON artifacts under <code>competition/artifacts/opt-inkling/</code>
-        via <code>python3 competition/demo/build_data.py</code>. Switch between independent series — verified 3-repeat official Wave 2
+        Benchmark explorer tables, variance study, and fan-out charts generate directly from committed raw JSON artifacts under
+        <code>competition/artifacts/opt-inkling/</code> via <code>python3 competition/demo/build_data.py</code> (with all 87 Wave 2 launch logs
+        archived in <code>wave2_launch_logs.tar.xz</code> and verbatim <code>1024×1</code> <code>PROOF</code> stdout in
+        <code>studies/inkling_w3_proof_1k_output.txt</code>); the 4-shape Wave 2 CUDA profiler slices, <code>4k×7</code> kernel ablations, and warm smoke pair
+        are transcribed from Modal development runs. Switch between independent series — verified 3-repeat official Wave 2
         (<code>2caff3b5</code>), non-judged 1-repeat Wave 3 preview (synthetic dirty snapshot <code>b7383ab2</code>), and Wave 3 official
         once landed — every ratio uses its own paired same-job base.
       </p>
@@ -485,7 +488,7 @@
         On <code>1024×1</code>, step-1 <code>grad_norm</code> moved from <code>0.789</code> (base Flex) to <code>0.537</code> (head).
         We compared unmodified base eager, unmodified base Flex, Wave 3 full, and Wave 3 without <code>frozen_head_loss</code>
         on released Mini with identical LoRA weights (<code>0.0</code> init diff) across 48 decoder calls (49,152 token-layer decisions).
-        Committed preview recordings under <code>studies/inkling_w3_preview_1024x1_{base,head}_recording.json</code> back step-1 and step-10 norms (<code>0.3021 → 0.4786</code>); first-update cosine metrics are transcribed from Modal dev logs pending Wave 3.3 archival.
+        Committed preview recordings under <code>studies/inkling_w3_preview_1024x1_{base,head}_recording.json</code> back step-1 (<code>0.7890 → 0.5369</code>) and step-10 (<code>0.3021 → 0.4786</code>) base → head grad norms, and <code>studies/inkling_w3_proof_1k_output.txt</code> archives the verbatim single-batch <code>PROOF</code> output lines (including <code>0.5213</code> grad cosine and <code>0.4244</code> update cosine).
       </p>
       <div class="card">
         <div class="proof-grid" id="proofCards"></div>
@@ -494,18 +497,18 @@
           <div>
             <h3>Independent Accuracy &amp; Isolation Oracles</h3>
             <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted);">
-              <li><strong>Near+Far FA4 vs historical oracle (<code>L=2,048</code>):</strong> relative L2 error roughly half of eager bf16 in the historical fp32-softmax oracle (<code>out 4.56e-3 vs 8.36e-3</code>, <code>dQ 6.31e-3 vs 1.34e-2</code>, <code>dRel 5.85e-3 vs 1.31e-2</code>); Wave 3.3 upgrades to pure fp64 softmax and required SM100+ positive/veto FA4 assertions (pending GPU re-run).</li>
-              <li><strong>200,058-vocab scaled + accum CE vs fp32:</strong> <code>dHidden</code> rel L2 <code>4.56e-3</code> vs base <code>4.40e-3</code>; shifted-logit Shannon entropy with <code>p &gt; 0</code> masking; leading <code>-inf</code> tile guard; bf16 autocast casting parity and fp16 autocast rejection on both bf16 and fp32 operands.</li>
-              <li><strong>Packed multi-doc K=4 isolation:</strong> bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test plus <code>Inf</code>-poison <code>torch.where</code> fallback regressions and a 64k smoke check; static fallback refuses <code>seq_idx</code> or hooked/sharded weights.</li>
-              <li><strong>Wave 3.3 hardening (<code>c233a1d1</code>):</strong> shared <code>cached_on_tensor</code> with <code>is_inference_mode_enabled()</code> guard (fixing ordinary-tensor inference-to-training reuse), 1D sink grid, canonical leaf <code>positions_restart</code> &amp; FA4 determinism helpers, independent unpatched upstream decoder parity across all 6 classes, and non-empty SFT activation logging.</li>
+              <li><strong>Near+Far FA4 vs historical oracle (<code>L=2,048</code>):</strong> relative L2 error roughly half of eager bf16 in the historical fp32-softmax oracle (<code>out 4.56e-3 vs 8.36e-3</code>, <code>dQ 6.31e-3 vs 1.34e-2</code>, <code>dRel 5.85e-3 vs 1.31e-2</code>); Wave 3.4 upgrades to pure fp64 softmax, required SM100+ positive/veto and batched <code>(2, E+1)</code> FA4 assertions, explicit GPU KV-cache growth assertions, and single-rank CUDA warm-up in <code>DistributedSFTTrainer.__init__</code> (pending GPU re-run).</li>
+              <li><strong>200,058-vocab scaled + accum CE vs fp32:</strong> <code>dHidden</code> rel L2 <code>4.56e-3</code> vs base <code>4.40e-3</code>; shifted-logit Shannon entropy with <code>(p != 0) &amp; z_valid</code> masking; non-target <code>NaN</code> propagation alongside leading <code>-inf</code> tile safety; <code>torch.long</code> target validation; user <code>liger_kernel_config.fused_linear_cross_entropy=false</code> opt-out; bf16 autocast casting parity and fp16 autocast rejection via shared <code>supports_frozen_head_ce_operands</code>.</li>
+              <li><strong>Packed multi-doc K=4 isolation:</strong> bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test plus <code>Inf</code>-poison forward-output fallback regressions, native bf16 static-conv cancellation witness (<code>[0,0,1,1]</code> / <code>[0,0,1/512,-1]</code>), and a 64k smoke check; static fallback refuses <code>seq_idx</code> or hooked/sharded weights.</li>
+              <li><strong>Wave 3.4 hardening (<code>34138a5d</code>):</strong> shared <code>cached_on_tensor</code> with <code>is_inference_mode_enabled()</code> guard, 1D sink grid, canonical leaf <code>positions_restart</code> &amp; <code>configure_fa4_determinism_check</code> wired to <code>selection.flash_attention_deterministic</code>, independent unpatched upstream decoder parity across all 6 classes (4 <code>hybrid_sliding</code>/<code>hybrid</code> Mini + 2 text), and deduplicated SFT miss/activation logging.</li>
             </ul>
           </div>
           <div>
             <h3>Conventions &amp; Multi-GPU Parity</h3>
             <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted);">
-              <li><strong>Local AST convention suites (Wave 3.3 <code>c233a1d1</code>):</strong> pinned <code>ruff==0.9.10</code> format/check clean, link check OK, voice scan 0 over limit, exact 14 CI-hosted stdlib suites from <code>.github/workflows/lint.yml</code> on Python 3.12 + locked <code>pytest==9.0.3</code> (<strong><code>185 passed, 4,023 subtests passed</code></strong>, acyclic module graph &amp; resolved references), plus 5 extra AST suites (<code>19 passed, 13 subtests</code>).</li>
+              <li><strong>Local AST convention suites (Wave 3.4 <code>34138a5d</code>):</strong> pinned <code>ruff==0.9.10</code> format/check clean, link check OK, voice scan 0 over limit, exact 14 CI-hosted stdlib suites from <code>.github/workflows/lint.yml</code> on Python 3.12 + locked <code>pytest==9.0.3</code> (<strong><code>185 passed, 4,023 subtests passed</code></strong>, acyclic module graph &amp; resolved references), plus 5 extra AST suites (<code>19 passed, 13 subtests</code>).</li>
               <li><strong>Modal 5-shard verification (reported provenance: Wave 3 <code>e5c8bcf5</code>):</strong> committed <code>studies/inkling_w3_test_fanout_v3_test_fanout.json</code> records <code>status: "ok"</code> on all 5 shards (<code>cpu_inkling_sft</code>, <code>cpu_conventions</code>, <code>gpu_residual_kernels</code>, <code>gpu_flex_and_glu</code>, <code>gpu_ep_etp_2gpu</code>); that earlier JSON did not record worker SHAs.</li>
-              <li><strong>Pending Wave 3.3 fan-out:</strong> re-running with the committed <code>modal_bench.py</code> once <code>space-1</code> re-enables will record per-shard <code>head_sha</code>, <code>summary_lines</code>, and full gzip-transferred logs for all CPU, GPU, EP=2/ETP=2, and synthetic frozen-bank suites.</li>
+              <li><strong>Pending Wave 3.4 fan-out:</strong> re-running with the committed <code>modal_bench.py</code> once <code>space-1</code> re-enables will record per-shard <code>head_sha</code>, <code>summary_lines</code>, and full gzip-transferred logs for all CPU, GPU, EP=2/ETP=2, and synthetic frozen-bank suites.</li>
             </ul>
           </div>
         </div>
@@ -598,7 +601,7 @@
           <button class="copy-btn" data-copy="cmdLocal" type="button">Copy</button>
           <pre id="cmdLocal"><code>python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1</code></pre>
         </div>
-        <h3>Modal Setup, Smoke Check &amp; Full Paired Sweep (<code>competition/modal_bench.py</code>, Python 3.11.4+, <code>modal&gt;=1.0</code>)</h3>
+        <h3>Modal Setup, Smoke Check &amp; Full Paired Sweep (<code>competition/modal_bench.py</code>, Python 3.11.4+, <code>modal&gt;=1.3</code>)</h3>
         <div class="cmd-box">
           <button class="copy-btn" data-copy="cmdModal" type="button">Copy</button>
           <pre id="cmdModal"><code># 1. Warm base repo + HF model snapshot and build base-scoped canonical datasets on CPU16:
@@ -609,7 +612,10 @@ modal run competition/modal_bench.py --worktree . --action data --run-name init_
 modal run competition/modal_bench.py --worktree . --action measure --point 4096x1 --run-name smoke_4k --out /tmp/halo_modal_out
 
 # 3. Full paired 3-repeat sweep on one B200 container from a published 40-hex fork commit:
-modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301/halo.git --ref &lt;published-40-hex-sha&gt; --action compare --repeats 3 --points all --run-name official_all12 --out /tmp/halo_modal_out</code></pre>
+modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301/halo.git --ref &lt;published-40-hex-sha&gt; --action compare --repeats 3 --points all --run-name official_all12 --out /tmp/halo_modal_out
+
+# 4. Promote the scored sweep into this demo bundle (verifies result_sha256 in sibling runner.json):
+python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/official_all12/compare/result.json --head-sha &lt;published-40-hex-sha&gt;</code></pre>
         </div>
         <h3 style="margin-top: 16px;">Third-Party Materials (Pinned Revisions)</h3>
         <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; color: var(--muted);">
@@ -629,7 +635,7 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
           <li><strong>Model scale &amp; EP4/EP8:</strong> Throughput measurements cover <code>Inkling-2-Mini</code> LoRA SFT at <code>EP=1</code> on one B200. Released <code>Inkling-2-Small</code> EP4/EP8 throughput, adapter reload parity, and online/environmental GRPO were not benchmarked on this single-GPU row; <code>test_lazy_load_inkling2_frozen.py</code> provides synthetic EP2 release-layout fixture coverage only. Small's packed frozen banks run through <code>frozen_banks.py</code>, so <code>grouped_mm.py</code>'s bf16 save elision applies to bf16 expert banks only.</li>
           <li><strong>Attention fast-path boundaries:</strong> Near+Far FA4 splitting requires Blackwell CUDA (SM100+), non-deterministic mode, <code>head_dim</code> in <code>{64, 128}</code> (width 256 stays on full FlexAttention), bf16/fp16, <code>length &gt; rel_extent</code>, and unpadded single-document <code>[1, seq]</code> <code>position_ids</code>. Padded batches use <code>split(1)</code>; packed full-attention rows use single-pass FlexAttention; KV-cache decode uses eager attention.</li>
           <li><strong>Frozen-head CE boundaries:</strong> Activates under <code>use_liger_kernel: true</code> on CUDA for a frozen, bias-free, unsharded, unhooked plain <code>nn.Linear</code> head (bf16/fp32, no fp16/TP/PP/aux-loss/multimodal/<code>return_dict=False</code>/logits-reading losses). Trainable heads and <code>liger_kernel_config.fused_linear_cross_entropy: false</code> take the standard path.</li>
-          <li><strong>Short-batch overhead &amp; pending Wave 3.3 sweep:</strong> With reentrant gradient checkpointing unchanged across 48 small-M MoE calls, launch latency, small-M grouped GEMMs, and host syncs dominate <code>1k×1</code> (<code>1.53×</code> W2 / <code>1.54×</code> W3 preview). Wave 3.3 code hardening (<code>c233a1d1</code>) passes all local checks and awaits <code>space-1</code> re-enablement for its <code>test-fanout</code> and official 3-repeat sweep.</li>
+          <li id="pendingLimitItem"><strong>Short-batch overhead &amp; pending Wave 3.4 sweep:</strong> With reentrant gradient checkpointing unchanged across 48 small-M MoE calls, launch latency, small-M grouped GEMMs, and host syncs dominate <code>1k×1</code> (<code>1.53×</code> W2 / <code>1.54×</code> W3 preview). Wave 3.4 code hardening (<code>34138a5d</code>) passes all local checks and awaits <code>space-1</code> re-enablement for its <code>test-fanout</code> and official 3-repeat sweep.</li>
         </ul>
       </div>
     </section>
@@ -668,8 +674,18 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
         statusBadge.className = "pill ok";
         statusBadge.textContent = `Wave 3 official: ${h.w3OfficialGain.toFixed(4)}× (${D.meta.wave3OfficialRepeats}-rep PASS)`;
         document.getElementById("heroLead").innerHTML =
-          `Modular Triton kernels, batched relative FlexAttention, Blackwell Near+Far FA4, and frozen-head chunked cross-entropy for Thinking Machines' looped 48-call MoE model inside Halo — delivering a verified <strong>${h.w3OfficialGain.toFixed(4)}×</strong> ${D.meta.wave3OfficialRepeats}-repeat gain (${h.w3OfficialChecksTotal}/${h.w3OfficialChecksTotal} checks PASS) on Wave 3 commit <code>${D.meta.wave3OfficialCommit.slice(0, 8)}</code>, advancing from Wave 2's <strong>${h.w2Gain.toFixed(4)}×</strong> (<code>${D.meta.wave2Commit.slice(0, 8)}</code>).`;
+          `Modular Triton kernels, batched relative FlexAttention, Blackwell Near+Far FA4, and frozen-head chunked cross-entropy for Thinking Machines' looped 48-call MoE model inside Halo — delivering a verified <strong>${h.w3OfficialGain.toFixed(4)}×</strong> ${D.meta.wave3OfficialRepeats}-repeat gain (${h.w3OfficialChecksTotal}/${h.w3OfficialChecksTotal} checks PASS) on Wave 3 commit <code>${D.meta.wave3OfficialCommit.slice(0, 8)}</code>, compared with Wave 2's <strong>${h.w2Gain.toFixed(4)}×</strong> (<code>${D.meta.wave2Commit.slice(0, 8)}</code>).`;
+        const pendingLimit = document.getElementById("pendingLimitItem");
+        if (pendingLimit) {
+          pendingLimit.innerHTML =
+            `<strong>Short-batch overhead:</strong> With reentrant gradient checkpointing unchanged across 48 small-M MoE calls, launch latency, small-M grouped GEMMs, and host syncs remain the main bottleneck at <code>1k×1</code>. Wave 3 commit <code>${D.meta.wave3OfficialCommit.slice(0, 8)}</code> has been measured with ${D.meta.wave3OfficialRepeats} interleaved repeats per side (<code>${h.w3OfficialGain.toFixed(4)}×</code>, ${h.w3OfficialPointsOutsideNoise}/${h.w3OfficialPointsMeasured} common-fit points outside noise).`;
+        }
       }
+      const w3OfficialKpiSub = D.meta.wave3OfficialReady
+        ? (h.w3OfficialPointsOutsideNoise < h.w3OfficialPointsMeasured
+            ? `kit noise-adjusted gain (${h.w3OfficialPointsOutsideNoise}/${h.w3OfficialPointsMeasured} outside noise; raw ${h.w3OfficialRawGeomeanRatio.toFixed(4)}×, ${fmt(h.w3OfficialBaseGeomean)} → ${fmt(h.w3OfficialHeadGeomean)} tok/s/GPU, ${D.meta.wave3OfficialCommit.slice(0, 8)})`
+            : `${fmt(h.w3OfficialBaseGeomean)} → ${fmt(h.w3OfficialHeadGeomean)} tok/s/GPU (${D.meta.wave3OfficialCommit.slice(0, 8)}, ${h.w3OfficialChecksTotal}/${h.w3OfficialChecksTotal} checks)`)
+        : "";
       const kpis = [
         {
           label: "Official 3-Rep Geomean (W2)",
@@ -695,7 +711,7 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
           ? {
               label: `Official ${D.meta.wave3OfficialRepeats}-Rep Wave 3`,
               val: `${h.w3OfficialGain.toFixed(4)}×`,
-              sub: `${fmt(h.w3OfficialBaseGeomean)} → ${fmt(h.w3OfficialHeadGeomean)} tok/s/GPU (${D.meta.wave3OfficialCommit.slice(0, 8)})`
+              sub: w3OfficialKpiSub
             }
           : {
               label: "W3 4-Pt Preview (Non-Judged)",
@@ -756,8 +772,9 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
 
         const getPair = p => {
           const s = p[curSeries];
+          const lbl = (s && s.label) ? s.label : p.label;
           if (!s || s.status === "unmeasured") {
-            return { b: null, h: null, sp: null, bG: null, hG: null, bW: null, hW: null, fitsBase: false, fitsHead: false, unmeas: true, st: "unmeasured (not in this run)" };
+            return { lbl, b: null, h: null, sp: null, bG: null, hG: null, bW: null, hW: null, fitsBase: false, fitsHead: false, unmeas: true, st: "unmeasured (not in this run)" };
           }
           const fitsBase = Boolean(s.fitsBase);
           const fitsHead = Boolean(s.fitsHead);
@@ -777,7 +794,7 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
             const wn = s.withinNoise === true ? " · within noise" : "";
             st = `${reps}-rep official PASS${chk}${wn}`;
           }
-          return { b: s.base, h: s.head, sp: s.speedup, bG: s.baseGib, hG: s.headGib, bW: s.baseWin, hW: s.headWin, fitsBase, fitsHead, unmeas: false, st };
+          return { lbl, b: s.base, h: s.head, sp: s.speedup, bG: s.baseGib, hG: s.headGib, bW: s.baseWin, hW: s.headWin, fitsBase, fitsHead, unmeas: false, st };
         };
 
         let maxVal = 1;
@@ -794,7 +811,7 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
           if (x.unmeas) {
             return `
               <div class="bar-row">
-                <div class="bar-label">${p.label}</div>
+                <div class="bar-label">${x.lbl}</div>
                 <div class="bar-tracks"><div class="bar-track"><div class="bar-fill" style="width:0%"></div></div></div>
                 <div class="bar-val">— (unmeasured)</div>
               </div>
@@ -803,7 +820,7 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
           if (!x.fitsBase && !x.fitsHead) {
             return `
               <div class="bar-row">
-                <div class="bar-label">${p.label}</div>
+                <div class="bar-label">${x.lbl}</div>
                 <div class="bar-tracks"><div class="bar-track"><div class="bar-fill" style="width:0%"></div></div></div>
                 <div class="bar-val"><strong>both OOM</strong></div>
               </div>
@@ -833,7 +850,7 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
           const pct = v => (v == null ? 0 : Math.max(2, (v / maxVal) * 100));
           return `
             <div class="bar-row">
-              <div class="bar-label">${p.label}</div>
+              <div class="bar-label">${x.lbl}</div>
               <div class="bar-tracks">
                 <div class="bar-track" title="Paired Base: ${bV == null ? 'OOM / —' : fmt(bV, 2)}"><div class="bar-fill" style="width:${pct(bV)}%;background:var(--base-bar)"></div></div>
                 <div class="bar-track" title="Head: ${hV == null ? 'OOM / —' : fmt(hV, 2)}"><div class="bar-fill" style="width:${pct(hV)}%;background:${headColor}"></div></div>
@@ -850,7 +867,7 @@ modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301
           const headOnly = !unmeas && !x.fitsBase && x.fitsHead;
           return `
             <tr class="${headOnly ? 'highlight-row' : ''}">
-              <td><code>${p.label}</code></td>
+              <td><code>${x.lbl}</code></td>
               <td class="num">${unmeas ? "—" : (x.fitsBase ? fmt(x.b) : "OOM")}</td>
               <td class="num"><strong>${unmeas ? "—" : (x.fitsHead ? fmt(x.h) : "OOM")}</strong></td>
               <td class="num"><strong>${unmeas ? "—" : (bothOom ? "both OOM" : (x.sp != null ? x.sp.toFixed(3) + "×" : (x.fitsHead ? "OOM → fit" : "head OOM")))}</strong></td>

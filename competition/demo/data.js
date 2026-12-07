@@ -17,7 +17,7 @@ window.OPT_INKLING_DATA = {
     "wave2Commit": "2caff3b52198a52878c2c2263340d87056f687b1",
     "wave3PreviewCommit": "b7383ab2aeeb48295597a87e359de9bf85437b8d",
     "wave3PreviewCommitNote": "Synthetic dirty-mode commit created by modal_bench.py prior to e5c8bcf5 (not in git history).",
-    "wave3HeadCommit": "c233a1d1d4b28095e7fdf290107be042e043fc55",
+    "wave3HeadCommit": "34138a5d669027191948b8cd7f010c106369bbf1",
     "wave3OfficialCommit": null,
     "wave3OfficialRepeats": null,
     "wave3OfficialProvenance": null,
@@ -69,6 +69,7 @@ window.OPT_INKLING_DATA = {
       "seq": 1024,
       "batch": 1,
       "w2": {
+        "label": "1k x 1",
         "base": 2212.2,
         "head": 3384.3,
         "speedup": 1.5298,
@@ -88,6 +89,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "1k x 1",
         "base": 2317.6,
         "head": 3575.8,
         "speedup": 1.5429,
@@ -107,6 +109,7 @@ window.OPT_INKLING_DATA = {
         "status": "preview"
       },
       "w3Official": {
+        "label": "1k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -128,10 +131,11 @@ window.OPT_INKLING_DATA = {
     },
     {
       "id": "1024x16",
-      "label": "1k x 16 (max)",
+      "label": "1k x 16",
       "seq": 1024,
       "batch": 16,
       "w2": {
+        "label": "1k x 16 (max)",
         "base": 3652.4,
         "head": 10726.8,
         "speedup": 2.9369,
@@ -151,6 +155,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "1k x 16 (max)",
         "base": 3662.0,
         "head": 11854.6,
         "speedup": 3.2372,
@@ -170,6 +175,7 @@ window.OPT_INKLING_DATA = {
         "status": "preview"
       },
       "w3Official": {
+        "label": "1k x 16",
         "base": null,
         "head": null,
         "speedup": null,
@@ -195,6 +201,7 @@ window.OPT_INKLING_DATA = {
       "seq": 2048,
       "batch": 1,
       "w2": {
+        "label": "2k x 1",
         "base": 3365.1,
         "head": 6253.8,
         "speedup": 1.8584,
@@ -214,6 +221,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "2k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -233,6 +241,7 @@ window.OPT_INKLING_DATA = {
         "status": "unmeasured"
       },
       "w3Official": {
+        "label": "2k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -254,10 +263,11 @@ window.OPT_INKLING_DATA = {
     },
     {
       "id": "2048x12",
-      "label": "2k x 12 (max)",
+      "label": "2k x 12",
       "seq": 2048,
       "batch": 12,
       "w2": {
+        "label": "2k x 12 (max)",
         "base": 3816.2,
         "head": 10595.0,
         "speedup": 2.7763,
@@ -277,6 +287,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "2k x 12",
         "base": null,
         "head": null,
         "speedup": null,
@@ -296,6 +307,7 @@ window.OPT_INKLING_DATA = {
         "status": "unmeasured"
       },
       "w3Official": {
+        "label": "2k x 12",
         "base": null,
         "head": null,
         "speedup": null,
@@ -321,6 +333,7 @@ window.OPT_INKLING_DATA = {
       "seq": 4096,
       "batch": 1,
       "w2": {
+        "label": "4k x 1",
         "base": 3787.2,
         "head": 8070.2,
         "speedup": 2.1309,
@@ -340,6 +353,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "4k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -359,6 +373,7 @@ window.OPT_INKLING_DATA = {
         "status": "unmeasured"
       },
       "w3Official": {
+        "label": "4k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -380,10 +395,11 @@ window.OPT_INKLING_DATA = {
     },
     {
       "id": "4096x7",
-      "label": "4k x 7 (max)",
+      "label": "4k x 7",
       "seq": 4096,
       "batch": 7,
       "w2": {
+        "label": "4k x 7 (max)",
         "base": 3922.0,
         "head": 10026.3,
         "speedup": 2.5564,
@@ -403,6 +419,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "4k x 7 (max)",
         "base": 3928.3,
         "head": 11357.5,
         "speedup": 2.8912,
@@ -422,6 +439,7 @@ window.OPT_INKLING_DATA = {
         "status": "preview"
       },
       "w3Official": {
+        "label": "4k x 7",
         "base": null,
         "head": null,
         "speedup": null,
@@ -447,6 +465,7 @@ window.OPT_INKLING_DATA = {
       "seq": 8192,
       "batch": 1,
       "w2": {
+        "label": "8k x 1",
         "base": 3831.4,
         "head": 8518.6,
         "speedup": 2.2234,
@@ -466,6 +485,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "8k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -485,6 +505,7 @@ window.OPT_INKLING_DATA = {
         "status": "unmeasured"
       },
       "w3Official": {
+        "label": "8k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -506,10 +527,11 @@ window.OPT_INKLING_DATA = {
     },
     {
       "id": "8192x3",
-      "label": "8k x 3 (max)",
+      "label": "8k x 3",
       "seq": 8192,
       "batch": 3,
       "w2": {
+        "label": "8k x 3 (max)",
         "base": 3874.0,
         "head": 9222.2,
         "speedup": 2.3805,
@@ -529,6 +551,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "8k x 3",
         "base": null,
         "head": null,
         "speedup": null,
@@ -548,6 +571,7 @@ window.OPT_INKLING_DATA = {
         "status": "unmeasured"
       },
       "w3Official": {
+        "label": "8k x 3",
         "base": null,
         "head": null,
         "speedup": null,
@@ -573,6 +597,7 @@ window.OPT_INKLING_DATA = {
       "seq": 16384,
       "batch": 1,
       "w2": {
+        "label": "16k x 1",
         "base": 3617.4,
         "head": 7873.8,
         "speedup": 2.1766,
@@ -592,6 +617,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "16k x 1",
         "base": 3612.1,
         "head": 10282.9,
         "speedup": 2.8468,
@@ -611,6 +637,7 @@ window.OPT_INKLING_DATA = {
         "status": "preview"
       },
       "w3Official": {
+        "label": "16k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -636,6 +663,7 @@ window.OPT_INKLING_DATA = {
       "seq": 32768,
       "batch": 1,
       "w2": {
+        "label": "32k x 1",
         "base": null,
         "head": 6427.1,
         "speedup": null,
@@ -655,6 +683,7 @@ window.OPT_INKLING_DATA = {
         "status": "official"
       },
       "w3Preview": {
+        "label": "32k x 1",
         "base": null,
         "head": 10087.9,
         "speedup": null,
@@ -674,6 +703,7 @@ window.OPT_INKLING_DATA = {
         "status": "preview"
       },
       "w3Official": {
+        "label": "32k x 1",
         "base": null,
         "head": null,
         "speedup": null,
@@ -712,8 +742,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Disabling slows 4k x 7 by +838.7 ms (+29.3%)",
       "prScope": "PR 2: Token-major K=4 convs (unpacked + packed)",
       "sensitive": "No",
-      "summary": "Runs causal K=4 depthwise convolutions directly on token-major [B, L, C] tensors with no transposes, fp32 input copies, or 4x unfold buffers, accumulating in fp32 rather than double-rounded bf16 conv1d. Packed fallbacks select valid taps via torch.where (immune to 0*Inf=NaN) and refuse explicit seq_idx or hooked/sharded weights.",
-      "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test (plus Inf-poison fallback regressions and a 64k forward/backward smoke check); finite grads on static, dynamic, and input weights."
+      "summary": "Runs causal K=4 depthwise convolutions directly on token-major [B, L, C] tensors with no transposes, fp32 input copies, or 4x unfold buffers, accumulating in fp32 rather than double-rounded bf16 conv1d. Packed fallbacks select valid taps via torch.where (isolating forward outputs from prior-document Inf) and refuse explicit seq_idx or hooked/sharded weights.",
+      "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test, Inf-poison forward fallback regressions, native bf16 static-conv cancellation witness ([0,0,1,1] / [0,0,1/512,-1]), and a 64k forward/backward smoke check; finite grads on static, dynamic, and input weights."
     },
     {
       "id": "l2_clip",
@@ -732,8 +762,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Microbenchmarked 16k full attn 4.70x | 4k x 7 full 1.95x | sliding 1.33x",
       "prScope": "PR 4: Relative attention + Blackwell FA4 split",
       "sensitive": "No",
-      "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart.",
-      "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.3 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto dispatch assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run)."
+      "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4 wired to selection.flash_attention_deterministic via configure_fa4_determinism_check, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart; warms single-rank CUDA SFT runs at DistributedSFTTrainer.__init__.",
+      "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.4 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run)."
     },
     {
       "id": "gates",
@@ -743,7 +773,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 5: Fused decoder elementwise ops",
       "sensitive": "No",
       "summary": "Fuses sigmoid*attn_out, dual RMSNorm+cat, tanh message mixing, weighted RMSNorm+bf16 cast, and fp32/bf16 residual adds inside upstream-parameter-guarded decoder forwards while leaving every linear projection module intact for PEFT and FSDP2 hooks.",
-      "verification": "Independent unpatched upstream decoder-layer parity test across all 6 Inkling 2 / Loop classes (outputs, input grads, and parameter grads, pending GPU re-run); zero torch.distributed imports in halo/models/ (100% acyclic layer graph)."
+      "verification": "Independent unpatched upstream decoder-layer parity test across all 6 Inkling 2 / Loop classes (4 hybrid_sliding/hybrid Mini classes + 2 text classes asserted before numerical checks, covering outputs, input grads, and parameter grads, pending GPU re-run); zero torch.distributed imports in halo/models/ (100% acyclic layer graph)."
     },
     {
       "id": "moe_glu",
@@ -753,7 +783,7 @@ window.OPT_INKLING_DATA = {
       "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
       "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
       "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.3 c233a1d1 re-run pending space-1)."
+      "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.4 34138a5d re-run pending space-1)."
     },
     {
       "id": "frozen_ce",
@@ -762,8 +792,8 @@ window.OPT_INKLING_DATA = {
       "impact": "Combined stack cuts 4k x 7 VRAM 171.5 -> 90.3/90.7 GiB & unlocks 32k; compaction saves 42.3 ms (+1.5%)",
       "prScope": "PR 7: Trainer frozen-head chunked CE",
       "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
-      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback, opts out via liger_kernel_config.fused_linear_cross_entropy=false). Compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting semantics while rejecting fp16 autocast on both bf16 and fp32 operands, handles leading -inf tiles, and computes shifted-logit Shannon entropy.",
-      "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.3 adds shared-param unequal-microbatch, fp16-autocast rejection, and leading -inf tile tests (pending GPU re-run)."
+      "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors user liger_kernel_config.fused_linear_cross_entropy=false before applier filtering). Compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast via shared supports_frozen_head_ce_operands, rejects non-long targets, propagates non-target NaNs while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
+      "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.4 adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, non-target NaN propagation, float-target rejection, and Liger opt-out tests (pending GPU re-run)."
     }
   ],
   "profiles": {
