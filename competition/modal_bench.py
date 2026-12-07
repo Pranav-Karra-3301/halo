@@ -26,16 +26,11 @@ import modal
 
 
 def _require_modal_min_version(min_ver: tuple[int, int] = (1, 3)) -> None:
-    raw = str(getattr(modal, "__version__", "") or "")
-    parts: list[int] = []
-    for tok in raw.split("."):
-        m = re.match(r"^(\d+)", tok)
-        if not m:
-            break
-        parts.append(int(m.group(1)))
-    if len(parts) < 2 or tuple(parts[:2]) < min_ver:
+    raw = str(getattr(modal, "__version__", "") or "").strip()
+    m = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?(?:\.post\d+)?", raw)
+    if not m or (int(m.group(1)), int(m.group(2))) < min_ver:
         raise RuntimeError(
-            f"competition/modal_bench.py requires modal>={min_ver[0]}.{min_ver[1]} "
+            f"competition/modal_bench.py requires final release modal>={min_ver[0]}.{min_ver[1]} "
             f"(for single_use_containers=True), found modal=={raw!r}; upgrade with: pip install -U 'modal>=1.3'"
         )
 
@@ -56,8 +51,9 @@ _SECRET_BASENAME_RE = re.compile(
     r"\.(pem|key|p12|pfx)$|(^|[._-])(secret|credential)s?([._-]|$)",
     re.IGNORECASE,
 )
-_FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_FULL_SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+_SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_POINT_RE = re.compile(r"\A(\d+)x(\d+|max)\Z")
 
 # Modal published per-second list rates as of 2026-12-07 (https://modal.com/pricing):
 # B200 $0.002081/s ($7.4916/GPU-h), CPU $0.0000131/core-s, RAM $0.00000222/GiB-s.
@@ -175,11 +171,11 @@ def _run(
     proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True)
     out_clean = _redact_text(proc.stdout or "")
     err_clean = _redact_text(proc.stderr or "")
-    if out_clean:
-        _emit(out_clean)
-    if err_clean:
-        _emit(err_clean)
     if check and proc.returncode != 0:
+        if out_clean:
+            _emit(out_clean)
+        if err_clean:
+            _emit(err_clean)
         raise RuntimeError(f"Command failed ({proc.returncode}): {safe}")
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout=out_clean, stderr=err_clean)
 
@@ -385,24 +381,25 @@ def _redact_logs_under(root: Path) -> None:
 
 
 def _verify_canonical_data_dir(data_dir: Path, *, point: str = "") -> list[str]:
-    """Verify that base-scoped canonical data under ``data_dir`` contains valid ``canonical.jsonl`` + matching
+    """Verify that base-scoped canonical data under ``data_dir`` contains non-empty ``canonical.jsonl`` + matching
     ``canonical.jsonl.sha256`` sidecars (and specifically covers ``point`` when given). Returns verified length dirs."""
     if not data_dir.is_dir():
         return []
     req_seq = ""
-    if point and "x" in point:
-        seq_part = point.split("x", 1)[0]
-        if seq_part.isdigit():
-            req_seq = f"s{seq_part}"
+    if point:
+        pm = _POINT_RE.fullmatch(point.strip())
+        if not pm:
+            return []
+        req_seq = f"s{pm.group(1)}"
     candidates = [data_dir / req_seq] if req_seq else sorted(p for p in data_dir.iterdir() if p.is_dir())
     verified: list[str] = []
     for sub in candidates:
         canonical = sub / "canonical.jsonl"
         sha_file = sub / "canonical.jsonl.sha256"
-        if not (canonical.is_file() and sha_file.is_file()):
+        if not (canonical.is_file() and canonical.stat().st_size > 0 and sha_file.is_file()):
             continue
         recorded = sha_file.read_text(encoding="utf-8", errors="replace").split()
-        if not recorded or not _SHA256_HEX_RE.match(recorded[0]):
+        if not recorded or not _SHA256_HEX_RE.fullmatch(recorded[0]):
             continue
         actual = hashlib.sha256()
         with canonical.open("rb") as fh:
@@ -777,16 +774,41 @@ def _execute_remote(
         shutil.rmtree(local_out)
     subdir = _output_subdir(action, allow_cross_container_resume)
     shared_vol_out = Path(f"/mnt/halo/ref-results/{run_name}/{subdir}")
-    # Non-resumed invocations publish into a unique per-invocation directory so concurrent Modal Volume v2
-    # containers never clobber each other under last-write-wins semantics.
-    vol_out = shared_vol_out if resume else (shared_vol_out / f"inv_{invocation_id}")
+    # Every invocation publishes into its own unique inv_<id> directory so concurrent Modal Volume v2 containers
+    # never clobber each other under last-write-wins semantics.
+    vol_out = shared_vol_out / f"inv_{invocation_id}"
     volume.reload()
     if not resume and not overwrite and shared_vol_out.exists() and any(shared_vol_out.iterdir()):
         raise FileExistsError(
             f"Remote Volume directory {shared_vol_out} already exists; pass --overwrite or a new --run-name."
         )
-    if resume and shared_vol_out.exists():
-        shutil.copytree(shared_vol_out, local_out, symlinks=True)
+    if resume:
+        # Hydrate top-level kit state directly from the newest prior inv_* folder (or legacy top-level shared_vol_out).
+        resume_src: Path | None = None
+        if shared_vol_out.exists():
+            inv_dirs = [
+                p
+                for p in shared_vol_out.iterdir()
+                if p.is_dir() and p.name.startswith("inv_") and any(c.name != "runner.json" for c in p.iterdir())
+            ]
+            if inv_dirs:
+                inv_dirs.sort(
+                    key=lambda p: (
+                        (p / "runner.json").stat().st_mtime_ns
+                        if (p / "runner.json").is_file()
+                        else p.stat().st_mtime_ns,
+                        p.name,
+                    ),
+                    reverse=True,
+                )
+                resume_src = inv_dirs[0]
+            elif any(p.name != "" and not p.name.startswith("inv_") for p in shared_vol_out.iterdir()):
+                resume_src = shared_vol_out
+        if resume_src is None:
+            raise FileNotFoundError(
+                f"--resume requested for {shared_vol_out}, but no prior invocation directory exists to resume from."
+            )
+        shutil.copytree(resume_src, local_out, symlinks=True)
     else:
         local_out.mkdir(parents=True, exist_ok=True)
 
@@ -951,7 +973,7 @@ def _execute_remote(
             allow_cross_container_resume=allow_cross_container_resume,
             expected_head_sha=expected_head_sha,
         )
-        publish_artifacts = status in ("ok", "preview_ok", "diagnostic_ok")
+        publish_artifacts = status in ("ok", "preview_complete", "diagnostic_ok")
 
         meta = {
             "action": action,
@@ -1048,7 +1070,7 @@ def _git_nul_paths(worktree: Path, args: list[str]) -> list[str]:
 
 
 def _bundle_local_worktree(
-    worktree: Path, base_commit: str, *, allow_dirty: bool
+    worktree: Path, base_commit: str, *, allow_dirty: bool, action_name: str = "compare"
 ) -> tuple[bytes, bytes, bytes, str, str, list[str]]:
     """Package a local checkout as an exact git bundle (clean) or dirty patch+tar, failing loudly on secret files
     in both clean bundles and dirty trees. Returns ``(patch, untracked_tar, bundle, mode, expected_sha, untracked)``."""
@@ -1085,8 +1107,8 @@ def _bundle_local_worktree(
 
     if not allow_dirty:
         raise ValueError(
-            "Scored --action compare requires a clean committed worktree (or --repo/--ref); "
-            "commit or stash uncommitted changes before running compare."
+            f"--action {action_name} requires a clean committed worktree (or --repo/--ref); "
+            f"commit or stash uncommitted changes before running {action_name}."
         )
 
     untracked = _git_nul_paths(worktree, ["ls-files", "--others", "--exclude-standard", "-z"])
@@ -1177,7 +1199,9 @@ def main(
                 delivery_mode,
                 expected_head_sha,
                 uploaded_untracked,
-            ) = _bundle_local_worktree(wt, base_commit, allow_dirty=(action not in ("compare", "variance")))
+            ) = _bundle_local_worktree(
+                wt, base_commit, allow_dirty=(action not in ("compare", "variance")), action_name=action
+            )
             if delivery_mode == "bundle":
                 _emit(f"Bundled {len(git_bundle)} bytes exact git bundle from {wt} (sha={expected_head_sha[:12]})")
             else:
@@ -1275,32 +1299,57 @@ def main(
                 m = res.get("metrics") or {}
                 rr = m.get("reference_result") or {}
                 lj = m.get("launch_json") or {}
-                rate = rr.get("tokens_per_second_per_gpu") or rr.get("rate") or lj.get("rate") or m.get("tokens_per_s")
-                digest = (
-                    rr.get("batch_digests_sha256") or lj.get("batch_digests_sha256") or m.get("batch_digests_sha256")
+                rate = next(
+                    (
+                        v
+                        for v in (
+                            rr.get("tokens_per_second_per_gpu"),
+                            rr.get("rate"),
+                            lj.get("rate"),
+                            m.get("tokens_per_s"),
+                        )
+                        if v is not None
+                    ),
+                    None,
+                )
+                digest = next(
+                    (
+                        v
+                        for v in (
+                            rr.get("batch_digests_sha256"),
+                            lj.get("batch_digests_sha256"),
+                            m.get("batch_digests_sha256"),
+                        )
+                        if v is not None
+                    ),
+                    None,
                 )
                 w_sha = str(res.get("head_sha") or "")
-                try:
-                    rate_f = float(rate) if rate is not None else math.nan
-                except (TypeError, ValueError):
+                if isinstance(rate, bool) or rate is None:
                     rate_f = math.nan
+                else:
+                    try:
+                        rate_f = float(rate)
+                    except (TypeError, ValueError):
+                        rate_f = math.nan
                 if math.isfinite(rate_f) and rate_f > 0.0:
                     rates.append(rate_f)
                 else:
                     any_failed = True
-                digest_s = str(digest or "")
-                if _SHA256_HEX_RE.match(digest_s):
+                digest_s = digest if isinstance(digest, str) else ""
+                if _SHA256_HEX_RE.fullmatch(digest_s):
                     digests.add(digest_s)
                 else:
                     any_failed = True
-                if _FULL_SHA_RE.match(w_sha) and w_sha == target_sha:
+                if _FULL_SHA_RE.fullmatch(w_sha) and w_sha == target_sha:
                     worker_shas.add(w_sha)
                 else:
                     if w_sha:
                         worker_shas.add(w_sha)
                     any_failed = True
                 gpu_uuids.append(res.get("gpu", ""))
-                tid = str(res.get("modal_task_id") or "")
+                raw_tid = res.get("modal_task_id")
+                tid = raw_tid.strip() if isinstance(raw_tid, str) else ""
                 if tid:
                     task_ids.add(tid)
                 else:
@@ -1455,7 +1504,9 @@ def main(
                 )
                 handles_f.append((name, hw, shard_cmd, h, ""))
             except Exception as exc:
-                handles_f.append((name, hw, shard_cmd, None, f"Worker spawn error on shard {name}: {exc}"))
+                handles_f.append(
+                    (name, hw, shard_cmd, None, _redact_text(f"Worker spawn error on shard {name}: {exc}"))
+                )
         logs_dir.mkdir(parents=True, exist_ok=True)
         rows = []
         any_failed = False
@@ -1504,7 +1555,7 @@ def main(
                 )
             except Exception as exc:
                 any_failed = True
-                err_text = f"Worker transport/execution error on shard {name}: {exc}\n"
+                err_text = _redact_text(f"Worker transport/execution error on shard {name}: {exc}\n")
                 log_file.write_text(err_text)
                 rows.append(
                     {

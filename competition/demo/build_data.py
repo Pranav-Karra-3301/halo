@@ -45,13 +45,26 @@ def _geomean(vals: list[float]) -> float:
     return math.exp(sum(math.log(v) for v in vals) / len(vals))
 
 
-# Mirror scripts/benchmarks/reference/judging.py:35-82 so official validation matches the pinned kit exactly.
+# Mirror scripts/benchmarks/reference/judging.py:35-82 and launching.py:342 so official validation matches the pinned kit.
 _KIT_NOISE_MARGIN = 0.01
 _KIT_NOISE_DEVIATIONS = 4
+_KIT_MAX_BATCH_PROBES = 6
+
+
+def _assert_all_finite(obj: object, path: str = "$") -> None:
+    """Reject any non-finite float (including overflowed literals like ``1e309``) anywhere in a JSON payload."""
+    if isinstance(obj, float) and not math.isfinite(obj):
+        raise ValueError(f"non-finite numeric value at {path}")
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            _assert_all_finite(v, f"{path}.{k}")
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            _assert_all_finite(v, f"{path}[{i}]")
 
 
 def _loads_strict_json(raw: str | bytes) -> dict:
-    """Parse JSON while rejecting duplicate object keys and NaN/Infinity constants."""
+    """Parse JSON while rejecting duplicate object keys, NaN/Infinity constants, and overflowed non-finite floats."""
 
     def _no_dupes(pairs: list[tuple[str, object]]) -> dict:
         out: dict = {}
@@ -68,7 +81,65 @@ def _loads_strict_json(raw: str | bytes) -> dict:
     parsed = json.loads(text, object_pairs_hook=_no_dupes, parse_constant=_reject_const)
     if not isinstance(parsed, dict):
         raise ValueError("expected top-level JSON object")
+    _assert_all_finite(parsed)
     return parsed
+
+
+def _replay_max_batch_probes(
+    probes: list, *, seq: int, max_batch_tokens: int, max_probes: int = _KIT_MAX_BATCH_PROBES
+) -> int:
+    """Replay ``scripts/benchmarks/reference/launching.py:search_max_batch`` step-by-step against ``probes``,
+    raising ``ValueError`` on any truncated, reordered, or extra probe sequence. Returns the exact ``found`` batch."""
+    limit = max_batch_tokens // seq
+    cursor = 0
+    seen_dirs: set[str] = set()
+
+    def _consume(expected_batch: int) -> bool:
+        nonlocal cursor
+        if cursor >= len(probes):
+            raise ValueError(
+                f"--w3-official max_batch seq={seq} probe sequence truncated before batch={expected_batch}."
+            )
+        entry = probes[cursor]
+        cursor += 1
+        if not isinstance(entry, dict) or entry.get("batch") != expected_batch or isinstance(entry.get("batch"), bool):
+            raise ValueError(
+                f"--w3-official max_batch seq={seq} probe #{cursor} has batch={entry.get('batch') if isinstance(entry, dict) else entry!r}, expected {expected_batch}."
+            )
+        outcome = entry.get("outcome")
+        if outcome not in ("fits", "does not fit"):
+            raise ValueError(f"--w3-official max_batch seq={seq} probe #{cursor} has invalid outcome={outcome!r}.")
+        pdir = entry.get("dir")
+        if not isinstance(pdir, str) or not pdir.strip() or pdir in seen_dirs:
+            raise ValueError(
+                f"--w3-official max_batch seq={seq} probe #{cursor} has missing or duplicate dir={pdir!r}."
+            )
+        seen_dirs.add(pdir)
+        return outcome == "fits"
+
+    if not _consume(1):
+        if cursor != len(probes):
+            raise ValueError(
+                f"--w3-official max_batch seq={seq} has {len(probes) - cursor} extra probe(s) after batch=1 OOM."
+            )
+        return 0
+    used, low, high = 1, 1, limit + 1
+    while low * 2 < high and used < max_probes:
+        used += 1
+        if _consume(low * 2):
+            low *= 2
+        else:
+            high = low * 2
+    while high - low > 1 and used < max_probes:
+        used += 1
+        middle = (low + high) // 2
+        if _consume(middle):
+            low = middle
+        else:
+            high = middle
+    if cursor != len(probes):
+        raise ValueError(f"--w3-official max_batch seq={seq} has {len(probes) - cursor} extra probe(s).")
+    return low
 
 
 def _is_finite_pos(val: object) -> bool:
@@ -171,7 +242,7 @@ def _validate_official_result(
     head = w3o.get("head") or {}
     if head.get("modified") is not False:
         raise ValueError("--w3-official requires head.modified == false.")
-    if w3o.get("head_changed_during_run") is True:
+    if w3o.get("head_changed_during_run") is not False:
         raise ValueError("--w3-official requires head_changed_during_run == false.")
     if w3o.get("kit_modified") is not False:
         raise ValueError("--w3-official requires kit_modified == false.")
@@ -219,12 +290,11 @@ def _validate_official_result(
         probes = mb.get("probes")
         if not isinstance(probes, list) or not probes:
             raise ValueError(f"--w3-official max_batch seq={seq} has empty probes.")
-        fitted = [int(p["batch"]) for p in probes if isinstance(p, dict) and p.get("outcome") == "fits"]
-        exp_found = max(fitted) if fitted else 0
+        exp_found = _replay_max_batch_probes(probes, seq=seq, max_batch_tokens=pinned_cap)
         found = mb.get("found")
         if not isinstance(found, int) or isinstance(found, bool) or found != exp_found:
             raise ValueError(
-                f"--w3-official max_batch seq={seq} found={found!r} does not match probe history ({exp_found})."
+                f"--w3-official max_batch seq={seq} found={found!r} does not match replayed probe history ({exp_found})."
             )
         if found * seq > pinned_cap:
             raise ValueError(f"--w3-official max_batch seq={seq} found={found} exceeds max_batch_tokens={pinned_cap}.")
@@ -258,23 +328,43 @@ def _validate_official_result(
     for pt in by_key.values():
         if pt.get("fit_problems"):
             raise ValueError(f"--w3-official point {pt['key']!r} has fit_problems: {pt['fit_problems']!r}.")
-        base_fits = bool(pt.get("base_fits"))
-        head_fits = bool(pt.get("head_fits", pt.get("head_rate") is not None))
+        base_fits = pt.get("base_fits")
+        head_fits = pt.get("head_fits")
+        if not isinstance(base_fits, bool) or not isinstance(head_fits, bool):
+            raise ValueError(
+                f"--w3-official point {pt['key']!r} requires boolean base_fits/head_fits "
+                f"(got {base_fits!r}/{head_fits!r})."
+            )
         if base_fits and not head_fits:
             raise ValueError(f"--w3-official point {pt['key']!r} regressed to head OOM where base fits.")
+        if not base_fits and (pt.get("base_launches") or pt.get("base_repeats") or pt.get("base_rate") is not None):
+            raise ValueError(
+                f"--w3-official point {pt['key']!r} marks base_fits=false despite recording base launch/rate data."
+            )
+        if not head_fits and (pt.get("head_launches") or pt.get("head_repeats") or pt.get("head_rate") is not None):
+            raise ValueError(
+                f"--w3-official point {pt['key']!r} marks head_fits=false despite recording head launch/rate data."
+            )
         if head_fits:
             head_reps = pt.get("head_repeats") or []
-            if len(head_reps) < repeats or any(not _is_finite_pos(v) for v in head_reps):
+            if len(head_reps) != repeats or any(not _is_finite_pos(v) for v in head_reps):
                 raise ValueError(
-                    f"--w3-official point {pt['key']!r} has invalid/short head_repeats (len={len(head_reps)}, expected >= {repeats})."
+                    f"--w3-official point {pt['key']!r} has invalid head_repeats (len={len(head_reps)}, expected {repeats})."
                 )
             head_launches = pt.get("head_launches") or []
-            if len(head_launches) < repeats:
+            if len(head_launches) != repeats:
                 raise ValueError(
-                    f"--w3-official point {pt['key']!r} has {len(head_launches)} head_launches, expected >= {repeats}."
+                    f"--w3-official point {pt['key']!r} has {len(head_launches)} head_launches, expected {repeats}."
                 )
+            hl_dirs = [entry.get("dir") for entry in head_launches if isinstance(entry, dict)]
+            if (
+                len(hl_dirs) != repeats
+                or any(not isinstance(d, str) or not d.strip() for d in hl_dirs)
+                or len(set(hl_dirs)) != repeats
+            ):
+                raise ValueError(f"--w3-official point {pt['key']!r} has missing or duplicate head_launches dirs.")
             hl_rates = [entry.get("tokens_per_second_per_gpu") for entry in head_launches if isinstance(entry, dict)]
-            if len(hl_rates) != len(head_reps) or any(not _is_finite_pos(v) for v in hl_rates):
+            if len(hl_rates) != repeats or any(not _is_finite_pos(v) for v in hl_rates):
                 raise ValueError(f"--w3-official point {pt['key']!r} has malformed head_launches records.")
             if any(abs(float(a) - float(b)) > 1e-2 for a, b in zip(sorted(hl_rates), sorted(head_reps), strict=True)):
                 raise ValueError(f"--w3-official point {pt['key']!r} head_launches do not match head_repeats.")
@@ -283,17 +373,24 @@ def _validate_official_result(
                 raise ValueError(f"--w3-official point {pt['key']!r} head_rate does not match median(head_repeats).")
         if base_fits and head_fits:
             base_reps = pt.get("base_repeats") or []
-            if len(base_reps) < repeats or any(not _is_finite_pos(v) for v in base_reps):
+            if len(base_reps) != repeats or any(not _is_finite_pos(v) for v in base_reps):
                 raise ValueError(
-                    f"--w3-official point {pt['key']!r} has invalid/short base_repeats (len={len(base_reps)}, expected >= {repeats})."
+                    f"--w3-official point {pt['key']!r} has invalid base_repeats (len={len(base_reps)}, expected {repeats})."
                 )
             base_launches = pt.get("base_launches") or []
-            if len(base_launches) < repeats:
+            if len(base_launches) != repeats:
                 raise ValueError(
-                    f"--w3-official point {pt['key']!r} has {len(base_launches)} base_launches, expected >= {repeats}."
+                    f"--w3-official point {pt['key']!r} has {len(base_launches)} base_launches, expected {repeats}."
                 )
+            bl_dirs = [entry.get("dir") for entry in base_launches if isinstance(entry, dict)]
+            if (
+                len(bl_dirs) != repeats
+                or any(not isinstance(d, str) or not d.strip() for d in bl_dirs)
+                or len(set(bl_dirs)) != repeats
+            ):
+                raise ValueError(f"--w3-official point {pt['key']!r} has missing or duplicate base_launches dirs.")
             bl_rates = [entry.get("tokens_per_second_per_gpu") for entry in base_launches if isinstance(entry, dict)]
-            if len(bl_rates) != len(base_reps) or any(not _is_finite_pos(v) for v in bl_rates):
+            if len(bl_rates) != repeats or any(not _is_finite_pos(v) for v in bl_rates):
                 raise ValueError(f"--w3-official point {pt['key']!r} has malformed base_launches records.")
             if any(abs(float(a) - float(b)) > 1e-2 for a, b in zip(sorted(bl_rates), sorted(base_reps), strict=True)):
                 raise ValueError(f"--w3-official point {pt['key']!r} base_launches do not match base_repeats.")
@@ -306,10 +403,15 @@ def _validate_official_result(
                 )
             if abs(float(base_rate) - statistics.median(base_reps)) > 1e-2:
                 raise ValueError(f"--w3-official point {pt['key']!r} base_rate does not match median(base_repeats).")
-            exp_within_noise = _kit_is_within_noise([float(v) for v in base_reps], [float(v) for v in head_reps])
-            if bool(pt.get("within_noise")) != exp_within_noise:
+            within_noise = pt.get("within_noise")
+            if not isinstance(within_noise, bool):
                 raise ValueError(
-                    f"--w3-official point {pt['key']!r} within_noise={pt.get('within_noise')!r} != kit {exp_within_noise!r}."
+                    f"--w3-official point {pt['key']!r} requires boolean within_noise (got {within_noise!r})."
+                )
+            exp_within_noise = _kit_is_within_noise([float(v) for v in base_reps], [float(v) for v in head_reps])
+            if within_noise != exp_within_noise:
+                raise ValueError(
+                    f"--w3-official point {pt['key']!r} within_noise={within_noise!r} != kit {exp_within_noise!r}."
                 )
             exp_speedup = 1.0 if exp_within_noise else (float(head_rate) / float(base_rate))
             if abs(float(speedup) - exp_speedup) > 1e-4:
@@ -363,9 +465,9 @@ def _validate_official_result(
             )
         if meta.get("verdict_pass") is not True:
             raise ValueError(f"runner.json requires verdict_pass == true (got {meta.get('verdict_pass')!r}).")
-        if meta.get("diagnostic") is True or meta.get("cross_container_resume") is True:
+        if meta.get("diagnostic") is not False or meta.get("cross_container_resume") is not False:
             raise ValueError(
-                "runner.json marks a diagnostic/cross-container resume run, not a scored single-host run."
+                "runner.json requires boolean diagnostic==false and cross_container_resume==false for scored runs."
             )
         if meta.get("fresh_result") is not True:
             raise ValueError("runner.json requires fresh_result == true.")
@@ -866,7 +968,7 @@ def build(
                 "prScope": "PR 2: Token-major K=4 convs (unpacked + packed)",
                 "sensitive": "No",
                 "summary": "Runs causal K=4 depthwise convolutions directly on token-major [B, L, C] tensors with no transposes, fp32 input copies, or 4x unfold buffers, accumulating in fp32 rather than double-rounded bf16 conv1d. Packed fallbacks select valid taps via torch.where (isolating forward outputs from prior-document Inf) and refuse explicit seq_idx or hooked/sharded weights.",
-                "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test, Inf-poison forward fallback regressions, native bf16 static-conv forward/backward cancellation witness ([0,0,1,1] / [0,0,1/512,-1] vs exact fp64 and stock F.conv1d + residual), and a 64k forward/backward smoke check; finite grads on static, dynamic, and input weights.",
+                "verification": "Bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test, Inf-poison forward fallback regressions, native bf16 static-conv forward/backward cancellation witness ([0,0,1,1] / [0,0,1/512,-1] vs exact fp64 and pinned Transformers 5.24 bf16 conv + fp32 residual), and a 64k forward/backward smoke check; finite grads on static, dynamic, and input weights.",
             },
             {
                 "id": "l2_clip",
@@ -886,7 +988,7 @@ def build(
                 "prScope": "PR 4: Relative attention + Blackwell FA4 split",
                 "sensitive": "No",
                 "summary": "Batches unpadded rows with B=None broadcast masks, uses a branch-free in-window score_mod on sliding layers, splits non-deterministic Blackwell SM100+ full-attention rows (head_dim in {64, 128}, length > rel_extent) into Near Flex + Far FA4 wired to selection.flash_attention_deterministic via register_fa4_determinism_check, and merges near, far, and sinks in a 1D-grid fp32 softmax epilogue (no grid-Y cap). Shares tensor_memo.cached_on_tensor (inference-mode safe) and layout.positions_restart; multi-rank runs warm at load behind a barrier while single-GPU runs follow Halo's base _warm_then_join contract.",
-                "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.5 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run).",
+                "verification": "Historical fp32-softmax oracle relative L2 error half of eager (4.56e-3 vs 8.36e-3); Wave 3.6 upgrades to pure fp64 softmax, required SM100+ FA4 positive/veto and batched (2, E+1) dispatch assertions, explicit GPU KV-cache growth assertions, and ordinary-tensor inference-to-training regressions (pending GPU re-run).",
             },
             {
                 "id": "gates",
@@ -906,7 +1008,7 @@ def build(
                 "prScope": "PR 6: GluCombine.softcapped_silu + save guard",
                 "sensitive": "halo/kernels/fused_glu.py, halo/distributed/expert_parallel/families/inkling2.py",
                 "summary": "Adds GluCombine.softcapped_silu preserving Inkling 2's 4.0/25.0 caps with raw gate input to sigmoid in fp32 (HALO_FUSED_GLU=0 falls back to eager). Skips saving grouped_mm x when bf16 expert weights are frozen.",
-                "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.5 701a92a5 re-run pending space-1).",
+                "verification": "test_fused_glu.py, 2xB200 EP=2 & ETP=2 parity, and synthetic EP2 Small/Mini NVFP4+MXFP8 lazy-load fixture PASS on reported e5c8bcf5 fan-out (Wave 3.6 8fa6f695 re-run pending space-1).",
             },
             {
                 "id": "frozen_ce",
@@ -915,8 +1017,8 @@ def build(
                 "impact": "Combined stack cuts 4k x 7 VRAM 171.5 -> 90.3/90.7 GiB & unlocks 32k; compaction saves 42.3 ms (+1.5%)",
                 "prScope": "PR 7: Trainer frozen-head chunked CE",
                 "sensitive": "halo/trainers/sft.py, halo/trainers/hidden_state_forward.py",
-                "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, records explicit user liger_kernel_config.fused_linear_cross_entropy=false in dispatch.py before trainer normalization). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
-                "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.5 adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, pre-Liger non-long target rejection, and dispatch.py opt-out tests (pending GPU re-run).",
+                "summary": "Automatically activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen plain nn.Linear head (logs activation once on first non-empty chunked step, logs once on miss/fallback via one helper, honors explicit user liger_kernel_config.fused_linear_cross_entropy=false in both dispatch.py and preloaded-model DistributedSFTTrainer.__init__ before normalization). Validates torch.long targets before either fused path, compacts ignored targets before 200k GEMMs, writes dHidden in-place, preserves bf16 autocast casting while rejecting fp16 autocast, matches F.cross_entropy on non-target NaNs and wholly -inf rows while guarding leading -inf tiles, and computes shifted-logit Shannon entropy.",
+                "verification": "200,058-vocab scaled+accum dHidden vs fp32: 4.56e-3 vs base 4.40e-3; shifted entropy free of large-offset cancellation; Wave 3.6 adds shared-param unequal-microbatch, fp16-autocast rejection, leading -inf tile, wholly -inf row, non-target NaN propagation, pre-Liger non-long target rejection, and load + preloaded-trainer opt-out tests (pending GPU re-run).",
             },
         ],
         # Every profile bar shows strictly CUDA kernel time (ms) so all 4 shapes share one apples-to-apples unit;
@@ -1070,10 +1172,12 @@ def build(
                 "uniqueGpus": var5["unique_gpus"],
                 "parallelWallS": var5["parallel_wall_s"],
                 "sequentialSumS": var5["sequential_sum_s"],
-                "wallSpeedup": round(var5["sequential_sum_s"] / var5["parallel_wall_s"], 2),
-                "meanRate": var5["mean_tok_s_gpu"],
-                "stdRate": var5["std_tok_s_gpu"],
-                "cvPct": round(var5["cv_pct"], 2),
+                "wallSpeedup": round(var5["sequential_sum_s"] / var5["parallel_wall_s"], 2)
+                if var5.get("parallel_wall_s")
+                else None,
+                "meanRate": var5.get("mean_tok_s_gpu"),
+                "stdRate": var5.get("std_tok_s_gpu"),
+                "cvPct": _r(var5.get("cv_pct"), 2),
                 "costUsd": var5_usd,
                 "runs": var5_runs,
             },
@@ -1143,7 +1247,7 @@ if __name__ == "__main__":
         help="Path to modal_bench test_fanout JSON",
     )
     ap.add_argument("--out", type=Path, default=demo_dir / "data.js")
-    ap.add_argument("--head-sha", type=str, default="701a92a51f47202a9e25a3d373b6d81738ccc961")
+    ap.add_argument("--head-sha", type=str, default="8fa6f6956471bcedeb220a3eb02f21d124f19885")
     args = ap.parse_args()
     build(
         w2_official_path=args.w2_official,
