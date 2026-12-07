@@ -6,30 +6,33 @@ GitHub fork and branch. Caches Halo git mirrors, HuggingFace weights, and prepar
 on a Modal Volume v2, records per-call GPU UUID, hostname, GPU-hours, and estimated USD to collision-
 free per-call ledger files under ``/vol/ledger/calls/``, and exposes five clean entrypoints:
 
-- ``modal run competition/modal_bench/bench.py::prepare``  — Single-container warm-up of git mirror,
-  HuggingFace checkpoint cache, and ``compare.py data`` before parallel fan-out.
+- ``modal run competition/modal_bench/bench.py::prepare``  — Single CPU-only container warm-up of git
+  mirror, HuggingFace checkpoint snapshot (``snapshot_download``), and ``compare.py data`` from
+  ``base_commit`` before parallel fan-out.
 - ``modal run competition/modal_bench/bench.py::row``      — Single-container official 3-repeat sweep.
-- ``modal run competition/modal_bench/bench.py::sweep``    — Runs ``::prepare`` then fans all 11
-  unique shapes across 11 read-only-shared GPU containers via ``.starmap`` for cross-host replication.
+- ``modal run competition/modal_bench/bench.py::sweep``    — Runs ``::prepare`` on CPU, pins ``--ref``
+  to one commit SHA, then fans all 11 unique shapes across 11 read-only-shared offline-HF GPU
+  containers via ``.starmap`` for separate-container replication across distinct GPU UUIDs.
 - ``modal run competition/modal_bench/bench.py::rerun``    — Judge verifier: fresh checkouts of
   ``base_commit`` and ``--ref``, 1 discarded warm-up launch per side, then 2 alternating measured pairs
-  on ``compare.py measure``, reading ``measure.json`` directly and asserting identical
-  ``batch_digests_sha256``.
-- ``modal run competition/modal_bench/bench.py::ablation`` — Runs controlled single-point ablations
-  (no-env baseline vs ``HALO_ADAPTIVE_SINGLE_GPU_GC=1`` and per-flag toggles).
+  on ``compare.py measure`` (fixed-batch point), reading ``measure.json`` directly and asserting
+  identical ``batch_digests_sha256`` plus finite losses.
+- ``modal run competition/modal_bench/bench.py::ablation`` — Runs controlled base-vs-head ablations
+  (default no-env vs ``HALO_ADAPTIVE_SINGLE_GPU_GC=1`` plus per-flag head toggles).
 
 Cross-container resume disclosure:
 Modal injects a random per-container GPU UUID in ``NVIDIA_VISIBLE_DEVICES`` on startup. Halo's
 reference kit hashes every ``NVIDIA_*`` variable into its launch identity, so resumed containers
-would otherwise fail to match prior checkpoints. This runner records the real GPU UUID and hostname
-into the ledger BEFORE setting ``NVIDIA_VISIBLE_DEVICES="all"`` on GPU containers when ``--resume``
-is enabled, leaving every kit file and hardware check untouched.
+would otherwise fail to match prior checkpoints. This runner queries and records the real GPU UUID
+and hostname into the ledger BEFORE pinning ``NVIDIA_VISIBLE_DEVICES="all"`` on ``row``/``point``
+GPU containers, leaving every kit file and hardware check untouched.
 
 Status note:
-This standalone runner has been verified locally (ruff, AST, Modal SDK signatures, unit tests) and
-has not yet executed on Modal GPU because workspace ``space-1`` reached its spend cap. Every
-committed benchmark artifact under ``competition/artifacts/opt-meta/`` came from the earlier private
-development runner documented in ``competition/artifacts/opt-meta/modal_ledger.json``.
+This standalone runner is verified by committed local unit tests
+(``competition/modal_bench/test_modal_bench.py``) and has not yet executed on Modal GPU because
+workspace ``space-1`` reached its spend cap. Every committed benchmark artifact under
+``competition/artifacts/opt-meta/`` came from the earlier private development runner documented in
+``competition/artifacts/opt-meta/modal_ledger.json``.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ from typing import Any
 import modal
 
 from competition.modal_bench.config import (
+    ALLOWED_MEASURE_POINTS,
     APP_NAME,
     BLACKWELL_IMAGE_TAG,
     DEFAULT_BASE_COMMIT,
@@ -71,16 +75,25 @@ logger = logging.getLogger(__name__)
 
 _PKG_DIR = Path(__file__).resolve().parent
 
+# IMPORTANT: `.env(...)` MUST precede `.add_local_dir(...)` so no build step runs after a deferred local mount.
 BLACKWELL_IMAGE = (
     modal.Image.from_registry(BLACKWELL_IMAGE_TAG, add_python=None)
-    .add_local_dir(_PKG_DIR, remote_path="/root/competition/modal_bench")
     .env({"PYTHONPATH": "/root"})
+    .add_local_dir(
+        _PKG_DIR,
+        remote_path="/root/competition/modal_bench",
+        ignore=["__pycache__", "*.pyc"],
+    )
 )
 
 HOPPER_IMAGE = (
     modal.Image.from_registry(HOPPER_IMAGE_TAG, add_python=None)
-    .add_local_dir(_PKG_DIR, remote_path="/root/competition/modal_bench")
     .env({"PYTHONPATH": "/root"})
+    .add_local_dir(
+        _PKG_DIR,
+        remote_path="/root/competition/modal_bench",
+        ignore=["__pycache__", "*.pyc"],
+    )
 )
 
 app = modal.App(APP_NAME)
@@ -212,12 +225,37 @@ def _prepare_git_checkout(
     return proc.stdout.strip()
 
 
-def _build_env(local_ref_root: Path, extra_env: str, *, is_gpu: bool, pin_gpu_visibility: bool) -> dict[str, str]:
+def _is_full_sha(ref: str) -> bool:
+    return len(ref) == 40 and all(ch in "0123456789abcdef" for ch in ref.lower())
+
+
+def _resolve_ref_to_sha(repo_url: str, ref: str) -> str:
+    """Resolve a branch/tag ref on ``repo_url`` to one 40-char commit SHA before fanning out."""
+    if _is_full_sha(ref):
+        return ref.lower()
+    out = subprocess.check_output(["git", "ls-remote", repo_url, ref], text=True, timeout=30).strip()
+    if not out:
+        raise RuntimeError(f"Could not resolve ref {ref!r} on {repo_url}")
+    return out.splitlines()[0].split()[0].strip()
+
+
+def _build_env(
+    local_ref_root: Path,
+    extra_env: str,
+    *,
+    is_gpu: bool,
+    pin_gpu_visibility: bool,
+    offline_hf: bool = False,
+) -> dict[str, str]:
     env = os.environ.copy()
-    VOL_HF_CACHE.mkdir(parents=True, exist_ok=True)
+    if not offline_hf:
+        VOL_HF_CACHE.mkdir(parents=True, exist_ok=True)
     env["HF_HOME"] = str(VOL_HF_CACHE)
     env["HF_HUB_CACHE"] = str(VOL_HF_CACHE / "hub")
     env["HF_DATASETS_CACHE"] = str(VOL_HF_CACHE / "datasets")
+    if offline_hf:
+        env["HF_HUB_OFFLINE"] = "1"
+        env["HF_DATASETS_OFFLINE"] = "1"
     # scripts/benchmarks/reference/rows.py resolves --root, then REF_ROOT, then HALO_DATA_ROOT.
     env["REF_ROOT"] = str(local_ref_root)
     env["TOKENIZERS_PARALLELISM"] = "false"
@@ -301,8 +339,10 @@ def _execute_bench(
         work_dir,
         read_only_mirror=read_only_shared,
     )
-    # Include short commit SHA in run_name unless already present so moved branches never collide on --out.
-    scoped_run_name = run_name if head_sha[:8] in run_name else f"{run_name}_{head_sha[:8]}"
+    # Scope run_name by GPU type and short commit SHA so B200/H200 runs or moved branches never collide.
+    gpu_tag = gpu_label.lower().replace(":", "_")
+    base_tag = f"{run_name}_{gpu_tag}_{head_sha[:8]}" if head_sha[:8] not in run_name else run_name
+    scoped_run_name = base_tag if resume else f"{base_tag}_{started_at.strftime('%Y%m%dT%H%M%SZ')}"
     local_out = Path("/tmp/ref-out") / scoped_run_name
     vol_out = VOL_RUNS / scoped_run_name
 
@@ -312,12 +352,24 @@ def _execute_bench(
         shutil.rmtree(local_out)
     local_out.mkdir(parents=True, exist_ok=True)
 
-    env = _build_env(local_ref_root, extra_env, is_gpu=is_gpu, pin_gpu_visibility=resume)
+    # Pin NVIDIA_VISIBLE_DEVICES=all on row/point runs so any preempted container can resume deterministically
+    # (real per-container GPU UUID was already queried above via nvidia-smi and recorded into summary/ledger).
+    pin_gpu = is_gpu and mode in ("row", "point")
+    env = _build_env(
+        local_ref_root,
+        extra_env,
+        is_gpu=is_gpu,
+        pin_gpu_visibility=pin_gpu,
+        offline_hf=read_only_shared,
+    )
 
     if is_gpu:
         _run_stream(["nvidia-smi", "--query-gpu=name,uuid,memory.total,driver_version", "--format=csv"], check=False)
 
-    stop_sync, sync_thread = _start_periodic_volume_sync(local_out, vol_out, interval_s=120)
+    stop_sync: threading.Event | None = None
+    sync_thread: threading.Thread | None = None
+    if not read_only_shared:
+        stop_sync, sync_thread = _start_periodic_volume_sync(local_out, vol_out, interval_s=120)
     summary: dict[str, Any] = {
         "mode": mode,
         "run_name": scoped_run_name,
@@ -328,14 +380,21 @@ def _execute_bench(
         "gpu_uuid": gpu_uuid,
         "hostname": hostname,
         "container_id": container_id,
-        "volume_run_path": f"runs/{scoped_run_name}",
+        "volume_run_path": None if read_only_shared else f"runs/{scoped_run_name}",
     }
+    kit_wall_seconds = 0.0
     launch_seconds = 0.0
     launches = 0
     deferred_error: Exception | None = None
 
     try:
         if mode == "prepare":
+            # Build reference data from base_commit checkout for clean kit provenance, then snapshot model weights.
+            base_dir = Path("/tmp/halo-prepare-base")
+            if base_dir.exists():
+                shutil.rmtree(base_dir)
+            _run_stream(["git", "clone", str(work_dir), str(base_dir)])
+            _run_stream(["git", "checkout", "--force", base_commit], cwd=base_dir)
             _run_stream(
                 [
                     "python",
@@ -345,22 +404,25 @@ def _execute_bench(
                     "--root",
                     str(local_ref_root),
                 ],
-                cwd=work_dir,
+                cwd=base_dir,
                 env=env,
             )
-            # Warm HuggingFace model snapshot into shared Volume HF cache before parallel fan-out.
+            # Download the model checkpoint into shared /vol/hf_cache via snapshot_download (resolve_model_dir
+            # returns None for training rows, so snapshot_download is required to warm the checkpoint once).
             _run_stream(
                 [
                     "python",
                     "-c",
                     (
+                        "from huggingface_hub import snapshot_download; "
                         "from scripts.benchmarks.reference.rows import load_rows; "
-                        "from scripts.benchmarks.reference.launching import resolve_model_dir; "
                         f"row = load_rows()[{row_id!r}]; "
-                        "print('Prepared model:', resolve_model_dir(row))"
+                        "model = row['model']; "
+                        "path = snapshot_download(repo_id=model['id'], revision=model.get('revision')); "
+                        "print('Prepared model snapshot:', path)"
                     ),
                 ],
-                cwd=work_dir,
+                cwd=base_dir,
                 env=env,
             )
 
@@ -383,13 +445,16 @@ def _execute_bench(
             if points and points != "all":
                 cmd.extend(["--points", points])
             rc, tail = _run_stream(cmd, cwd=work_dir, env=env, check=False)
+            summary["rc"] = rc
 
             result_file = local_out / "result.json"
             if result_file.is_file():
                 result_data = json.loads(result_file.read_text(encoding="utf-8"))
+                kit_wall_seconds = float(result_data.get("wall_seconds") or 0.0)
                 launch_seconds = float(result_data.get("launch_seconds") or 0.0)
                 launches = int(result_data.get("launches") or 0)
                 summary["verdict"] = result_data.get("verdict")
+                summary["kit_wall_seconds"] = round(kit_wall_seconds, 1)
                 summary["points"] = [
                     {
                         "key": pt["key"],
@@ -401,17 +466,32 @@ def _execute_bench(
                     }
                     for pt in result_data.get("points", [])
                 ]
-                _, report_txt = _run_stream(
+                if read_only_shared:
+                    summary["result_json"] = result_data
+                rep_proc = subprocess.run(
                     ["python", "scripts/benchmarks/reference/compare.py", "report", str(local_out)],
                     cwd=work_dir,
                     env=env,
-                    check=False,
+                    capture_output=True,
+                    text=True,
                 )
-                (local_out / "report.txt").write_text(report_txt, encoding="utf-8")
+                (local_out / "report.txt").write_text(rep_proc.stdout, encoding="utf-8")
+                if rep_proc.returncode != 0 and mode == "row" and rc == 0:
+                    deferred_error = RuntimeError(
+                        f"compare.py report exited with status {rep_proc.returncode}:\n{rep_proc.stderr[-2000:]}"
+                    )
             if rc != 0:
-                deferred_error = RuntimeError(f"compare.py run exited with status {rc}:\n{tail[-2000:]}")
+                err_msg = f"compare.py run exited with status {rc}:\n{tail[-2000:]}"
+                summary["error"] = err_msg
+                if not read_only_shared:
+                    deferred_error = RuntimeError(err_msg)
 
         elif mode == "rerun":
+            if rerun_point not in ALLOWED_MEASURE_POINTS:
+                raise ValueError(
+                    f"rerun_point={rerun_point!r} is not a fixed-batch measure point; "
+                    f"allowed: {ALLOWED_MEASURE_POINTS}"
+                )
             # Judges' alternating protocol: fresh base & head checkouts, separate scratch roots,
             # 1 discarded warm-up launch per side, then `rerun_pairs` alternating measured pairs.
             base_dir = Path("/tmp/halo-rerun-base")
@@ -421,6 +501,21 @@ def _execute_bench(
                     shutil.rmtree(target_dir)
                 _run_stream(["git", "clone", str(work_dir), str(target_dir)])
                 _run_stream(["git", "checkout", "--force", target_sha], cwd=target_dir)
+
+            # Warm local_ref_root data once from base_commit if cache missed, then clone into separate side roots.
+            if not (local_ref_root / "data" / row_id).exists():
+                _run_stream(
+                    [
+                        "python",
+                        "scripts/benchmarks/reference/compare.py",
+                        "data",
+                        row_id,
+                        "--root",
+                        str(local_ref_root),
+                    ],
+                    cwd=base_dir,
+                    env=env,
+                )
 
             schedule = [("warmup", 0, "base"), ("warmup", 0, "head")] + [
                 ("measured", pair_idx, side) for pair_idx in range(1, rerun_pairs + 1) for side in ("base", "head")
@@ -469,6 +564,10 @@ def _execute_bench(
             measured = [r for r in records if r["phase"] == "measured"]
             digests = {r["result"].get("batch_digests_sha256") for r in measured}
             digests_match = len(digests) == 1 and None not in digests
+            all_finite = all(
+                bool(r["result"].get("finite_loss", True)) and math.isfinite(float(r["result"].get("step1_loss", 0.0)))
+                for r in measured
+            )
             base_rates = [float(r["result"]["rate"]) for r in measured if r["side"] == "base"]
             head_rates = [float(r["result"]["rate"]) for r in measured if r["side"] == "head"]
             base_med = statistics.median(base_rates)
@@ -482,6 +581,7 @@ def _execute_bench(
                 "gpu_uuid": gpu_uuid,
                 "hostname": hostname,
                 "digests_match": digests_match,
+                "all_finite_loss": all_finite,
                 "batch_digests_sha256": next(iter(digests)) if digests_match else sorted(str(d) for d in digests),
                 "base_median_tok_s": round(base_med, 1),
                 "head_median_tok_s": round(head_med, 1),
@@ -492,14 +592,63 @@ def _execute_bench(
             summary["rerun"] = rerun_payload
             if not digests_match:
                 deferred_error = RuntimeError(f"Batch digests diverged across base/head rerun: {digests}")
+            elif not all_finite:
+                deferred_error = RuntimeError("Non-finite loss observed during base/head rerun")
 
         elif mode == "ablation":
-            ablation_results: list[dict[str, Any]] = []
+            if rerun_point not in ALLOWED_MEASURE_POINTS:
+                raise ValueError(
+                    f"rerun_point={rerun_point!r} is not a fixed-batch measure point; "
+                    f"allowed: {ALLOWED_MEASURE_POINTS}"
+                )
+            base_dir = Path("/tmp/halo-ablation-base")
+            if base_dir.exists():
+                shutil.rmtree(base_dir)
+            _run_stream(["git", "clone", str(work_dir), str(base_dir)])
+            _run_stream(["git", "checkout", "--force", base_commit], cwd=base_dir)
+
+            # Measure unmodified base once at rerun_point so default-on and full-stack speedups are directly comparable.
+            base_out = local_out / "base_stock"
+            base_env = _build_env(local_ref_root, "", is_gpu=is_gpu, pin_gpu_visibility=False)
+            for step_tag in ("warmup", "measured"):
+                step_out = base_out / step_tag
+                step_out.mkdir(parents=True, exist_ok=True)
+                t_launch = time.monotonic()
+                _run_stream(
+                    [
+                        "python",
+                        "scripts/benchmarks/reference/compare.py",
+                        "measure",
+                        row_id,
+                        "--point",
+                        rerun_point,
+                        "--root",
+                        str(local_ref_root),
+                        "--out",
+                        str(step_out),
+                    ],
+                    cwd=base_dir,
+                    env=base_env,
+                )
+                launch_seconds += round(time.monotonic() - t_launch, 1)
+                launches += 1
+            base_measured = _read_measure_json(base_out / "measured")
+            base_rate = float(base_measured["rate"])
+
+            ablation_results: list[dict[str, Any]] = [
+                {
+                    "profile": "base_stock",
+                    "side": "base",
+                    "extra_env": "",
+                    "speedup_vs_base": 1.0,
+                    "result": base_measured,
+                }
+            ]
             for label, prof_env in ABLATION_PROFILES:
                 prof_out = local_out / label
                 prof_out.mkdir(parents=True, exist_ok=True)
                 prof_full_env = _build_env(local_ref_root, prof_env, is_gpu=is_gpu, pin_gpu_visibility=False)
-                # 1 warm-up + 1 measured launch per profile at rerun_point.
+                # 1 warm-up + 1 measured launch per head profile at rerun_point.
                 for step_tag in ("warmup", "measured"):
                     step_out = prof_out / step_tag
                     step_out.mkdir(parents=True, exist_ok=True)
@@ -523,7 +672,15 @@ def _execute_bench(
                     launch_seconds += round(time.monotonic() - t_launch, 1)
                     launches += 1
                 parsed = _read_measure_json(prof_out / "measured")
-                ablation_results.append({"profile": label, "extra_env": prof_env, "result": parsed})
+                ablation_results.append(
+                    {
+                        "profile": label,
+                        "side": "head",
+                        "extra_env": prof_env,
+                        "speedup_vs_base": round(float(parsed["rate"]) / base_rate, 4),
+                        "result": parsed,
+                    }
+                )
             (local_out / "ablation.json").write_text(json.dumps(ablation_results, indent=2) + "\n", encoding="utf-8")
             summary["ablation"] = ablation_results
 
@@ -531,13 +688,12 @@ def _execute_bench(
             raise ValueError(f"Unsupported mode={mode!r}; expected 'prepare', 'row', 'point', 'rerun', or 'ablation'")
 
     finally:
-        stop_sync.set()
-        sync_thread.join(timeout=10.0)
-        wall_seconds = round(time.monotonic() - t0, 1)
+        if stop_sync is not None and sync_thread is not None:
+            stop_sync.set()
+            sync_thread.join(timeout=10.0)
+        container_wall_s = round(time.monotonic() - t0, 1)
         ended_at = datetime.now(UTC)
-        if not read_only_shared:
-            _copy_tree(local_ref_root / "data" / row_id, VOL_REF_DATA / row_id)
-        _copy_tree(local_out, vol_out)
+        recorded_kit_wall = round(kit_wall_seconds, 1) if kit_wall_seconds > 0.0 else container_wall_s
         entry = LedgerEntry(
             run_id=scoped_run_name,
             category=f"modal_{mode}",
@@ -552,7 +708,8 @@ def _execute_bench(
             gpu_uuid=gpu_uuid,
             started_at_utc=started_at.isoformat(),
             ended_at_utc=ended_at.isoformat(),
-            kit_wall_seconds=wall_seconds,
+            kit_wall_seconds=recorded_kit_wall,
+            container_wall_seconds=container_wall_s,
             launch_seconds=round(launch_seconds, 1),
             launches=launches,
             commit=head_sha,
@@ -561,26 +718,68 @@ def _execute_bench(
             points=rerun_point if mode in ("rerun", "ablation") else points,
             extra_env=extra_env,
             estimated_gpu_usd=estimate_cost_usd(
-                wall_seconds, gpu=gpu_label, gpu_count=1 if is_gpu else 0, cpu_cores=0.0, memory_gib=0.0
+                container_wall_s, gpu=gpu_label, gpu_count=1 if is_gpu else 0, cpu_cores=0.0, memory_gib=0.0
             ),
             estimated_total_usd=estimate_cost_usd(
-                wall_seconds,
+                container_wall_s,
                 gpu=gpu_label,
                 gpu_count=1 if is_gpu else 0,
                 cpu_cores=cpu_cores,
                 memory_gib=memory_gib,
             ),
-            source_artifact=f"vol://runs/{scoped_run_name}",
+            source_artifact=f"vol://runs/{scoped_run_name}" if not read_only_shared else f"local://{scoped_run_name}",
         )
-        write_call_record(VOL_LEDGER_CALLS, entry)
-        cache_volume.commit()
-        summary["wall_seconds"] = wall_seconds
+        if not read_only_shared:
+            _copy_tree(local_ref_root / "data" / row_id, VOL_REF_DATA / row_id)
+            if not resume and vol_out.exists():
+                shutil.rmtree(vol_out)
+            _copy_tree(local_out, vol_out)
+            write_call_record(VOL_LEDGER_CALLS, entry)
+            cache_volume.commit()
+        summary["container_wall_seconds"] = container_wall_s
+        summary["wall_seconds"] = container_wall_s
         summary["estimated_gpu_usd"] = entry.estimated_gpu_usd
         summary["estimated_total_usd"] = entry.estimated_total_usd
 
     if deferred_error is not None:
         raise deferred_error
     return summary
+
+
+@app.function(
+    image=BLACKWELL_IMAGE,
+    gpu=None,
+    cpu=4.0,
+    memory=32768,
+    volumes={str(VOL_ROOT): cache_volume},
+    timeout=45 * 60,
+)
+def prepare_cache_cpu(
+    repo_url: str = DEFAULT_REPO_URL,
+    ref: str = DEFAULT_REF,
+    base_commit: str = DEFAULT_BASE_COMMIT,
+    row_id: str = DEFAULT_ROW_ID,
+    run_name: str = "opt_meta_prepare",
+) -> dict[str, Any]:
+    """CPU-only cache warmer for git mirror, base-commit reference data, and HF model snapshot."""
+    return _execute_bench(
+        mode="prepare",
+        repo_url=repo_url,
+        ref=ref,
+        base_commit=base_commit,
+        row_id=row_id,
+        run_name=run_name,
+        points="all",
+        repeats=1,
+        extra_env="",
+        resume=False,
+        gpu_label="NONE",
+        cpu_cores=4.0,
+        memory_gib=32.0,
+        rerun_point=DEFAULT_RERUN_POINT,
+        rerun_pairs=1,
+        read_only_shared=False,
+    )
 
 
 @app.function(
@@ -646,9 +845,9 @@ def run_bench_hopper(
     row_id: str = DEFAULT_ROW_ID,
     run_name: str = "opt_meta_hopper",
     points: str = "4096x1,4096xmax",
-    repeats: int = 2,
+    repeats: int = 3,
     extra_env: str = DEFAULT_EXTRA_ENV,
-    resume: bool = False,
+    resume: bool = True,
     gpu_label: str = "H200",
     cpu_cores: float = 8.0,
     memory_gib: float = 128.0,
@@ -705,19 +904,15 @@ def prepare(
     ref: str = DEFAULT_REF,
     base_commit: str = DEFAULT_BASE_COMMIT,
     row_id: str = DEFAULT_ROW_ID,
-    gpu: str = "B200",
 ) -> None:
-    """Populate git mirror, HuggingFace snapshot, and prepared reference data on the shared Volume once."""
-    worker = _worker_for_gpu(gpu, timeout=45 * 60)
-    summary = worker.remote(
-        mode="prepare",
+    """Populate git mirror, base-commit reference data, and HuggingFace snapshot on a CPU-only container."""
+    pinned_sha = _resolve_ref_to_sha(repo, ref)
+    summary = prepare_cache_cpu.remote(
         repo_url=repo,
-        ref=ref,
+        ref=pinned_sha,
         base_commit=base_commit,
         row_id=row_id,
         run_name="opt_meta_prepare",
-        gpu_label=gpu,
-        read_only_shared=False,
     )
     sys.stdout.write(json.dumps(summary, indent=2) + "\n")
 
@@ -734,7 +929,7 @@ def row(
     extra_env: str = DEFAULT_EXTRA_ENV,
     run_name: str = "opt_meta_official_r3",
     out: str = "./modal_out",
-    resume: bool = False,
+    resume: bool = True,
 ) -> None:
     """Run the official single-container ``compare.py run`` and download ``result.json`` + ``report.txt``."""
     worker = _worker_for_gpu(gpu)
@@ -769,21 +964,15 @@ def sweep(
     out: str = "./modal_out",
     baseline_result: str = "competition/artifacts/opt-meta/result.json",
 ) -> None:
-    """Warm shared caches once, then fan all 11 unique shapes across 11 containers via ``.starmap``.
-
-    The official manifest result always comes from single-container ``::row``; ``::sweep`` measures
-    parallel iteration time and cross-host replication across distinct GPU UUIDs.
-    """
-    prep_worker = _worker_for_gpu(gpu, timeout=45 * 60)
-    prep_worker.remote(
-        mode="prepare",
+    """Warm shared caches once on CPU, pin ``--ref`` to one SHA, then fan all 11 unique shapes across 11
+    read-only-shared offline-HF containers via ``.starmap`` for separate-container replication."""
+    pinned_sha = _resolve_ref_to_sha(repo, ref)
+    prepare_cache_cpu.remote(
         repo_url=repo,
-        ref=ref,
+        ref=pinned_sha,
         base_commit=base_commit,
         row_id=row_id,
         run_name=f"{run_name}_prepare",
-        gpu_label=gpu,
-        read_only_shared=False,
     )
 
     worker = _worker_for_gpu(gpu, timeout=2 * 60 * 60)
@@ -792,7 +981,7 @@ def sweep(
         (
             "point",
             repo,
-            ref,
+            pinned_sha,
             base_commit,
             row_id,
             f"{run_name}_{pt}",
@@ -805,7 +994,7 @@ def sweep(
             128.0,
             DEFAULT_RERUN_POINT,
             2,
-            True,  # read_only_shared=True prevents concurrent Volume writes across 11 workers
+            True,  # read_only_shared=True: HF_HUB_OFFLINE=1 and zero concurrent Volume writes/commits
         )
         for pt in UNIQUE_ROW_POINTS
     ]
@@ -817,15 +1006,23 @@ def sweep(
     gpu_uuids: set[str] = set()
     total_gpu_s = 0.0
     total_gpu_usd = 0.0
+    out_dir = Path(out).resolve() / f"{run_name}_{gpu.lower()}_{pinned_sha[:8]}"
+    out_dir.mkdir(parents=True, exist_ok=True)
     for pt_name, item in zip(UNIQUE_ROW_POINTS, raw_results, strict=True):
         if isinstance(item, BaseException):
             errors.append({"point": pt_name, "error": repr(item)})
             continue
-        total_gpu_s += float(item.get("wall_seconds") or 0.0)
+        total_gpu_s += float(item.get("container_wall_seconds") or item.get("wall_seconds") or 0.0)
         total_gpu_usd += float(item.get("estimated_gpu_usd") or 0.0)
         if item.get("gpu_uuid"):
             gpu_uuids.add(str(item["gpu_uuid"]))
         all_points.extend(item.get("points") or [])
+        if isinstance(item.get("result_json"), dict):
+            (out_dir / f"{pt_name}_result.json").write_text(
+                json.dumps(item["result_json"], indent=2) + "\n", encoding="utf-8"
+            )
+        if item.get("error"):
+            errors.append({"point": pt_name, "error": str(item["error"])})
 
     gains = [float(p["speedup"]) for p in all_points if p.get("speedup")]
     geomean = math.exp(sum(math.log(g) for g in gains) / len(gains)) if gains else 0.0
@@ -843,13 +1040,15 @@ def sweep(
                     {
                         "key": key,
                         "single_container_speedup": round(ref_by_key[key], 4),
-                        "sweep_host_speedup": round(float(pt["speedup"]), 4),
+                        "sweep_container_speedup": round(float(pt["speedup"]), 4),
                         "delta_pct": round(delta_pct, 2),
                     }
                 )
 
     payload = {
         "run_name": run_name,
+        "head_commit": pinned_sha,
+        "base_commit": base_commit,
         "gpu": gpu,
         "containers": len(UNIQUE_ROW_POINTS),
         "distinct_gpu_uuids": sorted(gpu_uuids),
@@ -860,10 +1059,8 @@ def sweep(
         "geomean_speedup_replication": round(geomean, 4),
         "errors": errors,
         "points": all_points,
-        "cross_host_comparison": comparison,
+        "separate_container_comparison": comparison,
     }
-    out_dir = Path(out).resolve() / run_name
-    out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "sweep_summary.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     sys.stdout.write(json.dumps(payload, indent=2) + "\n")
     if errors:

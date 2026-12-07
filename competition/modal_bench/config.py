@@ -6,11 +6,11 @@ APP_NAME = "halo-opt-meta-bench"
 DASHBOARD_APP_NAME = "halo-opt-meta-dashboard"
 VOLUME_NAME = "halo-opt-meta-cache"
 RERUN_SECRET_NAME = "halo-rerun-auth"
-HF_SECRET_NAME = "huggingface-secret"
 
 DEFAULT_REPO_URL = "https://github.com/Pranav-Karra-3301/halo.git"
 UPSTREAM_HALO_URL = "https://github.com/whitecircle/halo.git"
 DEFAULT_BASE_COMMIT = "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
+DEFAULT_MEASURED_SHA = "ba40636d00221263f76f45721177019201f5b433"
 DEFAULT_REF = "opt-meta"
 DEFAULT_ROW_ID = "muse-glimmer-30b-sft-lora-1gpu"
 DEFAULT_EXTRA_ENV = "HALO_ADAPTIVE_SINGLE_GPU_GC=1"
@@ -31,6 +31,21 @@ UNIQUE_ROW_POINTS: tuple[str, ...] = (
     "8192xmax",
     "16384x1",
     "16384xmax",
+    "32768x1",
+)
+
+# Fixed-batch shapes accepted by `compare.py measure` (excludes `xmax` labels, which `compare.py measure` rejects).
+ALLOWED_MEASURE_POINTS: tuple[str, ...] = (
+    "1024x1",
+    "1024x32",
+    "2048x1",
+    "2048x16",
+    "4096x1",
+    "4096x8",
+    "8192x1",
+    "8192x4",
+    "16384x1",
+    "16384x2",
     "32768x1",
 )
 

@@ -80,9 +80,10 @@ COMMITTED_ARTIFACT_MANIFEST: tuple[dict[str, str], ...] = (
         "function": "modal_ref_bench.py::run_b200_remote (relaxed_repeats.py preview)",
         "notes": (
             "Staged Wave 3 1-repeat preview measuring temporary container commit bf947590 (built from the "
-            "working tree later committed as opt-meta-wave3 c7bb2c19; 5 shapes: 1024x1, 4096x1, 16384x1, "
-            "4096x8, 32768x1; raw 1.9192x vs 1.9034x matched-5 on ba40636d). Full 3-repeat sweep of "
-            "opt-meta-wave3 awaits Modal space-1 re-enablement."
+            "pre-commit Wave 3 working tree, later committed on opt-meta-wave3 at c7bb2c19 and hardened through "
+            "21090693; exact bf947590-to-c7bb2c19 tree equivalence was not archived; 5 shapes: 1024x1, 4096x1, "
+            "16384x1, 4096x8, 32768x1; raw 1.9192x vs 1.9034x matched-5 on ba40636d, +0.83%). Full 3-repeat "
+            "sweep of opt-meta-wave3 awaits Modal space-1 re-enablement."
         ),
     },
 )
@@ -115,6 +116,7 @@ class LedgerEntry:
     extra_env: str
     estimated_gpu_usd: float
     estimated_total_usd: float
+    container_wall_seconds: float | None = None
     source_artifact: str = ""
     notes: str = ""
 
@@ -199,7 +201,9 @@ def entry_from_result_json(
 ) -> LedgerEntry:
     """Derive a provable :class:`LedgerEntry` directly from a reference-kit ``result.json``."""
     data = json.loads(result_path.read_text(encoding="utf-8"))
-    kit_wall_s = float(data.get("wall_seconds") or data.get("launch_seconds") or 0.0)
+    if "wall_seconds" not in data or data["wall_seconds"] is None:
+        raise ValueError(f"Missing 'wall_seconds' in {result_path}")
+    kit_wall_s = float(data["wall_seconds"])
     launch_s = float(data.get("launch_seconds") or 0.0)
     launches = int(data.get("launches") or 0)
     points_list = [pt.get("key", "") for pt in data.get("points", []) if isinstance(pt, dict)]
@@ -328,7 +332,8 @@ def summarize_ledger(
             "note": (
                 "kit_wall_seconds is compare.py process wall time from each result.json, a lower bound on "
                 "billed Modal container time (excludes image startup and git/data staging). Both GPU-only "
-                "and 8-CPU/128-GiB container estimates are reported."
+                "and 8-CPU/128-GiB container estimates are reported; containers with cpu=(8.0, 16.0) burst "
+                "allocation can bill up to 16 cores under load, so the 8-core container figure is a lower bound."
             ),
         },
         "totals_committed_artifacts": {
@@ -379,10 +384,12 @@ def summarize_ledger(
                         "separate_container_head_tok_s": round(float(pt["head_rate"]), 1),
                     }
                 )
+            if "repeats" not in rep_data or rep_data["repeats"] is None:
+                raise ValueError(f"Missing 'repeats' in {replication_result_path}")
             doc["separate_container_replication"] = {
                 "measured_commit": str((rep_data.get("head") or {}).get("commit", "")),
                 "points_replicated": len(pairs),
-                "repeats_per_side": int(rep_data.get("repeats") or 3),
+                "repeats_per_side": int(rep_data["repeats"]),
                 "max_speedup_delta_pct": round(max_rel_diff_pct, 2),
                 "scope_note": (
                     "Six shortest shapes (1024x1..4096x8) measured in a separate Modal B200 container; "
@@ -425,6 +432,20 @@ def rebuild_committed_ledger(artifacts_dir: Path, *, write: bool = True) -> dict
     return ledger
 
 
+def extract_demo_embedded_data(demo_html_path: Path) -> dict[str, Any]:
+    """Extract the embedded ``<script id="halo-data" type="application/json">`` snapshot from ``index.html``."""
+    raw = demo_html_path.read_text(encoding="utf-8")
+    marker = '<script id="halo-data" type="application/json">'
+    start = raw.find(marker)
+    if start < 0:
+        raise ValueError(f"Embedded #halo-data script tag not found in {demo_html_path}")
+    start += len(marker)
+    end = raw.find("</script>", start)
+    if end < 0:
+        raise ValueError(f"Unclosed #halo-data script tag in {demo_html_path}")
+    return json.loads(raw[start:end])
+
+
 def _cli() -> None:
     parser = argparse.ArgumentParser(description="Rebuild or summarize opt-meta Modal ledgers.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -436,7 +457,13 @@ def _cli() -> None:
         default=Path("competition/artifacts/opt-meta"),
         help="Directory holding committed result JSON artifacts.",
     )
-    p_rebuild.add_argument("--check", action="store_true", help="Exit nonzero if modal_ledger.json differs.")
+    p_rebuild.add_argument(
+        "--demo-html",
+        type=Path,
+        default=Path("competition/demo/index.html"),
+        help="Offline demo HTML whose embedded ledger snapshot is checked under --check.",
+    )
+    p_rebuild.add_argument("--check", action="store_true", help="Exit nonzero if modal_ledger.json or demo differs.")
 
     p_calls = sub.add_parser("summarize-calls", help="Summarize per-call JSON files from a Modal ledger directory.")
     p_calls.add_argument("--calls-dir", type=Path, required=True, help="Directory holding per-call JSON records.")
@@ -451,7 +478,13 @@ def _cli() -> None:
                 raise SystemExit(
                     "modal_ledger.json is out of date; run `python -m competition.modal_bench.ledger rebuild`."
                 )
-            sys.stdout.write("modal_ledger.json matches committed artifacts exactly.\n")
+            if args.demo_html.is_file():
+                embedded = extract_demo_embedded_data(args.demo_html)
+                if embedded.get("ledger") != built:
+                    raise SystemExit(
+                        "competition/demo/index.html embedded ledger differs from modal_ledger.json; rebuild demo."
+                    )
+            sys.stdout.write("modal_ledger.json and demo embedded ledger match committed artifacts exactly.\n")
         else:
             sys.stdout.write(f"Rebuilt {args.artifacts_dir / 'modal_ledger.json'}\n")
     elif args.cmd == "summarize-calls":

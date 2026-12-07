@@ -20,6 +20,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +28,12 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from competition.modal_bench.config import (
+    ALLOWED_MEASURE_POINTS,
     APP_NAME,
     DASHBOARD_APP_NAME,
-    DEFAULT_REF,
+    DEFAULT_MEASURED_SHA,
     DEFAULT_REPO_URL,
     RERUN_SECRET_NAME,
-    UNIQUE_ROW_POINTS,
 )
 
 try:
@@ -45,7 +46,24 @@ LOCAL_ARTIFACTS_DIR = REPO_COMPETITION_DIR / "artifacts" / "opt-meta"
 LOCAL_DEMO_HTML = REPO_COMPETITION_DIR / "demo" / "index.html"
 IMAGE_ARTIFACTS_DIR = Path("/root/competition/artifacts/opt-meta")
 IMAGE_DEMO_HTML = Path("/root/competition/demo/index.html")
-ALLOWED_POINTS = frozenset(UNIQUE_ROW_POINTS)
+# Fixed-batch shapes accepted by `compare.py measure` (excludes `xmax` labels, which `compare.py measure` rejects).
+ALLOWED_POINTS = frozenset(ALLOWED_MEASURE_POINTS)
+_MAX_TRACKED_CALLS = 64
+_SPAWNED_CALL_IDS: deque[str] = deque(maxlen=_MAX_TRACKED_CALLS)
+_ACTIVE_CALL_ID: str | None = None
+
+
+def _is_call_still_running(call_id: str) -> bool:
+    if modal is None:
+        return False
+    try:
+        call = modal.FunctionCall.from_id(call_id)
+        call.get(timeout=0)
+        return False
+    except TimeoutError:
+        return True
+    except Exception:
+        return False
 
 
 def _resolve_artifact(filename: str) -> Path | None:
@@ -135,7 +153,8 @@ def create_web_app() -> FastAPI:
         authorization: str | None = Header(default=None),
         point: str = "4096x1",
     ) -> dict[str, Any]:
-        """Auth-gated single-container B200 rerun for allowlisted shapes against the pinned repo."""
+        """Auth-gated single-container B200 rerun for allowlisted fixed-batch shapes against the pinned commit SHA."""
+        global _ACTIVE_CALL_ID
         expected_token = os.environ.get("HALO_RERUN_TOKEN", "")
         if not expected_token:
             raise HTTPException(status_code=503, detail="Rerun endpoint disabled: HALO_RERUN_TOKEN is not configured")
@@ -145,10 +164,15 @@ def create_web_app() -> FastAPI:
         if point not in ALLOWED_POINTS:
             raise HTTPException(
                 status_code=400,
-                detail=f"Point {point!r} is not in allowlisted shapes: {sorted(ALLOWED_POINTS)}",
+                detail=f"Point {point!r} is not in allowlisted fixed-batch measure shapes: {sorted(ALLOWED_POINTS)}",
             )
         if modal is None:
             raise HTTPException(status_code=503, detail="Modal SDK is not installed in this environment")
+        if _ACTIVE_CALL_ID is not None and _is_call_still_running(_ACTIVE_CALL_ID):
+            raise HTTPException(
+                status_code=429,
+                detail=f"A rerun job ({_ACTIVE_CALL_ID}) is already in progress; poll /api/rerun/{{call_id}} first.",
+            )
 
         fn = modal.Function.from_name(APP_NAME, "run_bench_blackwell").with_options(
             gpu="B200",
@@ -158,38 +182,57 @@ def create_web_app() -> FastAPI:
         call = fn.spawn(
             mode="rerun",
             repo_url=DEFAULT_REPO_URL,
-            ref=DEFAULT_REF,
+            ref=DEFAULT_MEASURED_SHA,
             rerun_point=point,
             rerun_pairs=2,
             run_name=f"api_rerun_{point}",
             resume=False,
         )
+        _ACTIVE_CALL_ID = call.object_id
+        _SPAWNED_CALL_IDS.append(call.object_id)
         return {
             "status": "spawned",
             "call_id": call.object_id,
             "point": point,
             "repo": DEFAULT_REPO_URL,
-            "ref": DEFAULT_REF,
+            "ref": DEFAULT_MEASURED_SHA,
             "max_containers": 1,
         }
 
     @api.get("/api/rerun/{call_id}")
     def poll_rerun(call_id: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
-        """Poll a previously spawned rerun FunctionCall."""
+        """Poll a previously spawned rerun FunctionCall belonging to this dashboard instance."""
+        global _ACTIVE_CALL_ID
         expected_token = os.environ.get("HALO_RERUN_TOKEN", "")
         if not expected_token:
             raise HTTPException(status_code=503, detail="Rerun endpoint disabled: HALO_RERUN_TOKEN is not configured")
         provided = (authorization or "").removeprefix("Bearer ").strip()
         if not provided or not hmac.compare_digest(provided, expected_token):
             raise HTTPException(status_code=401, detail="Unauthorized rerun token")
+        if call_id not in _SPAWNED_CALL_IDS:
+            raise HTTPException(status_code=404, detail=f"Unknown or unowned rerun call_id: {call_id}")
         if modal is None:
             raise HTTPException(status_code=503, detail="Modal SDK is not installed in this environment")
-        call = modal.FunctionCall.from_id(call_id)
         try:
+            call = modal.FunctionCall.from_id(call_id)
             result = call.get(timeout=0)
+            if call_id == _ACTIVE_CALL_ID:
+                _ACTIVE_CALL_ID = None
             return {"status": "completed", "call_id": call_id, "result": result}
         except TimeoutError:
             return {"status": "running", "call_id": call_id}
+        except modal.exception.NotFoundError as exc:
+            if call_id == _ACTIVE_CALL_ID:
+                _ACTIVE_CALL_ID = None
+            raise HTTPException(status_code=404, detail=f"Modal call not found: {call_id}") from exc
+        except modal.exception.OutputExpiredError as exc:
+            if call_id == _ACTIVE_CALL_ID:
+                _ACTIVE_CALL_ID = None
+            raise HTTPException(status_code=410, detail=f"Modal call output expired: {call_id}") from exc
+        except Exception as exc:
+            if call_id == _ACTIVE_CALL_ID:
+                _ACTIVE_CALL_ID = None
+            raise HTTPException(status_code=422, detail=f"Remote rerun failed: {exc}") from exc
 
     return api
 
@@ -197,23 +240,28 @@ def create_web_app() -> FastAPI:
 web_app = create_web_app()
 
 # Module-level Modal app and ASGI function (required by Modal SDK global-scope validation).
+# IMPORTANT: `.env(...)` MUST precede `.add_local_*` so no build step runs after a deferred local mount.
 if modal is not None:
     app = modal.App(DASHBOARD_APP_NAME)
     _PKG_DIR = Path(__file__).resolve().parent
     _DASH_IMAGE = (
         modal.Image.debian_slim(python_version="3.12")
         .pip_install("fastapi>=0.115,<1.0")
-        .add_local_dir(_PKG_DIR, remote_path="/root/competition/modal_bench")
+        .env({"PYTHONPATH": "/root"})
+        .add_local_dir(
+            _PKG_DIR,
+            remote_path="/root/competition/modal_bench",
+            ignore=["__pycache__", "*.pyc"],
+        )
         .add_local_dir(LOCAL_ARTIFACTS_DIR, remote_path=str(IMAGE_ARTIFACTS_DIR))
         .add_local_file(LOCAL_DEMO_HTML, remote_path=str(IMAGE_DEMO_HTML))
-        .env({"PYTHONPATH": "/root"})
     )
 
     @app.function(
         image=_DASH_IMAGE,
         cpu=1.0,
         memory=512,
-        max_containers=2,
+        max_containers=1,
         secrets=[modal.Secret.from_name(RERUN_SECRET_NAME, required_keys=["HALO_RERUN_TOKEN"])],
     )
     @modal.asgi_app()

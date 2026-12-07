@@ -1,18 +1,31 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "model": "meta-models/Muse-Glimmer-30B",
   "revision": "1297fd7dfeac4598948a5d15886968435c81c2b7",
   "hardware": "1x NVIDIA B200 (183359 MiB)",
   "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
   "official_manifest_commit": "ba40636d00221263f76f45721177019201f5b433",
   "diagnostic_head_commit": "bf947590fc1ccb24cb60ce132957a1b069d6f8a6",
-  "diagnostic_branch_note": "This diagnostic ran on temporary container commit bf947590 (the uncommitted Wave 3 working tree later committed on opt-meta-wave3 at c7bb2c19), NOT on the locked official commit ba40636d. Verbatim diagnostic stdout lines are stored in parity_30b_wave3_diagnostic.log.",
+  "staged_wave3_branch_tip": "210906937fd69b45aa1754b33803fc3a5f8bb0e9",
+  "diagnostic_branch_note": "This step-1 diagnostic ran on temporary container commit bf947590 (built from the pre-commit Wave 3 working tree before opt-meta-wave3 c7bb2c19 / 21090693; exact bf947590-to-c7bb2c19 tree equivalence was not archived), NOT on locked official commit ba40636d. Verbatim stdout lines are stored in parity_30b_wave3_diagnostic.log.",
+  "official_ba40636d_clipping_crossings": {
+    "source": "competition/artifacts/opt-meta/result.json",
+    "max_grad_norm": 1.0,
+    "norm_direction_summary": "Across 11 unique shapes, head step-1 pre-clip grad_norm is higher by +3.1% to +32.5% at 8 shapes, up +0.7% at 1, and lower at 2.",
+    "shapes_crossing_1_0_all_3_repeats": [
+      {"shape": "2048x16", "base_median": 1.5, "head_median": 0.934, "direction": "drops_below_1.0"},
+      {"shape": "4096x8", "base_median": 0.949, "head_median": 1.063, "direction": "rises_above_1.0"},
+      {"shape": "8192x1", "base_median": 0.949, "head_median": 1.016, "direction": "rises_above_1.0"},
+      {"shape": "16384x1", "base_median": 0.973, "head_median": 1.289, "direction": "rises_above_1.0"},
+      {"shape": "32768x1", "base_median": 0.973, "head_median": 1.203, "direction": "rises_above_1.0"}
+    ]
+  },
   "open_caveats": [
-    "Fresh PEFT initializes lora_B to zero, so step 1 has 364 active nonzero lora_B gradients and 364 zero lora_A gradients.",
-    "No FP32 reference anchor was run at 2048x16 or 16384x1 yet.",
-    "In the official ba40636d result.json, head step-1 grad_norm is higher than base at 8 of 11 shapes (+3% to +32%).",
-    "At 16384x1, disabling fused head CE moved head grad_norm by 0.0026 (1.2756 -> 1.273), ruling out head CE as the primary source, while HALO_FUSED_LORA_LINEAR=0, HALO_MUSE_GLIMMER_KERNELS=0, and unpacked base GEMM ablations remain open until space-1 re-enables.",
-    "30B nonzero-B multi-step update parity, uneven accumulation, and multi-GPU paths remain open."
+    "Fresh PEFT initializes lora_B to zero, so step 1 has 364 active nonzero lora_B gradients and 364 zero lora_A gradients across 728 gradient-bearing tensor handles.",
+    "At 2048x16, parity_30b_wave3_diagnostic.log records fa4_hits=104 (Wave 3 direct dense FA4, absent from locked ba40636d), so that diagnostic does not directly validate ba40636d's attention path. At 16384x1, fa4_hits=0 rules out direct dense FA4 dispatch as the driver of the 16384x1 shift.",
+    "No FP32 reference anchor was run at 2048x16, 4096x8, 8192x1, 16384x1, or 32768x1 yet.",
+    "Interactive 16384x1 spot checks (stock FA2 ~1.008 and head with HALO_FUSED_SFT_HEAD_LOSS=0 ~1.273) were observed interactively during profiling and are NOT present in the committed 14-line log excerpt; aggregate 0.0026 shift alone does not rule out per-tensor or attention interactions.",
+    "Per-feature bisections (HALO_FUSED_LORA_LINEAR=0, HALO_MUSE_GLIMMER_KERNELS=0, unpacked base GEMM), nonzero-lora_B multi-step update parity on the exact promoted SHA, uneven accumulation, and multi-GPU paths remain open until space-1 re-enables."
   ],
   "step1_30b_comparisons": [
     {
@@ -25,6 +38,7 @@
       "loss_abs_diff": 9.95e-05,
       "ref_grad_norm": 1.502176,
       "cand_grad_norm": 0.948461,
+      "grad_norm_delta_pct_vs_ref": -36.86,
       "active_nonzero_tensors": 364,
       "total_stepped_tensors": 728,
       "per_tensor_cosine": {
@@ -33,13 +47,14 @@
         "median": 0.99869
       },
       "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight",
-      "reading": "Switching unmodified stock Halo from FA4 to FA2 moves step-1 grad_norm by 58% (1.5022 -> 0.9485) and crosses the 1.0 clip threshold, corroborating Muse Glimmer's documented bf16 backend sensitivity."
+      "reading": "Switching unmodified stock Halo from FA4 to FA2 lowers step-1 grad_norm by 36.9% relative to FA4 (1.5022 -> 0.9485; +58.4% relative to FA2) and crosses the 1.0 clip threshold, matching Muse Glimmer's documented bf16 backend sensitivity."
     },
     {
       "shape": "2048x16",
-      "pair": "stock_base_fa2 vs wave3_head (bf947590)",
+      "pair": "stock_base_fa2 vs wave3_head (bf947590, fa4_hits=104)",
       "ref_commit": "4a6c0a604202",
       "cand_commit": "bf947590",
+      "cand_direct_fa4_hits": 104,
       "ref_loss": 0.905305,
       "cand_loss": 0.905515,
       "loss_abs_diff": 0.000211,
@@ -53,13 +68,14 @@
         "median": 0.99871
       },
       "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.q_proj.lora_B.default.weight",
-      "reading": "Wave 3 head matches unmodified stock FA2 within 1.8% aggregate grad_norm with median cosine 0.99871 and all 364 active tensors positive cosine, though p5 cosine is 0.442 (tail magnitude/update impact open)."
+      "reading": "Wave 3 head (taking direct dense FA4, fa4_hits=104, which ba40636d does not have) sits within 1.8% of unmodified stock FA2 with median cosine 0.99871, though p5 cosine is 0.442 and no FP32 reference anchor has run."
     },
     {
       "shape": "2048x16",
-      "pair": "stock_base_fa4 vs wave3_head (bf947590)",
+      "pair": "stock_base_fa4 vs wave3_head (bf947590, fa4_hits=104)",
       "ref_commit": "4a6c0a604202",
       "cand_commit": "bf947590",
+      "cand_direct_fa4_hits": 104,
       "ref_loss": 0.905404,
       "cand_loss": 0.905515,
       "loss_abs_diff": 0.000111,
@@ -73,13 +89,14 @@
         "median": 0.99815
       },
       "worst_tensor": "base_model.model.model.language_model.layers.11.self_attn.k_proj.lora_B.default.weight",
-      "reading": "Mirrors the unmodified FA4 vs FA2 discrepancy; FP32 reference anchor still needed."
+      "reading": "Mirrors the unmodified FA4 vs FA2 discrepancy; note cand used direct dense FA4 (fa4_hits=104) while ba40636d uses stock FA4 dispatch. FP32 anchor and exact-SHA parity remain open."
     },
     {
       "shape": "16384x1",
-      "pair": "stock_base_fa4 vs wave3_head (bf947590)",
+      "pair": "stock_base_fa4 vs wave3_head (bf947590, fa4_hits=0)",
       "ref_commit": "4a6c0a604202",
       "cand_commit": "bf947590",
+      "cand_direct_fa4_hits": 0,
       "ref_loss": 0.882558,
       "cand_loss": 0.882909,
       "loss_abs_diff": 0.000351,
@@ -93,15 +110,17 @@
         "median": 0.99042
       },
       "worst_tensor": "base_model.model.model.language_model.layers.10.self_attn.k_proj.lora_B.default.weight",
-      "head_ce_ablation": {
-        "stock_base_fa2_grad_norm_logged": 1.008,
-        "head_with_fused_head_ce_grad_norm": 1.275576,
-        "head_without_fused_head_ce_grad_norm_logged": 1.273,
-        "reading": "Disabling fused head CE moves aggregate grad_norm by 0.0026, ruling out head CE as the main driver. The remaining +27% to +31% gap above stock FA2/FA4 is not yet bisected across fused LoRA, packing, and Muse Glimmer kernels."
+      "interactive_unlogged_spot_checks": {
+        "in_committed_log_excerpt": false,
+        "stock_base_fa2_grad_norm_observed": 1.008,
+        "head_with_fused_head_ce_grad_norm_logged": 1.275576,
+        "head_without_fused_head_ce_grad_norm_observed": 1.273,
+        "reading": "fa4_hits=0 rules out direct dense FA4 dispatch as the driver of the 16384x1 shift. Interactive unlogged spot checks observed stock FA2 ~1.008 and CE-off head ~1.273 (0.0026 aggregate shift); full per-feature bisection and FP32 anchor remain open."
       }
     }
   ],
-  "gpu_test_suites_verified_on_b200_wave3_bf947590": {
+  "interactive_test_runs_unlogged_pre_cap": {
+    "note": "Observed during interactive B200 development on pre-commit working tree bf947590; raw logs are not committed here and exact-SHA re-runs on opt-meta-wave3 (21090693) await Modal space-1 re-enablement.",
     "test_muse_glimmer_optimizations.py": "7/7 PASS on bf947590 (staged on opt-meta-wave3; not present on locked ba40636d)",
     "test_family_packing_isolation.py --family muse_glimmer": "7/7 PASS (drift_rel=0.0, versus_alone_rel=0.0, leak_rel=1.473)",
     "test_adamw_bf16.py": "13/13 PASS",

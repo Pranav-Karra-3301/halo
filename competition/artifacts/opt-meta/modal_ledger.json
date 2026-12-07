@@ -20,7 +20,7 @@
     },
     "cpu_core_usd_per_sec": 1.31e-05,
     "memory_gib_usd_per_sec": 2.22e-06,
-    "note": "kit_wall_seconds is compare.py process wall time from each result.json, a lower bound on billed Modal container time (excludes image startup and git/data staging). Both GPU-only and 8-CPU/128-GiB container estimates are reported."
+    "note": "kit_wall_seconds is compare.py process wall time from each result.json, a lower bound on billed Modal container time (excludes image startup and git/data staging). Both GPU-only and 8-CPU/128-GiB container estimates are reported; containers with cpu=(8.0, 16.0) burst allocation can bill up to 16 cores under load, so the 8-core container figure is a lower bound."
   },
   "totals_committed_artifacts": {
     "runs": 5,
@@ -63,6 +63,7 @@
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
       "estimated_gpu_usd": 26.0531,
       "estimated_total_usd": 30.9227,
+      "container_wall_seconds": null,
       "source_artifact": "competition/artifacts/opt-meta/result.json",
       "notes": "Official single-container 3-repeat 12-label (11 unique shapes) B200 benchmark on ba40636d (1.8478x geomean, 7/7 checks PASS). Feed for competition/submission.yaml."
     },
@@ -90,6 +91,7 @@
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
       "estimated_gpu_usd": 13.5517,
       "estimated_total_usd": 16.0846,
+      "container_wall_seconds": null,
       "source_artifact": "competition/artifacts/opt-meta/replication_6pt_result.json",
       "notes": "Separate Modal B200 container 3-repeat run on ba40636d covering the six shortest shapes (1024x1 through 4096x8); max speedup delta vs meta_official_r3 is 1.34% (physical host ID was not recorded in the historical runner)."
     },
@@ -117,6 +119,7 @@
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
       "estimated_gpu_usd": 6.0476,
       "estimated_total_usd": 7.178,
+      "container_wall_seconds": null,
       "source_artifact": "competition/artifacts/opt-meta/wave1_preview5_result.json",
       "notes": "Wave 1 (ab55502a) 1-repeat preview on 5 shapes (1024x1, 1024x32, 4096x1, 4096x8, 16384x1; raw 1.7652x); subset differs from official 11-shape sweep."
     },
@@ -144,6 +147,7 @@
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
       "estimated_gpu_usd": 2.9896,
       "estimated_total_usd": 3.5483,
+      "container_wall_seconds": null,
       "source_artifact": "competition/artifacts/opt-meta/wave25_preview5_result.json",
       "notes": "Wave 2.5 (f41be3bd) 1-repeat preview on 5 shapes (1024x1, 4096x1, 8192x1, 16384x1, 4096x8; four batch-1 shapes, raw 2.1008x); not directly comparable to the 11-shape official geomean."
     },
@@ -171,8 +175,9 @@
       "extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
       "estimated_gpu_usd": 2.8314,
       "estimated_total_usd": 3.3606,
+      "container_wall_seconds": null,
       "source_artifact": "competition/artifacts/opt-meta/wave3_preview5_result.json",
-      "notes": "Staged Wave 3 1-repeat preview measuring temporary container commit bf947590 (built from the working tree later committed as opt-meta-wave3 c7bb2c19; 5 shapes: 1024x1, 4096x1, 16384x1, 4096x8, 32768x1; raw 1.9192x vs 1.9034x matched-5 on ba40636d). Full 3-repeat sweep of opt-meta-wave3 awaits Modal space-1 re-enablement."
+      "notes": "Staged Wave 3 1-repeat preview measuring temporary container commit bf947590 (built from the pre-commit Wave 3 working tree, later committed on opt-meta-wave3 at c7bb2c19 and hardened through 21090693; exact bf947590-to-c7bb2c19 tree equivalence was not archived; 5 shapes: 1024x1, 4096x1, 16384x1, 4096x8, 32768x1; raw 1.9192x vs 1.9034x matched-5 on ba40636d, +0.83%). Full 3-repeat sweep of opt-meta-wave3 awaits Modal space-1 re-enablement."
     }
   ],
   "token_economics_b200": {
