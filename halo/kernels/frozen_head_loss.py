@@ -94,6 +94,19 @@ def _softcap_ce_inplace_kernel(
 
         target_val += tl.sum(tl.where(offs_v == target, z, 0.0), axis=0)
 
+    if l_sum == 0.0:
+        # Wholly -inf row: match F.cross_entropy (NaN loss, NaN entropy, all-NaN logit gradients).
+        tl.store(losses_ptr + row, float("nan"))
+        tl.store(preds_ptr + row, 0)
+        if COMPUTE_ENTROPY:
+            tl.store(entropies_ptr + row, float("nan"))
+        if COMPUTE_GRAD:
+            nans = tl.full([BLOCK_V], float("nan"), dtype=tl.float32)
+            for v0 in range(0, vocab_size, BLOCK_V):
+                offs_v = v0 + tl.arange(0, BLOCK_V)
+                tl.store(row_ptr + offs_v, nans, mask=offs_v < vocab_size)
+        return
+
     lse_shifted = tl.log(l_sum)
     tl.store(losses_ptr + row, lse_shifted + (m - target_val))
     tl.store(preds_ptr + row, best_idx.to(tl.int64))
@@ -252,21 +265,24 @@ class _FrozenHeadChunkedCE(torch.autograd.Function):
         return dhidden, None, None, None, None, None, None, None
 
 
+def _supports_frozen_head_ce_autocast(device: torch.device) -> bool:
+    if torch.is_autocast_enabled(device.type):
+        return torch.get_autocast_dtype(device.type) in (torch.bfloat16, torch.float32)
+    return True
+
+
 def supports_frozen_head_ce_operands(
     hidden: torch.Tensor, weight: torch.Tensor, targets: torch.Tensor, reduction: str
 ) -> bool:
     """Whether :func:`frozen_head_chunked_ce` accepts these operands under the active CUDA autocast dtype."""
-    if (
-        not hidden.is_cuda
-        or hidden.dtype not in (torch.bfloat16, torch.float32)
-        or weight.dtype != hidden.dtype
-        or targets.dtype != torch.long
-        or reduction not in ("mean", "sum")
-    ):
-        return False
-    if torch.is_autocast_enabled(hidden.device.type):
-        return torch.get_autocast_dtype(hidden.device.type) in (torch.bfloat16, torch.float32)
-    return True
+    return (
+        hidden.is_cuda
+        and hidden.dtype in (torch.bfloat16, torch.float32)
+        and weight.dtype == hidden.dtype
+        and targets.dtype == torch.long
+        and reduction in ("mean", "sum")
+        and _supports_frozen_head_ce_autocast(hidden.device)
+    )
 
 
 def frozen_head_chunked_ce(
@@ -307,7 +323,7 @@ def frozen_head_chunked_ce(
     if reduction not in ("mean", "sum"):
         raise ValueError(f"frozen_head_chunked_ce supports reduction 'mean' or 'sum', got {reduction!r}")
     h_in, w_in, b_in = hidden, weight, bias
-    if not supports_frozen_head_ce_operands(hidden, weight, targets, reduction):
+    if not _supports_frozen_head_ce_autocast(hidden.device):
         ac_dtype = torch.get_autocast_dtype(hidden.device.type)
         raise ValueError(
             f"frozen_head_chunked_ce does not support {ac_dtype} autocast; disable autocast or use bfloat16."
@@ -338,7 +354,7 @@ def warm_frozen_head_loss_kernels(
     device: torch.device, dtype: torch.dtype, hidden_size: int, vocab_size: int, softcap: float | None
 ) -> None:
     """Compile the frozen-head chunked CE kernel at load so step 1 compiles nothing."""
-    if device.type != "cuda" or vocab_size <= 0:
+    if device.type != "cuda" or vocab_size <= 0 or dtype not in (torch.bfloat16, torch.float32):
         return
     warm_vocab = 4096 if vocab_size >= 4096 else vocab_size
     with torch.enable_grad():

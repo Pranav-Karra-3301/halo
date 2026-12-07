@@ -25,7 +25,7 @@ from halo.models.attention.gpt_oss_sinks import (
 )
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
-    configure_fa4_determinism_check,
+    register_fa4_determinism_check,
     register_inkling2_relative_flex,
 )
 from halo.models.attention.layout import (
@@ -210,7 +210,7 @@ def flash_attention_deterministic() -> bool:
     return os.environ.get(FLASH_ATTENTION_DETERMINISTIC_ENV, "0") == "1"
 
 
-configure_fa4_determinism_check(flash_attention_deterministic)
+register_fa4_determinism_check(flash_attention_deterministic)
 
 
 def enable_flash_attention_deterministic() -> None:

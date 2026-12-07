@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import torch
 from liger_kernel.transformers.auto_model import MODEL_TYPE_TO_APPLY_LIGER_FN
@@ -454,6 +454,13 @@ def apply_liger_kernel(
     requested = frozenset(key for key, value in (liger_kernel_config or {}).items() if value)
     _warn_remote_only_spec_on_native_config(model_type, fallback_type, model_config)
     applied_config = _run_resolved_applier(model_type, user_overrides, fallback_type, requested)
+    if (
+        applied_config is not None
+        and isinstance(liger_kernel_config, Mapping)
+        and liger_kernel_config.get("fused_linear_cross_entropy") is False
+    ):
+        # Preserve an explicit user FLCE opt-out even when the family's applier filters that flag out of its kwargs.
+        applied_config = {**applied_config, "fused_linear_cross_entropy": False}
     set_config_field_run_scoped(model_config, LIGER_APPLIED_CONFIG_ATTR, applied_config)
     return applied_config
 

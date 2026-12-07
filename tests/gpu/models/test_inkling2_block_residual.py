@@ -351,15 +351,16 @@ def check_attention_sink_and_frozen_head_ce() -> None:
     bad_loss, _ = frozen_head_chunked_ce(h_ign[:2].detach(), w0, bad_t, softcap=30.0)
     assert torch.isnan(bad_loss), f"expected NaN on out-of-range target, got {bad_loss.item()}"
 
-    # Non-target NaN logit must propagate NaN through loss, entropy, and dHidden (matching F.cross_entropy).
-    h_nan = torch.ones((1, 1), device=DEV, dtype=torch.float32, requires_grad=True)
-    w_nan = torch.tensor([[1.0], [float("nan")], [2.0]], device=DEV, dtype=torch.float32)
-    t_nan = torch.zeros((1,), device=DEV, dtype=torch.long)
-    loss_nan, _, ent_nan = frozen_head_chunked_ce(h_nan, w_nan, t_nan, softcap=None, return_entropy=True)
-    loss_nan.backward()
-    assert torch.isnan(loss_nan) and torch.isnan(ent_nan) and torch.isnan(h_nan.grad).all(), (
-        f"non-target NaN must propagate: loss={loss_nan.item()}, ent={ent_nan.item()}"
-    )
+    # Non-target NaN logit and wholly -inf rows must both match F.cross_entropy (NaN loss, NaN entropy, all-NaN dHidden).
+    for row_logits in ([[1.0], [float("nan")], [2.0]], [[float("-inf")], [float("-inf")], [float("-inf")]]):
+        h_nan = torch.ones((1, 1), device=DEV, dtype=torch.float32, requires_grad=True)
+        w_nan = torch.tensor(row_logits, device=DEV, dtype=torch.float32)
+        t_nan = torch.zeros((1,), device=DEV, dtype=torch.long)
+        loss_nan, _, ent_nan = frozen_head_chunked_ce(h_nan, w_nan, t_nan, softcap=None, return_entropy=True)
+        loss_nan.backward()
+        assert torch.isnan(loss_nan) and torch.isnan(ent_nan) and torch.isnan(h_nan.grad).all(), (
+            f"nonfinite row {row_logits} must produce NaN loss/ent/grad: loss={loss_nan.item()}, ent={ent_nan.item()}"
+        )
 
     # Invalid dtype (fp16), non-integer targets (float), and shape mismatch raise ValueError.
     for bad_call in (
@@ -554,15 +555,31 @@ def check_inkling2_fused_layer_kernels() -> None:
         (x_ref * (thr / (ref_n + 1e-6)).clamp(max=1.0)).sum().backward()
         torch.testing.assert_close(x_edge.grad, x_ref.grad, rtol=1e-5, atol=1e-5)
 
-    # Native bf16 static-conv cancellation witness: fused fp32 accumulation matches exact fp64 math (0.0008735657)
-    # within 1 bf16 ULP, whereas double-rounded bf16 F.conv1d rounds the intermediate sum before adding x to 0.0.
-    x_can = torch.tensor([[[0.0], [0.0], [1.0], [1.0]]], device=DEV, dtype=torch.bfloat16)
-    w_can = torch.tensor([[0.0, 0.0, 1.0 / 512.0, -1.0]], device=DEV, dtype=torch.bfloat16)
-    y_can_fused = fused_static_short_conv_k4(x_can, w_can)[0, 3, 0].float()
-    y_can_fp64 = (1.0 / 512.0) / math.sqrt(5.0)
-    assert abs(y_can_fused.item() - y_can_fp64) < 1e-5, (
-        f"fused static conv cancellation={y_can_fused.item()} vs exact fp64={y_can_fp64}"
+    # Native bf16 static-conv cancellation witness: compare fused fp32 accumulation against both exact fp64 and stock
+    # native bf16 F.conv1d + residual on forward and backward. Fused forward matches exact fp64 (0.000873464) to the
+    # exact nearest bf16 value (0.0008735657, 0 ULP), and fused last-input dx matches exact fp64 (0.0), whereas
+    # double-rounded native bf16 F.conv1d cancels forward to 0.0 (gap ~8.74e-4) and shifts dx by ~-5.20e-5.
+    x_can_f = torch.tensor([[[0.0], [0.0], [1.0], [1.0]]], device=DEV, dtype=torch.bfloat16, requires_grad=True)
+    w_can_f = torch.tensor([[0.0, 0.0, 1.0 / 512.0, -1.0]], device=DEV, dtype=torch.bfloat16, requires_grad=True)
+    y_can_f = fused_static_short_conv_k4(x_can_f, w_can_f)
+    y_can_f[0, 3, 0].backward()
+
+    x_can_s = x_can_f.detach().clone().requires_grad_(True)
+    w_can_s = w_can_f.detach().clone().requires_grad_(True)
+    y_can_s = (
+        F.conv1d(x_can_s.transpose(1, 2), w_can_s.unsqueeze(1), padding=3, groups=1)[:, :, :4].transpose(1, 2)
+        + x_can_s
+    ) * (5.0**-0.5)
+    y_can_s[0, 3, 0].backward()
+
+    y_can_fp64_bf16 = torch.tensor((1.0 / 512.0) / math.sqrt(5.0), device=DEV, dtype=torch.bfloat16)
+    assert torch.equal(y_can_f[0, 3, 0], y_can_fp64_bf16), (
+        f"fused static conv cancellation={y_can_f[0, 3, 0].item()} vs exact nearest bf16={y_can_fp64_bf16.item()}"
     )
+    assert abs(y_can_f[0, 3, 0].float().item() - y_can_s[0, 3, 0].float().item()) < 1e-3
+    assert x_can_f.grad[0, 3, 0].item() == 0.0
+    assert abs(x_can_f.grad[0, 3, 0].float().item() - x_can_s.grad[0, 3, 0].float().item()) < 1e-4
+    assert torch.allclose(w_can_f.grad.float(), w_can_s.grad.float(), atol=2e-3, rtol=2e-3)
 
     # Pre-masked packed static & dynamic conv fallbacks isolate prior-document Inf values in forward outputs (no NaN).
     apply_inkling2_patches()

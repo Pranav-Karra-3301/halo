@@ -3,7 +3,7 @@ metrics, folded across the world once per log."""
 
 import inspect
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
@@ -22,7 +22,6 @@ from halo.kernels.logprobs import LABEL_IGNORE_INDEX
 from halo.model_loading.liger.cross_entropy import FusedHeadLossUnavailable, fused_head_loss
 from halo.model_loading.liger.dispatch import LIGER_APPLIED_CONFIG_ATTR, fused_loss_applied
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
-from halo.models.attention.inkling2_relative_flex import warm_inkling2_relative_flex_kernels
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
 from halo.models.introspection.config_access import get_config_field
 from halo.models.introspection.module_tree import hidden_state_backbone
@@ -30,7 +29,7 @@ from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.moe.balancing import expert_load_token_weights
 from halo.models.moe.config_fields import require_router_aux_loss_coef
 from halo.models.mtp.acceptance import MTP_ACCEPTANCE_GREEDY, MTP_ACCEPTANCE_TV, MTP_SCORED_POSITIONS, MTP_TOP1
-from halo.runtime.ranks import get_global_world_size, is_global_main_process
+from halo.runtime.ranks import is_global_main_process
 from halo.trainers.construction.ctor_slots import get_ctor_arg, get_ctor_config, resolve_ctor_positions
 from halo.trainers.construction.trainer_rules import reject_cp_packed_collator, reject_multi_document_collator
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
@@ -189,22 +188,6 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         self._sft_fused_head_cache: dict[int, _SftFusedHead | None] = {}
         self._sft_fused_head_active_logged: set[int] = set()
         self._sft_fused_head_miss_logged: set[tuple[int, str]] = set()
-        self._warm_single_rank_inkling_kernels()
-
-    def _warm_single_rank_inkling_kernels(self) -> None:
-        """Warm Inkling 2 kernels at trainer init on single-GPU runs so no step compiles mid-run (multi-rank runs
-        already warm behind the collective barrier in :func:`halo.model_loading.parallel.whole_model.warm_attention_kernels`)."""
-        if get_global_world_size() > 1 or not torch.cuda.is_available():
-            return
-        model = getattr(self, "model", None)
-        if model is None:
-            return
-        params = list(model.parameters())
-        cuda_param = next((p for p in params if p.device.type == "cuda"), None)
-        if cuda_param is None:
-            return
-        run_dtype = next((p.dtype for p in params if p.dtype in (torch.bfloat16, torch.float16)), cuda_param.dtype)
-        warm_inkling2_relative_flex_kernels(model, dtype=run_dtype, device=cuda_param.device)
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Under CP, the wrapper's loss on this rank's chunk. Metrics are recorded for the once-per-log flush, where
@@ -247,9 +230,6 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         without materializing ``[B, S, V]`` fp32 logits (e.g. softcapped or vocab-truncated heads that Liger's
         ``lce_forward`` does not patch)."""
         if model is None:
-            return None
-        user_liger = getattr(self.args, "liger_kernel_config", None)
-        if isinstance(user_liger, Mapping) and user_liger.get("fused_linear_cross_entropy") is False:
             return None
         base = base_transformers_model(model)
         cache = self._sft_fused_head_cache

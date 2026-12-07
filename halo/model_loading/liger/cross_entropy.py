@@ -253,6 +253,8 @@ def fused_head_ce_sum(
     the gradients in the forward, so no ``[N, V]`` logits plane exists. A logit scale needs a bias-free head; the
     softcap runs in the cross-entropy kernel. ``frozen_head`` leaves the head out of the graph, as Liger keys the
     weight gradient on the weight's ``requires_grad``."""
+    if targets.dtype != torch.long:
+        raise RuntimeError(f"expected scalar type Long but found {targets.dtype}")
     weight, bias = transform.kept_rows(head.weight, head.bias)
     if frozen_head:
         weight, bias = weight.detach(), None if bias is None else bias.detach()

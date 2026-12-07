@@ -79,7 +79,7 @@ _FA4_HEAD_DIMS = (64, 128)
 _fa4_deterministic_predicate: Callable[[], bool] | None = None
 
 
-def configure_fa4_determinism_check(predicate: Callable[[], bool]) -> None:
+def register_fa4_determinism_check(predicate: Callable[[], bool]) -> None:
     """Register the canonical flash-attention determinism reader for Near+Far FA4 gating."""
     global _fa4_deterministic_predicate
     _fa4_deterministic_predicate = predicate
