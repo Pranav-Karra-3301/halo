@@ -297,6 +297,10 @@ class _FakeLM(torch.nn.Module):
     def get_output_embeddings(self):
         return self.lm_head
 
+    @property
+    def base_model(self):
+        return self.model
+
     def forward(self, **kwargs):
         raise AssertionError("unfused model.forward should not run when frozen-head FLCE dispatches")
 

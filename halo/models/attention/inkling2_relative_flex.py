@@ -391,7 +391,9 @@ def inkling2_relative_flex_attention(
         query, key, value, position_bias = (
             t if t.requires_grad else t.detach().requires_grad_() for t in (query, key, value, position_bias)
         )
-    kernel_options = None if query.dtype == torch.float32 else _KERNEL_OPTIONS
+    # Custom 64x128 tiles exceed Blackwell's 232 KB shared-memory limit at head_dim=256 (328 KB); let Inductor auto-tile
+    # wider heads while keeping 64x128 for Inkling 2's 128-wide attention layers.
+    kernel_options = None if (query.dtype == torch.float32 or head_dim > 128) else _KERNEL_OPTIONS
     enable_gqa = key.shape[1] != query.shape[1]
     use_batched = query.is_cuda and batch > 1 and attention_mask is None and position_ids.shape[0] == 1
 

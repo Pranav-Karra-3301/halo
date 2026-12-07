@@ -22,7 +22,10 @@ import time
 import uuid
 from pathlib import Path
 
-import modal
+# Keep Modal's runtime packages isolated from Halo's pinned Python environment (human-docs/modal.md).
+os.environ.setdefault("MODAL_IMAGE_BUILDER_VERSION", "2025.06")
+
+import modal  # noqa: E402
 
 
 def _require_modal_min_version(min_ver: tuple[int, int] = (1, 3)) -> None:
