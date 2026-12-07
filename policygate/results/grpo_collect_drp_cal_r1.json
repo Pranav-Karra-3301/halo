@@ -1,0 +1,215 @@
+{
+  "tag": "drp_cal_r1",
+  "model": "/mnt/halo/merged/sft_v4_calibrated_ep2",
+  "num_shards": 4,
+  "group_size": 8,
+  "temperature": 0.85,
+  "merged": {
+    "grpo_path": "/mnt/halo/data/grpo_v4_drp_cal_r1.jsonl",
+    "dpo_path": "/mnt/halo/data/dpo_v4_drp_cal_r1.jsonl",
+    "grpo_validation": {
+      "path": "/mnt/halo/data/grpo_v4_drp_cal_r1.jsonl",
+      "n_groups": 98,
+      "non_degenerate_groups": 98,
+      "total_completions": 266,
+      "tool_call_completions": 209
+    },
+    "dpo_pairs": 98,
+    "state_a_groups": 0,
+    "state_b_groups": 0,
+    "oracle_anchored_groups": 59
+  },
+  "per_shard": [
+    {
+      "shard_idx": 0,
+      "n_specs": 135,
+      "total_groups": 15,
+      "oracle_anchored_groups": 11,
+      "pure_on_policy_groups": 4,
+      "dropped_all_pass_groups": 120,
+      "dropped_degenerate_groups": 0,
+      "dpo_pairs": 15,
+      "reward_mean": 0.0323,
+      "elapsed_s": 199.5,
+      "grpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/grpo_shard_drp_0.jsonl",
+      "dpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/dpo_shard_drp_0.jsonl",
+      "telemetry": {
+        "label": "drp_rlvr_shard0",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 199.52,
+        "gpu_seconds": 199.52,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.21892,
+        "peak_vram_gb": 38.24
+      }
+    },
+    {
+      "shard_idx": 1,
+      "n_specs": 135,
+      "total_groups": 4,
+      "oracle_anchored_groups": 1,
+      "pure_on_policy_groups": 3,
+      "dropped_all_pass_groups": 131,
+      "dropped_degenerate_groups": 0,
+      "dpo_pairs": 4,
+      "reward_mean": 0.0,
+      "elapsed_s": 202.5,
+      "grpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/grpo_shard_drp_1.jsonl",
+      "dpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/dpo_shard_drp_1.jsonl",
+      "telemetry": {
+        "label": "drp_rlvr_shard1",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 202.5,
+        "gpu_seconds": 202.5,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.22219,
+        "peak_vram_gb": 38.15
+      }
+    },
+    {
+      "shard_idx": 2,
+      "n_specs": 135,
+      "total_groups": 45,
+      "oracle_anchored_groups": 45,
+      "pure_on_policy_groups": 0,
+      "dropped_all_pass_groups": 90,
+      "dropped_degenerate_groups": 0,
+      "dpo_pairs": 45,
+      "reward_mean": -0.2302,
+      "elapsed_s": 225.6,
+      "grpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/grpo_shard_drp_2.jsonl",
+      "dpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/dpo_shard_drp_2.jsonl",
+      "telemetry": {
+        "label": "drp_rlvr_shard2",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 225.68,
+        "gpu_seconds": 225.68,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.24762,
+        "peak_vram_gb": 38.17
+      }
+    },
+    {
+      "shard_idx": 3,
+      "n_specs": 135,
+      "total_groups": 2,
+      "oracle_anchored_groups": 0,
+      "pure_on_policy_groups": 2,
+      "dropped_all_pass_groups": 133,
+      "dropped_degenerate_groups": 0,
+      "dpo_pairs": 2,
+      "reward_mean": -0.4286,
+      "elapsed_s": 211.5,
+      "grpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/grpo_shard_drp_3.jsonl",
+      "dpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/dpo_shard_drp_3.jsonl",
+      "telemetry": {
+        "label": "drp_rlvr_shard3",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 211.54,
+        "gpu_seconds": 211.54,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.23211,
+        "peak_vram_gb": 38.18
+      }
+    },
+    {
+      "domain": "calibration_ih_hard",
+      "n_scenarios": 320,
+      "state_a_groups": 0,
+      "state_b_groups": 32,
+      "oracle_anchored_groups": 2,
+      "dropped_all_pass_groups": 288,
+      "dropped_degenerate_groups": 0,
+      "dpo_pairs": 32,
+      "reward_mean": 0.2128,
+      "total_groups": 32,
+      "elapsed_s": 241.4,
+      "grpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/grpo_shard_calibration_ih_hard.jsonl",
+      "dpo_path": "/mnt/halo/data/grpo_shards/drp_cal_r1/dpo_shard_calibration_ih_hard.jsonl",
+      "telemetry": {
+        "label": "grpo_rollout_calibration_ih_hard",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 241.48,
+        "gpu_seconds": 241.48,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.26496,
+        "peak_vram_gb": 22.11
+      }
+    }
+  ],
+  "modal_fanout_ledger": {
+    "n_parallel_containers": 5,
+    "gpu_type": "H100",
+    "fanout_wall_s": 255.27,
+    "serial_equiv_gpu_s": 1080.72,
+    "fanout_speedup_x": 4.23,
+    "total_est_cost_usd": 1.1858,
+    "per_shard": [
+      {
+        "label": "drp_rlvr_shard0",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 199.52,
+        "gpu_seconds": 199.52,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.21892,
+        "peak_vram_gb": 38.24
+      },
+      {
+        "label": "drp_rlvr_shard1",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 202.5,
+        "gpu_seconds": 202.5,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.22219,
+        "peak_vram_gb": 38.15
+      },
+      {
+        "label": "drp_rlvr_shard2",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 225.68,
+        "gpu_seconds": 225.68,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.24762,
+        "peak_vram_gb": 38.17
+      },
+      {
+        "label": "drp_rlvr_shard3",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 211.54,
+        "gpu_seconds": 211.54,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.23211,
+        "peak_vram_gb": 38.18
+      },
+      {
+        "label": "grpo_rollout_calibration_ih_hard",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "image_tag": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+        "wall_s": 241.48,
+        "gpu_seconds": 241.48,
+        "rate_usd_per_hr": 3.95,
+        "est_cost_usd": 0.26496,
+        "peak_vram_gb": 22.11
+      }
+    ]
+  }
+}

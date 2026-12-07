@@ -29,15 +29,15 @@ lora_r: 32
 lora_alpha: 64
 lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
 
-# Training (effective batch = 2 x 8 = 16 rollout rows per optimizer step)
+# Training (effective batch = 2 x 4 = 8 rollout rows per optimizer step)
 per_device_train_batch_size: 2
 per_device_eval_batch_size: 2
-gradient_accumulation_steps: 8
-num_train_epochs: 2.0
-learning_rate: 1.0e-05
+gradient_accumulation_steps: 4
+num_train_epochs: 3.0
+learning_rate: 8.0e-06
 weight_decay: 0.01
 lr_scheduler_type: cosine
-warmup_steps: 10
+warmup_steps: 4
 max_grad_norm: 1.0
 bf16: true
 gradient_checkpointing: true
