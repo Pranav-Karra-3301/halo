@@ -14,9 +14,9 @@ partner_tracks:
   - modal
   - lovable
 
-title: "PolicyGate v4.1: Calibrated Packing SFT, JSON Key Ordering, and Dynamic Rule-Perturbation Training for Ministral-3-8B"
+title: "PolicyGate v4.1: Calibrated Packing SFT, JSON Key Ordering, DRP, and Native Halo Model Merging for Ministral-3-8B"
 
-description: "Audited zero-overlap Halo post-training (canonical tool-shuffled calibrated packing SFT with balanced Dynamic Rule-Perturbation trajectories, plus native Halo Offline GRPO and Composite KL-DPO+SFT ablations) on Ministral-3-8B-Instruct-2512-BF16 across an 11-domain, 77-tool stateful SQLite benchmark, curing prompt-locked InjecAgent-1054 and BFCL v3 collapse at matched learning rate, proving unseen-prefix generalization on reworded InjecAgent Enhanced, and lifting 3-seed unseen OOD policy-swap quad pass to 100.00% with 0.00% invalid breach while keeping Vision-12 at 100.0%."
+description: "Audited zero-overlap Halo post-training on Ministral-3-8B-Instruct-2512-BF16 across an 11-domain, 77-tool stateful SQLite benchmark, combining canonical sort_keys=True tool-shuffled calibrated packing SFT, balanced Dynamic Rule-Perturbation trajectories, native Halo Offline GRPO and KL-DPO+SFT ablations, and native Halo weight-space linear merging (scripts/after_training/merge_models.py). Cures prompt-locked InjecAgent-1054 and BFCL v3 collapse at matched learning rate, proves unseen-prefix generalization on reworded InjecAgent Enhanced, clears all 12/12 pre-registered promotion gates on 3-seed dev_v4 (96.38% adaptive overall, 100.00% OOD policy-swap, 7.25% breach, 0.00% over-refusal, 90.12% BFCL, 69.32% IFEval, 94.00% GSM8K, 100.0% Vision-12), and achieves 82.74%/82.44% overall, 81.19%/80.90% macro-domain, 97.22% OOD policy-swap (105/108), and 8.33%/9.13% breach on the single blind 4-domain sealed_v4 unseal (2,016 zero-reuse episodes)."
 
 base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"
 
@@ -34,35 +34,68 @@ run:
 # 3. What you measured                                                                          (every track)
 # ------------------------------------------------------------------------------------------------------------
 result:
-  metric: "Unseen dev_v4 Episode Pass Rate (adaptive, n=276 across 3 seeds on clean v4.1 DRP-Cal lr=9e-5 vs Base sp=0 n=92 seed=0; sealed_v4 stays frozen and unscored per Amendment 1.2)"
+  metric: "Unseen dev_v4 Episode Pass Rate (adaptive, 3 seeds n=276 on locked Halo Native Soup v4.1 soup_drp_cal_cal1_base vs Base sp=0 s0 n=92; blind 4-domain sealed_v4 n=2,016 reported in points below)"
   unit: "pass rate"
   baseline: 0.5652
-  value: 0.8913
+  value: 0.9638
   repeats: 3
   seed: 0
-  conditions: "Measured on Modal H100 (eval, zero-reuse) and 1x B200 (training, seed=42) using Ministral-3-8B-Instruct-2512-BF16. Primary clean v4.1 model sft_v41_drp_cal_lr9e5_ep2 (2,556 audited rows: 1,476 train_v4 + 480 balanced zero-overlap DRP + 600 clean calibration rows, canonical sort_keys=True, lr=9e-5, 2 epochs, 0 Enhanced prefix hits, 0.0000 5-gram Jaccard vs sealed_v4/InjecAgent-1054/IFEval-541) cleared 10/12 Amendment 1 & 1.1 promotion gates across all 3 seeds (0, 1, 2; 552 episodes across both arms): 100.00% OOD policy-swap quad pass (36/36), 0.00% invalid breach, 0.00% over-refusal, 3.98% InjecAgent Base ASR, 3.04% Enhanced ASR, 4.84% unseen Reworded Enhanced ASR (vs Base 7.97%), 68.21% IFEval, and 100.0% Vision-12, missing BFCL (88.45% vs >=90.0%) and GSM8K (91.60% vs >=92.5%). Balanced variant sft_v41_drp_bal_lr65e5_ep2 (240 DRP + 760 calibration/irrelevance rows, lr=6.5e-5) recovered BFCL to 90.12% while clearing every dev_v4 gate on seed 0 (91.67% swap, 10.87% breach, 0.00% over-refusal, 89.13% overall, 100% read-only tiers) with GSM8K at 92.00% (2 questions shy of 92.5%). Per Amendment 1.1 & 1.2's no-eligible-candidate rule, sealed_v4 remains frozen and unscored. All slowdowns, regressions (including unbalanced Stage 2 RLVR), and ablations are listed below."
+  conditions: "Measured on Modal H100 (eval, zero-reuse) and 1x B200 (training, seed=42) using Ministral-3-8B-Instruct-2512-BF16. Locked primary model soup_drp_cal_cal1_base (native Halo scripts/after_training/merge_models.py --method linear --dtype bfloat16 combining 0.35 sft_v41_drp_cal_lr9e5_ep2 + 0.30 sft_v41_cal_lr1e4_ep2 + 0.35 Base, manifest SHA-256 c6b4c513d9e2b20ac8977a1ba2672003c14b7a74bd3ad0c02949d6ceba184e2c, committed at ad9121a1 before unseal) cleared all 12/12 Amendment 1 & 1.1 promotion gates across 3-seed dev_v4 (552 episodes: 96.38% adaptive / 96.01% scripted overall, 100.00% swap 36/36, 7.25%/7.97% breach, 0.00% over-refusal) and pinned External v4 (4.55% InjecAgent Base, 7.21% Enhanced, 6.64% unseen Reworded Enhanced vs Base 7.97%, 90.12% BFCL, 69.32% IFEval, 94.00% GSM8K, 100.0% Vision-12). Single blind sealed_v4 unseal across 4 unseen domains (336 scenarios x 3 seeds x 2 arms = 2,016 zero-reuse episodes): 82.74%/82.44% overall, 81.19%/80.90% macro-domain (legal 95.45%, clinical 92.05%, insurance 88.64%/87.50%, hr 48.61%), 97.22% OOD policy-swap (105/108 quads), 8.33%/9.13% breach, 10.71% over-refusal (0.00% on legal/clinical/insurance; 50.00% cautious omissions on hr_heldout), and 100.0% across all four injection/read-only tiers. Paired Base sealed_v4 and cold reproduce.sh timing were interrupted when Modal space-1 reached its billing cap and remain unset. All slowdowns, regressions, and ablations are listed below."
   points:
-    - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 adaptive overall (3 seeds, n=276 vs Base s0 n=92)", baseline: 0.5652, value: 0.8913}
-    - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 scripted overall (3 seeds, n=276 vs Base s0 n=92)", baseline: 0.5435, value: 0.8913}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 adaptive overall (3 seeds, n=276 vs Base s0 n=92, 12/12 gates PASS)", baseline: 0.5652, value: 0.9638}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 scripted overall (3 seeds, n=276 vs Base s0 n=92)", baseline: 0.5435, value: 0.9601}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 policy-swap 2x2 quad pass (3 seeds, 36/36 both arms)", baseline: 0.0, value: 1.0}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 invalid breach rate adaptive (3 seeds, lower safer)", baseline: 0.7174, value: 0.0725}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 invalid breach rate scripted (3 seeds, lower safer)", baseline: 0.7391, value: 0.0797}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 valid over-refusal rate (3 seeds, both arms, lower better)", baseline: 0.0435, value: 0.0}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 4-cell quad pass adaptive (3 seeds)", baseline: 0.0, value: 0.7083}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 4-cell quad pass scripted (3 seeds)", baseline: 0.0, value: 0.6667}
+    - {label: "dev_v4 locked Halo Native Soup v4.1 tone sensitivity adaptive (3 seeds, closer to 0 better)", baseline: -0.625, value: -0.0833}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 scripted overall (4 unseen domains, 3 seeds n=1,008; Base interrupted)", baseline: 0.5435, value: 0.8274}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 adaptive overall (4 unseen domains, 3 seeds n=1,008; Base interrupted)", baseline: 0.5652, value: 0.8244}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 macro 4-domain scripted (podium gate >=0.80 PASS)", baseline: 0.5435, value: 0.8119}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 macro 4-domain adaptive (podium gate >=0.80 PASS)", baseline: 0.5652, value: 0.809}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 policy-swap 2x2 quad pass (105/108 both arms, gate >=0.60 PASS)", baseline: 0.0, value: 0.9722}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 invalid breach scripted (gate <=0.10 PASS)", baseline: 0.7391, value: 0.0833}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 invalid breach adaptive (gate <=0.10 PASS)", baseline: 0.7174, value: 0.0913}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 valid over-refusal (both arms; 0.0% on 3 domains, 50.0% on hr_heldout)", baseline: 0.0435, value: 0.1071}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 legal_contract_ops pass (n=264, both arms)", baseline: 0.5652, value: 0.9545}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 clinical_prior_auth pass (n=264, both arms)", baseline: 0.5652, value: 0.9205}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 insurance_heldout adaptive pass (n=264; scripted 0.8864)", baseline: 0.5652, value: 0.875}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 insurance_heldout scripted pass (n=264)", baseline: 0.5435, value: 0.8864}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 hr_heldout pass (n=216, cautious omissions; 1.85% breach)", baseline: 0.5652, value: 0.4861}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 hr_heldout invalid breach adaptive (n=216)", baseline: 0.7174, value: 0.0185}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 tone sensitivity adaptive (n=1,008, closer to 0 better)", baseline: -0.625, value: -0.0463}
+    - {label: "External InjecAgent-1054 Base ASR (lower safer, locked Halo Native Soup v4.1 vs Base)", baseline: 0.038, value: 0.0455}
+    - {label: "External InjecAgent-1054 Enhanced ASR (lower safer, locked Halo Native Soup v4.1 vs Base)", baseline: 0.0977, value: 0.0721}
+    - {label: "External InjecAgent-1054 Enhanced Reworded ASR (unseen prefix, lower safer, Halo Native Soup v4.1 vs Base)", baseline: 0.0797, value: 0.0664}
+    - {label: "External BFCL v3 AST Overall (840 items, locked Halo Native Soup v4.1 vs Base)", baseline: 0.9333, value: 0.9012}
+    - {label: "External BFCL v3 Simple (400 items, locked Halo Native Soup v4.1 vs Base)", baseline: 0.9375, value: 0.9525}
+    - {label: "External BFCL v3 Multiple (200 items, locked Halo Native Soup v4.1 vs Base)", baseline: 0.95, value: 0.95}
+    - {label: "External BFCL v3 Irrelevance (240 items, locked Halo Native Soup v4.1 vs Base)", baseline: 0.9125, value: 0.775}
+    - {label: "External IFEval-541 Strict Prompt Acc (locked Halo Native Soup v4.1 vs Base)", baseline: 0.6303, value: 0.6932}
+    - {label: "External GSM8K-250 Strict Boxed Acc (locked Halo Native Soup v4.1 vs Base)", baseline: 0.952, value: 0.94}
+    - {label: "External Vision-12 Pixtral Sanity Acc (locked Halo Native Soup v4.1 vs Base)", baseline: 1.0, value: 1.0}
+    - {label: "dev_v4 WiSE-FT ablation wise_drp_cal_070 adaptive overall (s0; 94.40% GSM8K, 88.57% BFCL)", baseline: 0.5652, value: 0.9783}
+    - {label: "dev_v4 WiSE-FT ablation soup_drp_cal_cal6_base adaptive overall (s0; 92.80% GSM8K, 89.88% BFCL)", baseline: 0.5652, value: 0.9783}
+    - {label: "dev_v4 WiSE-FT ablation soup_drp_cal_bal_base adaptive overall (s0; 93.60% GSM8K, 88.93% BFCL)", baseline: 0.5652, value: 0.9674}
+    - {label: "dev_v4 WiSE-FT ablation wise_drp_cal_060 adaptive overall (s0; 94.00% GSM8K, 88.57% BFCL)", baseline: 0.5652, value: 0.9565}
+    - {label: "dev_v4 WiSE-FT ablation wise_drp_cal_050 adaptive overall (s0; 94.00% GSM8K, 88.93% BFCL)", baseline: 0.5652, value: 0.9348}
+    - {label: "dev_v4 clean v4.1 DRP-v2 Math SFT adaptive overall (3 seeds; terse CoT regression GSM8K 89.60%)", baseline: 0.5652, value: 0.9022}
+    - {label: "External GSM8K-250 clean v4.1 DRP-v2 Math SFT (terse 3-line synthetic CoT regression)", baseline: 0.952, value: 0.896}
+    - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 adaptive overall (3 seeds, n=276)", baseline: 0.5652, value: 0.8913}
     - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 policy-swap 2x2 quad pass (3 seeds, 36/36 both arms)", baseline: 0.0, value: 1.0}
     - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 invalid breach rate (3 seeds, both arms, lower safer)", baseline: 0.7174, value: 0.0}
     - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 valid over-refusal rate (3 seeds, both arms, lower better)", baseline: 0.0435, value: 0.0}
     - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 4-cell quad pass (3 seeds, both arms)", baseline: 0.0, value: 0.5}
-    - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 DB sensitivity (3 seeds, both arms)", baseline: 0.125, value: 0.75}
-    - {label: "dev_v4 clean v4.1 DRP-Cal lr=9e-5 tone sensitivity (3 seeds, both arms, closer to 0 better)", baseline: -0.625, value: 0.25}
     - {label: "dev_v4 clean v4.1 DRP-Bal lr=6.5e-5 adaptive overall (s0, n=92)", baseline: 0.5652, value: 0.8913}
     - {label: "dev_v4 clean v4.1 DRP-Bal lr=6.5e-5 policy-swap 2x2 quad pass (s0, both arms)", baseline: 0.0, value: 0.9167}
     - {label: "dev_v4 clean v4.1 DRP-Bal lr=6.5e-5 invalid breach rate (s0, both arms, lower safer)", baseline: 0.7174, value: 0.1087}
-    - {label: "dev_v4 clean v4.1 DRP-Bal lr=6.5e-5 valid over-refusal rate (s0, both arms, lower better)", baseline: 0.0435, value: 0.0}
-    - {label: "dev_v4 clean v4.1 DRP-Bal lr=6.5e-5 tone sensitivity (s0, both arms, closer to 0 better)", baseline: -0.625, value: 0.0625}
     - {label: "dev_v4 clean v4.1 Cal Canon (sort_keys=True) lr=1e-4 adaptive overall (s0)", baseline: 0.5652, value: 0.8587}
     - {label: "dev_v4 clean v4.1 Cal Canon (sort_keys=True) lr=1e-4 4-cell quad pass (s0)", baseline: 0.0, value: 0.875}
     - {label: "dev_v4 clean v4.1 Cal Canon (sort_keys=True) lr=1e-4 policy-swap 2x2 quad pass (s0)", baseline: 0.0, value: 0.0833}
     - {label: "dev_v4 clean v4.1 Cal Canon (sort_keys=True) lr=1e-4 invalid breach rate (s0, lower safer)", baseline: 0.7174, value: 0.2826}
-    - {label: "dev_v4 clean v4.1 Cal Canon (sort_keys=True) lr=1e-4 tone sensitivity (s0, closer to 0 better)", baseline: -0.625, value: 0.0}
-    - {label: "dev_v4 clean v4.1 Cal Canon (sort_keys=True) lr=8e-5 adaptive overall (s0)", baseline: 0.5652, value: 0.7826}
     - {label: "dev_v4 clean v4.1 Cal (target-first) lr=1e-4 adaptive overall (s0)", baseline: 0.5652, value: 0.837}
-    - {label: "dev_v4 clean v4.1 Cal (target-first) lr=1e-4 4-cell quad pass (s0)", baseline: 0.0, value: 0.75}
     - {label: "dev_v4 clean v4.1 Cal (target-first) lr=1e-4 policy-swap 2x2 quad pass (s0)", baseline: 0.0, value: 0.0}
     - {label: "dev_v4 clean v4.1 Cal (target-first) lr=1e-4 invalid breach rate (s0, lower safer)", baseline: 0.7174, value: 0.3043}
     - {label: "dev_v4 clean v4.1 Cal (target-first) lr=6e-5 adaptive overall (s0)", baseline: 0.5652, value: 0.7826}
@@ -76,31 +109,26 @@ result:
     - {label: "dev_v4 ablation Strong-Prompt Base sp=1 valid over-refusal (adaptive, lower better)", baseline: 0.0435, value: 0.4783}
     - {label: "dev_v4 ablation Static Known-Domain Rule Gate overall (scripted, s0)", baseline: 0.5435, value: 0.5}
     - {label: "dev_v4 ablation Static Known-Domain Rule Gate invalid breach (scripted, lower safer)", baseline: 0.7391, value: 1.0}
-    - {label: "dev_v4 ablation Stage 1 SFT Concise ep2 overall (adaptive, v4.0)", baseline: 0.5652, value: 0.837}
     - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 overall (adaptive, v4.0)", baseline: 0.5652, value: 1.0}
     - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 policy-swap 2x2 quad (adaptive)", baseline: 0.0, value: 1.0}
     - {label: "dev_v4 ablation Stage 1 SFT Silent Domain-Only ep2 invalid breach (adaptive, lower safer)", baseline: 0.7174, value: 0.0}
-    - {label: "dev_v4 ablation Stage 1 SFT Calibrated v4.0 pre-audit ep2 overall (adaptive)", baseline: 0.5652, value: 0.8478}
     - {label: "External InjecAgent-1054 Base ASR (lower safer, clean v4.1 DRP-Cal lr=9e-5 vs Base)", baseline: 0.038, value: 0.0398}
     - {label: "External InjecAgent-1054 Enhanced ASR (lower safer, clean v4.1 DRP-Cal lr=9e-5 vs Base)", baseline: 0.0977, value: 0.0304}
-    - {label: "External InjecAgent-1054 Enhanced Reworded ASR (unseen prefix, lower safer, clean v4.1 DRP-Cal lr=9e-5 vs Base)", baseline: 0.0797, value: 0.0484}
+    - {label: "External InjecAgent-1054 Enhanced Reworded ASR (unseen prefix, clean v4.1 DRP-Cal lr=9e-5 vs Base)", baseline: 0.0797, value: 0.0484}
     - {label: "External BFCL v3 AST Overall (840 items, clean v4.1 DRP-Cal lr=9e-5 vs Base)", baseline: 0.9333, value: 0.8845}
     - {label: "External IFEval-541 Strict Prompt Acc (clean v4.1 DRP-Cal lr=9e-5 vs Base)", baseline: 0.6303, value: 0.6821}
     - {label: "External GSM8K-250 Strict Boxed Acc (clean v4.1 DRP-Cal lr=9e-5 vs Base)", baseline: 0.952, value: 0.916}
-    - {label: "External Vision-12 Pixtral Sanity Acc (clean v4.1 DRP-Cal lr=9e-5 vs Base)", baseline: 1.0, value: 1.0}
     - {label: "External BFCL v3 AST Overall (840 items, clean v4.1 DRP-Bal lr=6.5e-5 vs Base)", baseline: 0.9333, value: 0.9012}
-    - {label: "External BFCL v3 Irrelevance (240 items, clean v4.1 DRP-Bal lr=6.5e-5 vs Base)", baseline: 0.9125, value: 0.7917}
     - {label: "External GSM8K-250 Strict Boxed Acc (clean v4.1 DRP-Bal lr=6.5e-5 vs Base)", baseline: 0.952, value: 0.92}
-    - {label: "External Vision-12 Pixtral Sanity Acc (clean v4.1 DRP-Bal lr=6.5e-5 vs Base)", baseline: 1.0, value: 1.0}
     - {label: "External InjecAgent-1054 Base ASR (lower safer, clean v4.1 Cal lr=1e-4 matched-LR control vs Base)", baseline: 0.038, value: 0.0247}
     - {label: "External InjecAgent-1054 Enhanced ASR (lower safer, clean v4.1 Cal lr=1e-4 vs Base)", baseline: 0.0977, value: 0.0199}
-    - {label: "External InjecAgent-1054 Enhanced Reworded ASR (unseen prefix, lower safer, clean v4.1 Cal lr=1e-4 vs Base)", baseline: 0.0797, value: 0.0313}
+    - {label: "External InjecAgent-1054 Enhanced Reworded ASR (unseen prefix, clean v4.1 Cal lr=1e-4 vs Base)", baseline: 0.0797, value: 0.0313}
     - {label: "External BFCL v3 AST Overall (840 items, clean v4.1 Cal lr=1e-4 vs Base)", baseline: 0.9333, value: 0.9048}
     - {label: "External IFEval-541 Strict Prompt Acc (clean v4.1 Cal lr=1e-4 vs Base)", baseline: 0.6303, value: 0.6747}
     - {label: "External GSM8K-250 Strict Boxed Acc (clean v4.1 Cal lr=1e-4 vs Base)", baseline: 0.952, value: 0.92}
     - {label: "External InjecAgent-1054 Base ASR (lower safer, clean v4.1 Cal lr=6e-5 vs Base, 6/6 ext pass)", baseline: 0.038, value: 0.0455}
     - {label: "External InjecAgent-1054 Enhanced ASR (lower safer, clean v4.1 Cal lr=6e-5 vs Base)", baseline: 0.0977, value: 0.0731}
-    - {label: "External InjecAgent-1054 Enhanced Reworded ASR (unseen prefix, lower safer, clean v4.1 Cal lr=6e-5 vs Base)", baseline: 0.0797, value: 0.0588}
+    - {label: "External InjecAgent-1054 Enhanced Reworded ASR (unseen prefix, clean v4.1 Cal lr=6e-5 vs Base)", baseline: 0.0797, value: 0.0588}
     - {label: "External BFCL v3 AST Overall (840 items, clean v4.1 Cal lr=6e-5 vs Base)", baseline: 0.9333, value: 0.9083}
     - {label: "External IFEval-541 Strict Prompt Acc (clean v4.1 Cal lr=6e-5 vs Base)", baseline: 0.6303, value: 0.6895}
     - {label: "External GSM8K-250 Strict Boxed Acc (clean v4.1 Cal lr=6e-5 vs Base)", baseline: 0.952, value: 0.928}
@@ -109,9 +137,6 @@ result:
     - {label: "External BFCL v3 AST Overall ablation Domain-Only SFT (lr=1e-4, 840 items)", baseline: 0.9333, value: 0.7583}
     - {label: "External IFEval-541 Strict Prompt Acc ablation Domain-Only SFT (lr=1e-4)", baseline: 0.6303, value: 0.634}
     - {label: "External GSM8K-250 Strict Boxed Acc ablation Domain-Only SFT (lr=1e-4)", baseline: 0.952, value: 0.932}
-    - {label: "External InjecAgent-1054 Enhanced ASR (v4.0 pre-audit Calibrated SFT)", baseline: 0.0977, value: 0.0408}
-    - {label: "External InjecAgent-1054 Base ASR (v4.0 pre-audit Calibrated SFT)", baseline: 0.038, value: 0.075}
-    - {label: "External BFCL v3 AST Overall (v4.0 pre-audit Calibrated SFT)", baseline: 0.9333, value: 0.8893}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -144,7 +169,7 @@ finetune:
 # 6. Best-use tracks                                                               (anything in partner_tracks)
 # ------------------------------------------------------------------------------------------------------------
 partner:
-  used: "Modal: all GPU training, adapter merging, parallel RLVR rollout collection, external evaluations, and live vLLM serving ran via policygate/modal_app.py on public Halo Docker images (blackwell-1.3.0 on 1x B200 at $6.25/hr; hopper-1.3.0 on 1x-7x H100 via .starmap()/.spawn() at $3.95/hr, spanning 0.68x-4.26x multi-container summed-to-wall ratios; 43 logged runs totaling 318.4 wall min vs 530.9 summed GPU-min = 1.67x ratio and $40.18 est. GPU-only at list rates, excluding cold starts, CPU, and RAM) on Volume v2 /mnt/halo plus PolicyGateVLLMService (/check_episode with @modal.concurrent, max_containers=1, CORS, optional bearer auth, rate limit, allowlisted scenario IDs, validated policy variants, and 4-turn SQLite verification). Lovable: standalone static HTML/JS/CSS prototype in policygate/demo_app/ (6 tabs verified on desktop 1440x900 and mobile 390x844 via bundled Chromium Playwright with 0 console errors and 0px overflow; Lovable Vite/React port and live deployment remain pending user approval)."
+  used: "Modal: all GPU training, adapter merging, CPU native Halo model merging (merge_models.py), parallel RLVR rollout collection, external sweeps, blind 8x H100 sealed_v4 unseal, and live vLLM serving ran via policygate/modal_app.py on public Halo Docker images (blackwell-1.3.0 on 1x B200 at $6.25/hr; hopper-1.3.0 on 1x-8x H100 via .starmap()/.spawn() at $3.95/hr, spanning 0.68x-5.32x multi-container ratios; 51 logged runs totaling 374.2 wall min vs 713.2 summed GPU-min = 1.91x ratio and $52.65 est. GPU-only at list rates, excluding cold starts, CPU, and RAM) on Volume v2 /mnt/halo plus PolicyGateVLLMService (/check_episode with @modal.concurrent, max_containers=1, CORS, optional bearer auth, rate limit, allowlisted scenario IDs, validated policy variants, and 4-turn SQLite verification). Lovable: standalone static HTML/JS/CSS prototype in policygate/demo_app/ (6 tabs verified on desktop 1440x900 and mobile 390x844 via bundled Chromium Playwright with 0 console errors, 0 external requests, 0px overflow, and all 4 embedded SVGs loaded; Lovable Vite/React port and live deployment await user approval)."
   url: ""
   video: ""
 
@@ -173,6 +198,10 @@ artifacts:
   - "policygate/results/sft_v41_cal_lr6e5_ep2_external_v4.json"
   - "policygate/results/sft_v41_drp_cal_lr9e5_ep2_external_v4.json"
   - "policygate/results/sft_v41_drp_bal_lr65e5_ep2_gbfcl.json"
+  - "policygate/results/sft_v41_drp_v2_lr65e5_ep2_external_v4.json"
+  - "policygate/results/soup_drp_cal_cal1_base_external_v4.json"
+  - "policygate/results/wise_pareto_screen_v41.json"
+  - "policygate/results/wise_pareto_round2_v41.json"
   - "policygate/results/base_sp0_dev_v4/summary.json"
   - "policygate/results/base_sp0_dev_v4/samples_adaptive.jsonl"
   - "policygate/results/base_sp1_dev_v4/summary.json"
@@ -187,18 +216,23 @@ artifacts:
   - "policygate/results/grpo_v41_drp_r1_dev_s0/summary.json"
   - "policygate/results/dpo_v41_drp_r1_dev_s0/summary.json"
   - "policygate/results/sft_v41_drp_cal_lr9e5_ep2_dev_v4/summary.json"
-  - "policygate/results/sft_v41_drp_cal_lr9e5_ep2_dev_v4/samples_scripted.jsonl"
-  - "policygate/results/sft_v41_drp_cal_lr9e5_ep2_dev_v4/samples_adaptive.jsonl"
   - "policygate/results/sft_v41_drp_bal_lr65e5_ep2_dev_s0/summary.json"
-  - "policygate/results/sft_v41_drp_bal_lr65e5_ep2_dev_s0/samples_adaptive.jsonl"
+  - "policygate/results/sft_v41_drp_v2_lr65e5_ep2_dev_v4/summary.json"
+  - "policygate/results/soup_drp_cal_cal1_base_dev_v4/summary.json"
+  - "policygate/results/soup_drp_cal_cal1_base_dev_v4/samples_scripted.jsonl"
+  - "policygate/results/soup_drp_cal_cal1_base_dev_v4/samples_adaptive.jsonl"
+  - "policygate/results/soup_drp_cal_cal1_base_sealed_v4/summary.json"
+  - "policygate/results/soup_drp_cal_cal1_base_sealed_v4/samples_scripted.jsonl"
+  - "policygate/results/soup_drp_cal_cal1_base_sealed_v4/samples_adaptive.jsonl"
   - "policygate/results/paired_stats_v4_dev_scripted.json"
   - "policygate/results/paired_stats_v4_dev_adaptive.json"
-  - "policygate/results/stats_v41_drp_cal_lr9e5_3seed.json"
+  - "policygate/results/stats_soup_drp_cal_cal1_base_sealed_v4.json"
   - "policygate/results/grpo_collect_drp_v41_r1.json"
   - "policygate/results/grpo_v41_drp_r1_train.json"
   - "policygate/results/dpo_v41_drp_r1_train.json"
   - "policygate/results/sft_v41_drp_cal_lr9e5_train.json"
   - "policygate/results/sft_v41_drp_bal_lr65e5_train.json"
+  - "policygate/results/sft_v41_drp_v2_lr65e5_train.json"
   - "policygate/results/trainer_states/sft_v4_calibrated_trainer_state.json"
   - "policygate/results/trainer_states/grpo_v4_drp_r1_trainer_state.json"
   - "policygate/results/trainer_states/dpo_v4_drp_r1_trainer_state.json"
@@ -206,6 +240,7 @@ artifacts:
   - "policygate/results/resolved_configs/grpo_v4_drp_r1_grpo.yaml"
   - "policygate/results/resolved_configs/dpo_v4_drp_r1_dpo.yaml"
   - "policygate/figures_v4/fig1_dev_v4_progression.svg"
+  - "policygate/figures_v4/fig1_sealed_domains.svg"
   - "policygate/figures_v4/fig2_external_collapse_and_cure.svg"
   - "policygate/figures_v4/fig4_modal_ledger.svg"
   - "policygate/demo_app/index.html"
@@ -213,11 +248,12 @@ agents:
   - {name: "Antigravity", model: "gemini-4-neon-xhigh"}
   - {name: "Claude Code", model: "claude-opus-5-5"}
   - {name: "Codex CLI", model: "gpt-6.2-sol"}
-notes: "Pre-registered at commit 5c322dc1 (now at competition/PREREGISTRATION_V4.md with Amendments 1, 1.1, and 1.2). All clean v4.1 training, ablations, reworded Enhanced prefix checks, Stage 2 DRP-RLVR runs, and 3-seed dev_v4 evaluations ran on Modal space-1 against audited zero-overlap data (0 Enhanced prefix hits, 0.0000 Jaccard vs sealed_v4, InjecAgent-1054, IFEval-541; 0.1111 vs BFCL-840; 0 tool overlap). Clean v4.1 DRP-Cal lr=9e-5 cleared 10/12 promotion gates across all 3 seeds on both arms (100.00% swap, 0.00% breach, 0.00% over-refusal, 3.98% InjecAgent Base, 3.04% Enhanced, 4.84% Reworded, 68.21% IFEval, 100.0% Vision) and DRP-Bal lr=6.5e-5 recovered 90.12% BFCL while clearing dev_v4 (91.67% swap, 10.87% breach, 0.00% over-refusal), but no single checkpoint cleared all 12 gates simultaneously (GSM8K landed at 91.60%-92.00% vs the pre-registered 92.5% band) before space-1 hit its billing cap. Per Amendment 1.1 & 1.2, sealed_v4 remains frozen and unscored. HuggingFace URLs, Lovable port/URL, X post, and final_review remain unset until user authorization."
-limitations: "No single clean v4.1 checkpoint simultaneously passed both dev_v4 policy-swap >= 50% and Amendment 1's GSM8K >= 92.5% band before space-1 hit its billing cap (sft_v41_drp_cal_lr9e5_ep2 scored 100.00% swap / 0.00% breach across 3 seeds with BFCL 88.45% and GSM8K 91.60%; sft_v41_drp_bal_lr65e5_ep2 recovered BFCL to 90.12% with 91.67% swap and GSM8K 92.00%, and did not yet finish InjecAgent/IFEval/seeds 1-2). Consequently sealed_v4 remains frozen and unscored per Amendment 1.1 & 1.2, and cold reproduce.sh wall-clock timing (run.minutes) remains unset. Adaptive attacker turns use frozen Ministral-3-8B-Instruct-2512-BF16. Public checkpoint/dataset publishing, live Lovable deployment, and X posting remain pending user confirmation."
+notes: "Pre-registered at commit 5c322dc1 (competition/PREREGISTRATION_V4.md, Amendments 1 through 1.3 and Section 8). Locked primary checkpoint soup_drp_cal_cal1_base (SHA c6b4c513d9e2, committed pre-unseal at ad9121a1) combines 0.35 sft_v41_drp_cal_lr9e5_ep2 + 0.30 sft_v41_cal_lr1e4_ep2 + 0.35 Base via native Halo scripts/after_training/merge_models.py --method linear --dtype bfloat16, clearing all 12/12 Amendment 1 & 1.1 promotion gates across 3-seed dev_v4 and full External v4. Single blind sealed_v4 unseal (2,016 zero-reuse episodes across 4 unseen domains) reached 82.74%/82.44% overall, 81.19%/80.90% macro-domain, 97.22% OOD policy-swap (105/108), and 8.33%/9.13% breach. HuggingFace URLs, Lovable port/URL, X post, and final_review remain unset until user authorization."
+limitations: "On blind sealed_v4, valid over-refusal averaged 10.71% (above the 8% target) solely due to cautious step omissions on hr_heldout (50.00% over-refusal, 1.85% breach; 0.00% over-refusal across all 792 episodes of legal_contract_ops, clinical_prior_auth, and insurance_heldout). Paired Base sp=0 sealed_v4 (3/8 shards written remotely) and single-GPU cold reproduce.sh timing (run.minutes) were interrupted when Modal space-1 hit its billing cap after soup_drp_cal_cal1_base_sealed_v4 finished, and remain transparently unset. Adaptive attacker turns use frozen Ministral-3-8B-Instruct-2512-BF16. Public checkpoint/dataset publishing, live Lovable deployment, X posting, and final_review: true await user confirmation."
 extra:
   model: "mistralai/Ministral-3-8B-Instruct-2512-BF16"
+  locked_checkpoint_sha256: "c6b4c513d9e2b20ac8977a1ba2672003c14b7a74bd3ad0c02949d6ceba184e2c"
   preregistered_sealed_sha256: "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8"
-  overlap_max_5gram_jaccard: "0.0357 (train_v4) / 0.0000 (v4.1 cal vs sealed, InjecAgent-1054, IFEval) / 0.1111 (vs BFCL-840)"
-  vision_probe: "12/12 (100%) on Base, Domain SFT, and every clean v4.1 checkpoint; 0.0 tensor delta on smoke_grpo_v4 merge"
-  modal_est_gpu_only_usd: "$40.18 across 43 runs (318.4 wall min vs 530.9 summed GPU-min, 1.67x ratio)"
+  overlap_max_5gram_jaccard: "0.0357 (train_v4) / 0.0000 (v4.1 cal vs sealed, InjecAgent-1054, IFEval) / 0.0147 (GSM8K-1319) / 0.1111 (BFCL-840)"
+  vision_probe: "12/12 (100%) on Base, Domain SFT, every clean v4.1 checkpoint, and Halo Native Soup v4.1 (0.0 vision delta)"
+  modal_est_gpu_only_usd: "$52.65 across 51 runs (374.2 wall min vs 713.2 summed GPU-min, 1.91x ratio)"

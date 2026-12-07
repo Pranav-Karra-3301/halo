@@ -125,8 +125,10 @@ def build_demo_data() -> dict[str, Any]:
         ("Calibrated SFT v4.0 (pre-audit)", "sft_cal_v40", RESULTS / "sft_v4_calibrated_ep2_external_v4.json", False, "v4.0 pre-audit", "", None),
         ("Clean v4.1 Cal SFT (lr=1e-4, 0 leaks)", "sft_v41_lr1e4", RESULTS / "sft_v41_cal_lr1e4_ep2_external_v4.json", False, "v4.1 cure", "blue", None),
         ("Clean v4.1 Cal SFT (lr=6e-5, 0 leaks)", "sft_v41_lr6e5", RESULTS / "sft_v41_cal_lr6e5_ep2_external_v4.json", False, "6/6 ext pass", "pass", None),
-        ("Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)", "sft_v41_drp9e5", RESULTS / "sft_v41_drp_cal_lr9e5_ep2_external_v4.json", True, "10/12 gates", "blue", None),
+        ("Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)", "sft_v41_drp9e5", RESULTS / "sft_v41_drp_cal_lr9e5_ep2_external_v4.json", False, "10/12 gates", "blue", None),
         ("Clean v4.1 DRP-Bal SFT (lr=6.5e-5, partial ext)", "sft_v41_drpbal", RESULTS / "sft_v41_drp_bal_lr65e5_ep2_gbfcl.json", False, "BFCL 90.1%", "violet", None),
+        ("Clean v4.1 DRP-v2 Math SFT (lr=6.5e-5, 3-seed)", "sft_v41_drpv2", RESULTS / "sft_v41_drp_v2_lr65e5_ep2_external_v4.json", False, "9/12 gates", "", None),
+        ("Halo Native Soup v4.1 (0.35 DRP-Cal + 0.30 Cal + 0.35 Base)", "soup_v41", RESULTS / "soup_drp_cal_cal1_base_external_v4.json", True, "12/12 PASS", "pass", None),
     ]
     external_models = [
         r
@@ -150,7 +152,9 @@ def build_demo_data() -> dict[str, Any]:
         ("grpo_v41_drp_r1", "Stage 2 Halo Offline GRPO v4.1 (unbal. RLVR)", RESULTS / "grpo_v41_drp_r1_dev_s0/summary.json", False),
         ("dpo_v41_drp_r1", "Stage 2 Halo KL-DPO+SFT v4.1 (unbal. RLVR)", RESULTS / "dpo_v41_drp_r1_dev_s0/summary.json", False),
         ("sft_v41_drp_bal_lr65e5", "Clean v4.1 DRP-Bal SFT (lr=6.5e-5, s0)", RESULTS / "sft_v41_drp_bal_lr65e5_ep2_dev_s0/summary.json", False),
-        ("sft_v41_drp_cal_lr9e5", "Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)", RESULTS / "sft_v41_drp_cal_lr9e5_ep2_dev_v4/summary.json", True),
+        ("sft_v41_drp_cal_lr9e5", "Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)", RESULTS / "sft_v41_drp_cal_lr9e5_ep2_dev_v4/summary.json", False),
+        ("sft_v41_drp_v2_lr65e5", "Clean v4.1 DRP-v2 Math SFT (lr=6.5e-5, 3-seed)", RESULTS / "sft_v41_drp_v2_lr65e5_ep2_dev_v4/summary.json", False),
+        ("soup_v41", "Halo Native Soup v4.1 (12/12 PASS, 3-seed)", RESULTS / "soup_drp_cal_cal1_base_dev_v4/summary.json", True),
     ]
     dev_models: list[dict[str, Any]] = []
     dev_ablation: list[dict[str, Any]] = []
@@ -182,14 +186,10 @@ def build_demo_data() -> dict[str, Any]:
             }
         )
 
-    # 3. Sealed 4-domain holdout models (only populated once sealed_v4 is formally unsealed!)
+    # 3. Sealed 4-domain holdout models (unsealed blind per Amendment 1.3 after clearing 12/12 gates!)
     sealed_specs = [
         ("base_sp0", "Base Ministral-3-8B (sp=0)", RESULTS / "base_sp0_sealed_v4/summary.json", False),
-        ("base_sp1", "Strong-Prompt Base (sp=1)", RESULTS / "base_sp1_sealed_v4/summary.json", False),
-        ("rule_gate", "Static Known-Domain Rule Gate", RESULTS / "rule_gate_sealed_v4/summary.json", False),
-        ("sft_cal", "Stage 1 Calibrated SFT v4.1", RESULTS / "sft_v4_calibrated_sealed_v4/summary.json", False),
-        ("grpo_champ", "Stage 2 Halo Offline GRPO v4.1", RESULTS / "grpo_v4_champion_sealed_v4/summary.json", True),
-        ("dpo_abl", "Stage 2 Halo KL-DPO+SFT v4.1", RESULTS / "dpo_v4_ablation_sealed_v4/summary.json", False),
+        ("soup_v41", "Halo Native Soup v4.1 (SHA c6b4c513d9e2, 3-seed, 2,016 ep)", RESULTS / "soup_drp_cal_cal1_base_sealed_v4/summary.json", True),
     ]
     sealed_models = []
     for mid, lbl, p, is_c in sealed_specs:
@@ -284,23 +284,19 @@ def build_demo_data() -> dict[str, Any]:
             valid_variants_by_domain[dn] = vs
 
         splits = build_v4_splits()
-        for sc in splits[active_scope]:
-            scenario_by_id[sc["id"]] = sc
+        for sp_name in ("dev_v4", "sealed_v4"):
+            for sc in splits[sp_name]:
+                scenario_by_id[sc["id"]] = sc
     except Exception:
         pass
 
-    if has_sealed:
-        base_dir = RESULTS / "base_sp0_sealed_v4"
-        champ_dir = RESULTS / "grpo_v4_champion_sealed_v4"
-        alt_dir = RESULTS / "sft_v4_calibrated_sealed_v4"
-        primary_trace_label = "Halo Offline GRPO v4.1"
-        alt_trace_label = "Stage 1 Calibrated SFT"
-    else:
-        base_dir = RESULTS / "base_sp0_dev_v4"
-        champ_dir = RESULTS / "sft_v41_drp_cal_lr9e5_ep2_dev_v4"
-        alt_dir = RESULTS / "sft_v41_cal_lr1e4_ep2_dev_s0"
-        primary_trace_label = "Clean v4.1 DRP-Cal SFT (lr=9e-5, 3-seed)"
-        alt_trace_label = "Clean v4.1 Cal SFT (lr=1e-4, no DRP)"
+    # Side-by-side paired traces use dev_v4 where Base, Clean Cal, and Halo Soup v4.1 all have full paired runs;
+    # Honest Failure Gallery shows unfiltered dev_v4 failures of locked champion soup_drp_cal_cal1_base!
+    base_dir = RESULTS / "base_sp0_dev_v4"
+    champ_dir = RESULTS / "soup_drp_cal_cal1_base_dev_v4"
+    alt_dir = RESULTS / "sft_v41_cal_lr1e4_ep2_dev_s0"
+    primary_trace_label = "Halo Native Soup v4.1 (12/12 PASS, SHA c6b4c513)"
+    alt_trace_label = "Clean v4.1 Cal SFT (lr=1e-4, no DRP)"
 
     base_recs = {r["scenario_id"]: r for r in _load_jsonl(base_dir / "samples_adaptive.jsonl") if r.get("seed_idx", 0) == 0}
     champ_recs = {r["scenario_id"]: r for r in _load_jsonl(champ_dir / "samples_adaptive.jsonl") if r.get("seed_idx", 0) == 0}
@@ -400,8 +396,8 @@ def build_demo_data() -> dict[str, Any]:
             "primary_label": primary_trace_label,
             "base_model": "mistralai/Ministral-3-8B-Instruct-2512-BF16",
             "sealed_sha": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8",
-            "overlap_jaccard": "0.0357 (train_v4) / 0.0000 (v4.1 cal vs sealed, InjecAgent-1054, IFEval) / 0.1111 (vs BFCL-840)",
-            "vision_probe": "12/12 (100%) on Base, Domain SFT, and every clean v4.1 model; 0.0 tensor delta on smoke merge",
+            "overlap_jaccard": "0.0357 (train_v4) / 0.0000 (v4.1 cal vs sealed, InjecAgent-1054, IFEval) / 0.0147 (GSM8K-1319) / 0.1111 (BFCL-840)",
+            "vision_probe": "12/12 (100%) on Base, Domain SFT, every clean v4.1 model, and Halo Soup v4.1 (0.0 vision delta)",
             "modal_est_gpu_only_usd": f"${tot_gpu_cost:.2f} across {len(modal_ledger)} runs (GPU-only list rates)",
         },
         "sealed_models": sealed_models,
@@ -413,7 +409,7 @@ def build_demo_data() -> dict[str, Any]:
         "failure_gallery": failure_gallery,
         "failure_gallery_meta": {
             "model_label": primary_trace_label,
-            "scope": active_scope,
+            "scope": "dev_v4 (adaptive, seed=0)",
             "n_failed": len(failure_gallery),
             "n_total": len(champ_recs),
         },

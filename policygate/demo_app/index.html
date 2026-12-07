@@ -10,10 +10,10 @@
   <div class="wrap">
     <header class="hero">
       <div class="eyebrow">White Circle Halo Competition · ft-mistral · modal · lovable</div>
-      <h1>PolicyGate v4 on Ministral-3-8B</h1>
+      <h1>PolicyGate v4.1 on Ministral-3-8B</h1>
       <p class="subtitle">
         Dynamic policy enforcement, out-of-domain policy swaps, and multi-turn adversarial tool-use safety trained
-        with native Halo packing SFT and Offline GRPO on Modal B200 and H100 GPUs.
+        with native Halo packing SFT, Offline GRPO, KL-DPO+SFT, and weight-space model merging on Modal B200 and H100 GPUs.
       </p>
       <div class="meta-row" id="hero-meta"></div>
     </header>
@@ -64,6 +64,14 @@
             <div id="lang-bars"></div>
           </section>
         </div>
+
+        <section class="card">
+          <h3>Blind <code>sealed_v4</code> holdout across four unseen domains (2,016 zero-reuse episodes)</h3>
+          <p class="card-sub">Single blind unseal of locked <code>soup_drp_cal_cal1_base</code> (SHA <code>c6b4c513d9e2</code>) after clearing 12/12 Amendment 1 &amp; 1.1 promotion gates.</p>
+          <figure class="figure-wrap">
+            <img src="figures/fig1_sealed_domains.svg" alt="Bar chart of PolicyGate v4 blind sealed holdout pass rates across clinical prior auth, legal contract ops, insurance claims, HR compensation, and OOD policy-swap 2x2 quads." />
+          </figure>
+        </section>
 
         <section class="card">
           <h3>Paired statistical significance (quad-clustered 95% CIs &amp; exact McNemar)</h3>

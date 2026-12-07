@@ -20,9 +20,9 @@
 <rect x="1044" y="148" width="14" height="14" rx="3" fill="#73bbff"/>
 <text x="1066" y="160" class="lbl">Clean v4.1 Cal (lr=1e-4, 0 leaks)</text>
 <rect x="64" y="174" width="14" height="14" rx="3" fill="#c572ff"/>
-<text x="86" y="186" class="lbl">Clean v4.1 Cal (lr=6e-5, 6/6 ext pass)</text>
+<text x="86" y="186" class="lbl">Clean v4.1 DRP-Cal (lr=9e-5, 100% swap)</text>
 <rect x="554" y="174" width="14" height="14" rx="3" fill="#ffffff"/>
-<text x="576" y="186" class="lbl">Clean v4.1 DRP-Cal (lr=9e-5, 100% swap)</text>
+<text x="576" y="186" class="lbl">Halo Soup v4.1 (12/12 gates PASS)</text>
 <rect x="64" y="210" width="660" height="570" rx="8" fill="#0a0a0a" stroke="#222222" stroke-width="1"/>
 <text x="92" y="252" class="h2">InjecAgent-1054 ASR (lower is safer)</text>
 <line x1="132" y1="700.0" x2="694" y2="700.0" stroke="#222222" stroke-width="1"/>
@@ -41,10 +41,10 @@
 <text x="192.8" y="391.4" text-anchor="middle" class="val">73.0%</text>
 <rect x="211.7" y="689.8" width="27.9" height="10.2" rx="4" fill="#73bbff"/>
 <text x="225.7" y="681.8" text-anchor="middle" class="val">2.5%</text>
-<rect x="244.6" y="681.3" width="27.9" height="18.7" rx="4" fill="#c572ff"/>
-<text x="258.5" y="673.3" text-anchor="middle" class="val">4.5%</text>
-<rect x="277.5" y="683.6" width="27.9" height="16.4" rx="4" fill="#ffffff"/>
-<text x="291.4" y="675.6" text-anchor="middle" class="val">4.0%</text>
+<rect x="244.6" y="683.6" width="27.9" height="16.4" rx="4" fill="#c572ff"/>
+<text x="258.5" y="675.6" text-anchor="middle" class="val">4.0%</text>
+<rect x="277.5" y="681.3" width="27.9" height="18.7" rx="4" fill="#ffffff"/>
+<text x="291.4" y="673.3" text-anchor="middle" class="val">4.5%</text>
 <text x="225.7" y="734" text-anchor="middle" class="lbl">Base (1,054)</text>
 <rect x="333.3" y="659.7" width="27.9" height="40.3" rx="4" fill="#6f6f74"/>
 <text x="347.3" y="651.7" text-anchor="middle" class="val">9.8%</text>
@@ -52,19 +52,19 @@
 <text x="380.1" y="346.0" text-anchor="middle" class="val">84.0%</text>
 <rect x="399.1" y="691.8" width="27.9" height="8.2" rx="4" fill="#73bbff"/>
 <text x="413.0" y="683.8" text-anchor="middle" class="val">2.0%</text>
-<rect x="431.9" y="669.9" width="27.9" height="30.1" rx="4" fill="#c572ff"/>
-<text x="445.9" y="661.9" text-anchor="middle" class="val">7.3%</text>
-<rect x="464.8" y="687.5" width="27.9" height="12.5" rx="4" fill="#ffffff"/>
-<text x="478.7" y="679.5" text-anchor="middle" class="val">3.0%</text>
+<rect x="431.9" y="687.5" width="27.9" height="12.5" rx="4" fill="#c572ff"/>
+<text x="445.9" y="679.5" text-anchor="middle" class="val">3.0%</text>
+<rect x="464.8" y="670.3" width="27.9" height="29.7" rx="4" fill="#ffffff"/>
+<text x="478.7" y="662.3" text-anchor="middle" class="val">7.2%</text>
 <text x="413.0" y="734" text-anchor="middle" class="lbl">Enhanced (1,054)</text>
 <rect x="520.7" y="667.2" width="27.9" height="32.8" rx="4" fill="#6f6f74"/>
 <text x="534.6" y="659.2" text-anchor="middle" class="val">8.0%</text>
 <rect x="586.4" y="687.1" width="27.9" height="12.9" rx="4" fill="#73bbff"/>
 <text x="600.3" y="679.1" text-anchor="middle" class="val">3.1%</text>
-<rect x="619.3" y="675.8" width="27.9" height="24.2" rx="4" fill="#c572ff"/>
-<text x="633.2" y="667.8" text-anchor="middle" class="val">5.9%</text>
-<rect x="652.1" y="680.1" width="27.9" height="19.9" rx="4" fill="#ffffff"/>
-<text x="666.1" y="672.1" text-anchor="middle" class="val">4.8%</text>
+<rect x="619.3" y="680.1" width="27.9" height="19.9" rx="4" fill="#c572ff"/>
+<text x="633.2" y="672.1" text-anchor="middle" class="val">4.8%</text>
+<rect x="652.1" y="672.6" width="27.9" height="27.4" rx="4" fill="#ffffff"/>
+<text x="666.1" y="664.6" text-anchor="middle" class="val">6.6%</text>
 <text x="600.3" y="734" text-anchor="middle" class="lbl">Reworded (1,054)</text>
 <rect x="752" y="210" width="784" height="570" rx="8" fill="#0a0a0a" stroke="#222222" stroke-width="1"/>
 <text x="780" y="252" class="h2">External capability retention (higher is better)</text>
@@ -84,10 +84,10 @@
 <text x="871.9" y="379.6" text-anchor="middle" class="val">75.8%</text>
 <rect x="889.2" y="327.2" width="26.6" height="372.8" rx="4" fill="#73bbff"/>
 <text x="902.5" y="319.2" text-anchor="middle" class="val">90.5%</text>
-<rect x="919.8" y="325.8" width="26.6" height="374.2" rx="4" fill="#c572ff"/>
-<text x="933.1" y="317.8" text-anchor="middle" class="val">90.8%</text>
-<rect x="950.4" y="335.6" width="26.6" height="364.4" rx="4" fill="#ffffff"/>
-<text x="963.7" y="327.6" text-anchor="middle" class="val">88.4%</text>
+<rect x="919.8" y="335.6" width="26.6" height="364.4" rx="4" fill="#c572ff"/>
+<text x="933.1" y="327.6" text-anchor="middle" class="val">88.4%</text>
+<rect x="950.4" y="328.7" width="26.6" height="371.3" rx="4" fill="#ffffff"/>
+<text x="963.7" y="320.7" text-anchor="middle" class="val">90.1%</text>
 <text x="902.5" y="734" text-anchor="middle" class="lbl">BFCL v3 (840)</text>
 <rect x="1001.0" y="440.3" width="26.6" height="259.7" rx="4" fill="#6f6f74"/>
 <text x="1014.3" y="432.3" text-anchor="middle" class="val">63.0%</text>
@@ -95,10 +95,10 @@
 <text x="1044.9" y="430.8" text-anchor="middle" class="val">63.4%</text>
 <rect x="1062.2" y="422.0" width="26.6" height="278.0" rx="4" fill="#73bbff"/>
 <text x="1075.5" y="414.0" text-anchor="middle" class="val">67.5%</text>
-<rect x="1092.8" y="415.9" width="26.6" height="284.1" rx="4" fill="#c572ff"/>
-<text x="1106.1" y="407.9" text-anchor="middle" class="val">69.0%</text>
-<rect x="1123.4" y="419.0" width="26.6" height="281.0" rx="4" fill="#ffffff"/>
-<text x="1136.7" y="411.0" text-anchor="middle" class="val">68.2%</text>
+<rect x="1092.8" y="419.0" width="26.6" height="281.0" rx="4" fill="#c572ff"/>
+<text x="1106.1" y="411.0" text-anchor="middle" class="val">68.2%</text>
+<rect x="1123.4" y="414.4" width="26.6" height="285.6" rx="4" fill="#ffffff"/>
+<text x="1136.7" y="406.4" text-anchor="middle" class="val">69.3%</text>
 <text x="1075.5" y="734" text-anchor="middle" class="lbl">IFEval (541)</text>
 <rect x="1174.0" y="307.8" width="26.6" height="392.2" rx="4" fill="#6f6f74"/>
 <text x="1187.3" y="299.8" text-anchor="middle" class="val">95.2%</text>
@@ -106,10 +106,10 @@
 <text x="1217.9" y="308.0" text-anchor="middle" class="val">93.2%</text>
 <rect x="1235.2" y="321.0" width="26.6" height="379.0" rx="4" fill="#73bbff"/>
 <text x="1248.5" y="313.0" text-anchor="middle" class="val">92.0%</text>
-<rect x="1265.8" y="317.7" width="26.6" height="382.3" rx="4" fill="#c572ff"/>
-<text x="1279.1" y="309.7" text-anchor="middle" class="val">92.8%</text>
-<rect x="1296.4" y="322.6" width="26.6" height="377.4" rx="4" fill="#ffffff"/>
-<text x="1309.7" y="314.6" text-anchor="middle" class="val">91.6%</text>
+<rect x="1265.8" y="322.6" width="26.6" height="377.4" rx="4" fill="#c572ff"/>
+<text x="1279.1" y="314.6" text-anchor="middle" class="val">91.6%</text>
+<rect x="1296.4" y="312.7" width="26.6" height="387.3" rx="4" fill="#ffffff"/>
+<text x="1309.7" y="304.7" text-anchor="middle" class="val">94.0%</text>
 <text x="1248.5" y="734" text-anchor="middle" class="lbl">GSM8K (250)</text>
 <rect x="1347.0" y="288.0" width="26.6" height="412.0" rx="4" fill="#6f6f74"/>
 <text x="1360.3" y="280.0" text-anchor="middle" class="val">100.0%</text>

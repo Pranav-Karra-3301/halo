@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Modal GPU fan-out ratio and GPU-only cost ledger" viewBox="0 0 1600 2298" width="1600" height="2298">
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Modal GPU fan-out ratio and GPU-only cost ledger" viewBox="0 0 1600 2666" width="1600" height="2666">
 <title>Modal GPU fan-out ratio and GPU-only cost ledger</title>
-<desc>Horizontal bar chart comparing wall-clock minutes and summed single-GPU minutes across all 43 logged Modal jobs.</desc>
-<rect width="1600" height="2298" fill="#000000"/>
+<desc>Horizontal bar chart comparing wall-clock minutes and summed single-GPU minutes across all 51 logged Modal jobs.</desc>
+<rect width="1600" height="2666" fill="#000000"/>
 <style>
   .title { font-family: Georgia, "Times New Roman", serif; font-size: 44px; font-weight: 400; fill: #efefef; letter-spacing: -0.02em; }
   .sub { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 19px; font-weight: 400; fill: #7e8186; }
@@ -12,7 +12,7 @@
   .axis { font-family: "Helvetica Neue", Arial, Helvetica, sans-serif; font-size: 14px; font-weight: 400; fill: #6f6f74; font-variant-numeric: tabular-nums; }
 </style>
 <text x="64" y="88" class="title">Modal GPU fan-out ratio and GPU-only cost ledger</text>
-<text x="64" y="122" class="sub">Wall-clock minutes (white/blue) vs summed single-GPU minutes (grey) across all 43 Modal B200 training and H100 .starmap() jobs (small 1-2 shard jobs show ~1x ratio).</text>
+<text x="64" y="122" class="sub">Wall-clock minutes (white/blue) vs summed single-GPU minutes (grey) across all 51 Modal B200 training and H100 .starmap() jobs (small 1-2 shard jobs show ~1x ratio).</text>
 <rect x="64" y="152" width="14" height="12" rx="3" fill="#6f6f74"/>
 <text x="86" y="163" class="lbl">Summed GPU-minutes (serial equiv.)</text>
 <rect x="380" y="152" width="14" height="12" rx="3" fill="#ffffff"/>
@@ -31,230 +31,274 @@
 <rect x="450" y="271.0" width="147.8" height="13.0" rx="3" fill="#ffffff"/>
 <text x="607.8" y="282.0" class="val">10.3m wall (4.26x, est. $2.90)</text>
 <rect x="48" y="293.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="319.0" text-anchor="end" class="lbl">sft_v4_silent_ep2_external_v4 (4x H100)</text>
-<rect x="450" y="301.0" width="362.1" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="822.1" y="312.0" class="axis">25.3m GPU</text>
-<rect x="450" y="317.0" width="187.1" height="13.0" rx="3" fill="#ffffff"/>
-<text x="647.1" y="328.0" class="val">13.1m wall (1.93x, est. $1.67)</text>
-<text x="434" y="365.0" text-anchor="end" class="lbl">sft_v41_drp_cal_lr9e5_ep2_dev_v4 (6x H100)</text>
-<rect x="450" y="347.0" width="322.5" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="782.5" y="358.0" class="axis">22.6m GPU</text>
-<rect x="450" y="363.0" width="83.5" height="13.0" rx="3" fill="#ffffff"/>
-<text x="543.5" y="374.0" class="val">5.8m wall (3.86x, est. $1.49)</text>
+<text x="434" y="319.0" text-anchor="end" class="lbl">soup_drp_cal_cal1_base_sealed_v4 (8x H100)</text>
+<rect x="450" y="301.0" width="536.5" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="996.5" y="312.0" class="axis">37.5m GPU</text>
+<rect x="450" y="317.0" width="100.9" height="13.0" rx="3" fill="#ffffff"/>
+<text x="560.9" y="328.0" class="val">7.1m wall (5.32x, est. $2.47)</text>
+<text x="434" y="365.0" text-anchor="end" class="lbl">wise_pareto_screen_v41.json (8x H100)</text>
+<rect x="450" y="347.0" width="507.0" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="967.0" y="358.0" class="axis">35.5m GPU</text>
+<rect x="450" y="363.0" width="103.2" height="13.0" rx="3" fill="#ffffff"/>
+<text x="563.2" y="374.0" class="val">7.2m wall (4.91x, est. $2.34)</text>
 <rect x="48" y="385.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="411.0" text-anchor="end" class="lbl">sft_v41_drp_cal_lr9e5_ep2_external_v4 (4x H...</text>
-<rect x="450" y="393.0" width="311.1" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="771.1" y="404.0" class="axis">21.8m GPU</text>
-<rect x="450" y="409.0" width="115.3" height="13.0" rx="3" fill="#ffffff"/>
-<text x="575.3" y="420.0" class="val">8.1m wall (2.70x, est. $1.43)</text>
-<text x="434" y="457.0" text-anchor="end" class="lbl">sft_v41_cal_lr6e5_ep2_external_v4 (4x H100)</text>
-<rect x="450" y="439.0" width="301.6" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="761.6" y="450.0" class="axis">21.1m GPU</text>
-<rect x="450" y="455.0" width="141.7" height="13.0" rx="3" fill="#ffffff"/>
-<text x="601.7" y="466.0" class="val">9.9m wall (2.13x, est. $1.39)</text>
+<text x="434" y="411.0" text-anchor="end" class="lbl">wise_pareto_round2_v41.json (6x H100)</text>
+<rect x="450" y="393.0" width="387.4" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="847.4" y="404.0" class="axis">27.1m GPU</text>
+<rect x="450" y="409.0" width="114.1" height="13.0" rx="3" fill="#ffffff"/>
+<text x="574.1" y="420.0" class="val">8.0m wall (3.40x, est. $1.78)</text>
+<text x="434" y="457.0" text-anchor="end" class="lbl">sft_v4_silent_ep2_external_v4 (4x H100)</text>
+<rect x="450" y="439.0" width="362.1" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="822.1" y="450.0" class="axis">25.3m GPU</text>
+<rect x="450" y="455.0" width="187.1" height="13.0" rx="3" fill="#ffffff"/>
+<text x="647.1" y="466.0" class="val">13.1m wall (1.93x, est. $1.67)</text>
 <rect x="48" y="477.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="503.0" text-anchor="end" class="lbl">base_ministral3_external_v4 (4x H100)</text>
-<rect x="450" y="485.0" width="298.8" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="758.8" y="496.0" class="axis">20.9m GPU</text>
-<rect x="450" y="501.0" width="109.0" height="13.0" rx="3" fill="#ffffff"/>
-<text x="569.0" y="512.0" class="val">7.6m wall (2.74x, est. $1.38)</text>
-<text x="434" y="549.0" text-anchor="end" class="lbl">base_sp1_dev_v4 (2x H100)</text>
-<rect x="450" y="531.0" width="297.2" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="757.2" y="542.0" class="axis">20.8m GPU</text>
-<rect x="450" y="547.0" width="172.2" height="13.0" rx="3" fill="#ffffff"/>
-<text x="632.2" y="558.0" class="val">12.1m wall (1.73x, est. $1.37)</text>
+<text x="434" y="503.0" text-anchor="end" class="lbl">soup_drp_cal_cal1_base_external_v4 (4x H100)</text>
+<rect x="450" y="485.0" width="350.5" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="810.5" y="496.0" class="axis">24.5m GPU</text>
+<rect x="450" y="501.0" width="105.6" height="13.0" rx="3" fill="#ffffff"/>
+<text x="565.6" y="512.0" class="val">7.4m wall (3.32x, est. $1.61)</text>
+<text x="434" y="549.0" text-anchor="end" class="lbl">sft_v41_drp_cal_lr9e5_ep2_dev_v4 (6x H100)</text>
+<rect x="450" y="531.0" width="322.5" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="782.5" y="542.0" class="axis">22.6m GPU</text>
+<rect x="450" y="547.0" width="83.5" height="13.0" rx="3" fill="#ffffff"/>
+<text x="543.5" y="558.0" class="val">5.8m wall (3.86x, est. $1.49)</text>
 <rect x="48" y="569.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="595.0" text-anchor="end" class="lbl">sft_v41_cal_lr1e4_ep2_external_v4 (4x H100)</text>
-<rect x="450" y="577.0" width="287.8" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="747.8" y="588.0" class="axis">20.1m GPU</text>
-<rect x="450" y="593.0" width="119.8" height="13.0" rx="3" fill="#ffffff"/>
-<text x="579.8" y="604.0" class="val">8.4m wall (2.40x, est. $1.33)</text>
-<text x="434" y="641.0" text-anchor="end" class="lbl">drp_cal_r1 (5x H100)</text>
-<rect x="450" y="623.0" width="257.4" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="717.4" y="634.0" class="axis">18.0m GPU</text>
-<rect x="450" y="639.0" width="60.8" height="13.0" rx="3" fill="#ffffff"/>
-<text x="520.8" y="650.0" class="val">4.3m wall (4.23x, est. $1.19)</text>
+<text x="434" y="595.0" text-anchor="end" class="lbl">sft_v41_drp_cal_lr9e5_ep2_external_v4 (4x H...</text>
+<rect x="450" y="577.0" width="311.1" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="771.1" y="588.0" class="axis">21.8m GPU</text>
+<rect x="450" y="593.0" width="115.3" height="13.0" rx="3" fill="#ffffff"/>
+<text x="575.3" y="604.0" class="val">8.1m wall (2.70x, est. $1.43)</text>
+<text x="434" y="641.0" text-anchor="end" class="lbl">sft_v41_cal_lr6e5_ep2_external_v4 (4x H100)</text>
+<rect x="450" y="623.0" width="301.6" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="761.6" y="634.0" class="axis">21.1m GPU</text>
+<rect x="450" y="639.0" width="141.7" height="13.0" rx="3" fill="#ffffff"/>
+<text x="601.7" y="650.0" class="val">9.9m wall (2.13x, est. $1.39)</text>
 <rect x="48" y="661.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="687.0" text-anchor="end" class="lbl">drp_v41_r1 (5x H100)</text>
-<rect x="450" y="669.0" width="254.2" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="714.2" y="680.0" class="axis">17.8m GPU</text>
-<rect x="450" y="685.0" width="64.9" height="13.0" rx="3" fill="#ffffff"/>
-<text x="524.9" y="696.0" class="val">4.5m wall (3.91x, est. $1.17)</text>
-<text x="434" y="733.0" text-anchor="end" class="lbl">sft_v4_calibrated_ep2_external_v4 (4x H100)</text>
-<rect x="450" y="715.0" width="247.6" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="707.6" y="726.0" class="axis">17.3m GPU</text>
-<rect x="450" y="731.0" width="153.1" height="13.0" rx="3" fill="#ffffff"/>
-<text x="613.1" y="742.0" class="val">10.7m wall (1.62x, est. $1.14)</text>
+<text x="434" y="687.0" text-anchor="end" class="lbl">base_ministral3_external_v4 (4x H100)</text>
+<rect x="450" y="669.0" width="298.8" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="758.8" y="680.0" class="axis">20.9m GPU</text>
+<rect x="450" y="685.0" width="109.0" height="13.0" rx="3" fill="#ffffff"/>
+<text x="569.0" y="696.0" class="val">7.6m wall (2.74x, est. $1.38)</text>
+<text x="434" y="733.0" text-anchor="end" class="lbl">base_sp1_dev_v4 (2x H100)</text>
+<rect x="450" y="715.0" width="297.2" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="757.2" y="726.0" class="axis">20.8m GPU</text>
+<rect x="450" y="731.0" width="172.2" height="13.0" rx="3" fill="#ffffff"/>
+<text x="632.2" y="742.0" class="val">12.1m wall (1.73x, est. $1.37)</text>
 <rect x="48" y="753.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="779.0" text-anchor="end" class="lbl">sft_v4_sft_v4_concise (1x B200)</text>
-<rect x="450" y="761.0" width="220.6" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="680.6" y="772.0" class="axis">15.4m GPU</text>
-<rect x="450" y="777.0" width="220.6" height="13.0" rx="3" fill="#73bbff"/>
-<text x="680.6" y="788.0" class="val">15.4m wall (1.00x, est. $1.61)</text>
-<text x="434" y="825.0" text-anchor="end" class="lbl">sft_v4_sft_v4_silent (1x B200)</text>
-<rect x="450" y="807.0" width="216.9" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="676.9" y="818.0" class="axis">15.2m GPU</text>
-<rect x="450" y="823.0" width="216.9" height="13.0" rx="3" fill="#73bbff"/>
-<text x="676.9" y="834.0" class="val">15.2m wall (1.00x, est. $1.58)</text>
+<text x="434" y="779.0" text-anchor="end" class="lbl">sft_v41_cal_lr1e4_ep2_external_v4 (4x H100)</text>
+<rect x="450" y="761.0" width="287.8" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="747.8" y="772.0" class="axis">20.1m GPU</text>
+<rect x="450" y="777.0" width="119.8" height="13.0" rx="3" fill="#ffffff"/>
+<text x="579.8" y="788.0" class="val">8.4m wall (2.40x, est. $1.33)</text>
+<text x="434" y="825.0" text-anchor="end" class="lbl">sft_v41_drp_v2_lr65e5_ep2_external_v4 (4x H...</text>
+<rect x="450" y="807.0" width="259.4" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="719.4" y="818.0" class="axis">18.2m GPU</text>
+<rect x="450" y="823.0" width="111.0" height="13.0" rx="3" fill="#ffffff"/>
+<text x="571.0" y="834.0" class="val">7.8m wall (2.34x, est. $1.20)</text>
 <rect x="48" y="845.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="871.0" text-anchor="end" class="lbl">sft_v4_sft_v41_drp_cal_lr9e5 (1x B200)</text>
-<rect x="450" y="853.0" width="205.9" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="665.9" y="864.0" class="axis">14.4m GPU</text>
-<rect x="450" y="869.0" width="205.9" height="13.0" rx="3" fill="#73bbff"/>
-<text x="665.9" y="880.0" class="val">14.4m wall (1.00x, est. $1.50)</text>
-<text x="434" y="917.0" text-anchor="end" class="lbl">sft_v4_sft_v41_drp_bal_lr65e5 (1x B200)</text>
-<rect x="450" y="899.0" width="175.7" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="635.7" y="910.0" class="axis">12.3m GPU</text>
-<rect x="450" y="915.0" width="175.7" height="13.0" rx="3" fill="#73bbff"/>
-<text x="635.7" y="926.0" class="val">12.3m wall (1.00x, est. $1.28)</text>
+<text x="434" y="871.0" text-anchor="end" class="lbl">drp_cal_r1 (5x H100)</text>
+<rect x="450" y="853.0" width="257.4" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="717.4" y="864.0" class="axis">18.0m GPU</text>
+<rect x="450" y="869.0" width="60.8" height="13.0" rx="3" fill="#ffffff"/>
+<text x="520.8" y="880.0" class="val">4.3m wall (4.23x, est. $1.19)</text>
+<text x="434" y="917.0" text-anchor="end" class="lbl">drp_v41_r1 (5x H100)</text>
+<rect x="450" y="899.0" width="254.2" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="714.2" y="910.0" class="axis">17.8m GPU</text>
+<rect x="450" y="915.0" width="64.9" height="13.0" rx="3" fill="#ffffff"/>
+<text x="524.9" y="926.0" class="val">4.5m wall (3.91x, est. $1.17)</text>
 <rect x="48" y="937.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="963.0" text-anchor="end" class="lbl">sft_v4_calibrated (1x B200)</text>
-<rect x="450" y="945.0" width="171.3" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="631.3" y="956.0" class="axis">12.0m GPU</text>
-<rect x="450" y="961.0" width="171.3" height="13.0" rx="3" fill="#73bbff"/>
-<text x="631.3" y="972.0" class="val">12.0m wall (1.00x, est. $1.25)</text>
-<text x="434" y="1009.0" text-anchor="end" class="lbl">sft_v4_sft_v41_cal_lr6e5 (1x B200)</text>
-<rect x="450" y="991.0" width="169.1" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="629.1" y="1002.0" class="axis">11.8m GPU</text>
-<rect x="450" y="1007.0" width="169.1" height="13.0" rx="3" fill="#73bbff"/>
-<text x="629.1" y="1018.0" class="val">11.8m wall (1.00x, est. $1.23)</text>
+<text x="434" y="963.0" text-anchor="end" class="lbl">sft_v4_calibrated_ep2_external_v4 (4x H100)</text>
+<rect x="450" y="945.0" width="247.6" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="707.6" y="956.0" class="axis">17.3m GPU</text>
+<rect x="450" y="961.0" width="153.1" height="13.0" rx="3" fill="#ffffff"/>
+<text x="613.1" y="972.0" class="val">10.7m wall (1.62x, est. $1.14)</text>
+<text x="434" y="1009.0" text-anchor="end" class="lbl">sft_v4_sft_v4_concise (1x B200)</text>
+<rect x="450" y="991.0" width="220.6" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="680.6" y="1002.0" class="axis">15.4m GPU</text>
+<rect x="450" y="1007.0" width="220.6" height="13.0" rx="3" fill="#73bbff"/>
+<text x="680.6" y="1018.0" class="val">15.4m wall (1.00x, est. $1.61)</text>
 <rect x="48" y="1029.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1055.0" text-anchor="end" class="lbl">sft_v4_sft_v41_cal_canon_lr8e5 (1x B200)</text>
-<rect x="450" y="1037.0" width="161.9" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="621.9" y="1048.0" class="axis">11.3m GPU</text>
-<rect x="450" y="1053.0" width="161.9" height="13.0" rx="3" fill="#73bbff"/>
-<text x="621.9" y="1064.0" class="val">11.3m wall (1.00x, est. $1.18)</text>
-<text x="434" y="1101.0" text-anchor="end" class="lbl">sft_v4_sft_v41_cal_canon_lr1e4 (1x B200)</text>
-<rect x="450" y="1083.0" width="158.4" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="618.4" y="1094.0" class="axis">11.1m GPU</text>
-<rect x="450" y="1099.0" width="158.4" height="13.0" rx="3" fill="#73bbff"/>
-<text x="618.4" y="1110.0" class="val">11.1m wall (1.00x, est. $1.15)</text>
+<text x="434" y="1055.0" text-anchor="end" class="lbl">sft_v4_sft_v4_silent (1x B200)</text>
+<rect x="450" y="1037.0" width="216.9" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="676.9" y="1048.0" class="axis">15.2m GPU</text>
+<rect x="450" y="1053.0" width="216.9" height="13.0" rx="3" fill="#73bbff"/>
+<text x="676.9" y="1064.0" class="val">15.2m wall (1.00x, est. $1.58)</text>
+<text x="434" y="1101.0" text-anchor="end" class="lbl">sft_v4_sft_v41_drp_cal_lr9e5 (1x B200)</text>
+<rect x="450" y="1083.0" width="205.9" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="665.9" y="1094.0" class="axis">14.4m GPU</text>
+<rect x="450" y="1099.0" width="205.9" height="13.0" rx="3" fill="#73bbff"/>
+<text x="665.9" y="1110.0" class="val">14.4m wall (1.00x, est. $1.50)</text>
 <rect x="48" y="1121.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1147.0" text-anchor="end" class="lbl">sft_v41_drp_cal_lr9e5_ep1_gbfcl (1x H100)</text>
-<rect x="450" y="1129.0" width="145.2" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="605.2" y="1140.0" class="axis">10.2m GPU</text>
-<rect x="450" y="1145.0" width="146.9" height="13.0" rx="3" fill="#73bbff"/>
-<text x="606.9" y="1156.0" class="val">10.3m wall (0.99x, est. $0.67)</text>
-<text x="434" y="1193.0" text-anchor="end" class="lbl">base_sp0_dev_v4 (2x H100)</text>
-<rect x="450" y="1175.0" width="145.0" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="605.0" y="1186.0" class="axis">10.1m GPU</text>
-<rect x="450" y="1191.0" width="82.4" height="13.0" rx="3" fill="#ffffff"/>
-<text x="542.4" y="1202.0" class="val">5.8m wall (1.76x, est. $0.67)</text>
+<text x="434" y="1147.0" text-anchor="end" class="lbl">soup_drp_cal_cal1_base_dev_v4 (6x H100)</text>
+<rect x="450" y="1129.0" width="204.9" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="664.9" y="1140.0" class="axis">14.3m GPU</text>
+<rect x="450" y="1145.0" width="48.8" height="13.0" rx="3" fill="#ffffff"/>
+<text x="508.8" y="1156.0" class="val">3.4m wall (4.20x, est. $0.94)</text>
+<text x="434" y="1193.0" text-anchor="end" class="lbl">sft_v41_drp_v2_lr65e5_ep2_dev_v4 (6x H100)</text>
+<rect x="450" y="1175.0" width="183.9" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="643.9" y="1186.0" class="axis">12.9m GPU</text>
+<rect x="450" y="1191.0" width="38.3" height="13.0" rx="3" fill="#ffffff"/>
+<text x="498.3" y="1202.0" class="val">2.7m wall (4.80x, est. $0.85)</text>
 <rect x="48" y="1213.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1239.0" text-anchor="end" class="lbl">sft_v4_sft_v41_cal_lr1e4 (1x B200)</text>
-<rect x="450" y="1221.0" width="143.9" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="603.9" y="1232.0" class="axis">10.1m GPU</text>
-<rect x="450" y="1237.0" width="143.9" height="13.0" rx="3" fill="#73bbff"/>
-<text x="603.9" y="1248.0" class="val">10.1m wall (1.00x, est. $1.05)</text>
-<text x="434" y="1285.0" text-anchor="end" class="lbl">sft_v41_cal_canon_lr1e4_ep2_dev_s0 (2x H100)</text>
-<rect x="450" y="1267.0" width="75.7" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="535.7" y="1278.0" class="axis">5.3m GPU</text>
-<rect x="450" y="1283.0" width="47.0" height="13.0" rx="3" fill="#ffffff"/>
-<text x="507.0" y="1294.0" class="val">3.3m wall (1.61x, est. $0.35)</text>
+<text x="434" y="1239.0" text-anchor="end" class="lbl">sft_v4_sft_v41_drp_bal_lr65e5 (1x B200)</text>
+<rect x="450" y="1221.0" width="175.7" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="635.7" y="1232.0" class="axis">12.3m GPU</text>
+<rect x="450" y="1237.0" width="175.7" height="13.0" rx="3" fill="#73bbff"/>
+<text x="635.7" y="1248.0" class="val">12.3m wall (1.00x, est. $1.28)</text>
+<text x="434" y="1285.0" text-anchor="end" class="lbl">sft_v4_sft_v41_drp_v2_lr65e5 (1x B200)</text>
+<rect x="450" y="1267.0" width="175.6" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="635.6" y="1278.0" class="axis">12.3m GPU</text>
+<rect x="450" y="1283.0" width="175.6" height="13.0" rx="3" fill="#73bbff"/>
+<text x="635.6" y="1294.0" class="val">12.3m wall (1.00x, est. $1.28)</text>
 <rect x="48" y="1305.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1331.0" text-anchor="end" class="lbl">train_grpo_grpo_v4_drp_r1 (1x B200)</text>
-<rect x="450" y="1313.0" width="74.6" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="534.6" y="1324.0" class="axis">5.2m GPU</text>
-<rect x="450" y="1329.0" width="74.6" height="13.0" rx="3" fill="#73bbff"/>
-<text x="534.6" y="1340.0" class="val">5.2m wall (1.00x, est. $0.54)</text>
-<text x="434" y="1377.0" text-anchor="end" class="lbl">sft_v41_drp_bal_lr65e5_ep2_gbfcl (1x H100)</text>
-<rect x="450" y="1359.0" width="72.7" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="532.7" y="1370.0" class="axis">5.1m GPU</text>
-<rect x="450" y="1375.0" width="75.1" height="13.0" rx="3" fill="#73bbff"/>
-<text x="535.1" y="1386.0" class="val">5.3m wall (0.97x, est. $0.33)</text>
+<text x="434" y="1331.0" text-anchor="end" class="lbl">sft_v4_calibrated (1x B200)</text>
+<rect x="450" y="1313.0" width="171.3" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="631.3" y="1324.0" class="axis">12.0m GPU</text>
+<rect x="450" y="1329.0" width="171.3" height="13.0" rx="3" fill="#73bbff"/>
+<text x="631.3" y="1340.0" class="val">12.0m wall (1.00x, est. $1.25)</text>
+<text x="434" y="1377.0" text-anchor="end" class="lbl">sft_v4_sft_v41_cal_lr6e5 (1x B200)</text>
+<rect x="450" y="1359.0" width="169.1" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="629.1" y="1370.0" class="axis">11.8m GPU</text>
+<rect x="450" y="1375.0" width="169.1" height="13.0" rx="3" fill="#73bbff"/>
+<text x="629.1" y="1386.0" class="val">11.8m wall (1.00x, est. $1.23)</text>
 <rect x="48" y="1397.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1423.0" text-anchor="end" class="lbl">dpo_v41_drp_r1_dev_s0 (2x H100)</text>
-<rect x="450" y="1405.0" width="72.1" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="532.1" y="1416.0" class="axis">5.0m GPU</text>
-<rect x="450" y="1421.0" width="47.8" height="13.0" rx="3" fill="#ffffff"/>
-<text x="507.8" y="1432.0" class="val">3.3m wall (1.51x, est. $0.33)</text>
-<text x="434" y="1469.0" text-anchor="end" class="lbl">base_injecagent_reworded_v4 (1x H100)</text>
-<rect x="450" y="1451.0" width="70.6" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="530.6" y="1462.0" class="axis">4.9m GPU</text>
-<rect x="450" y="1467.0" width="74.2" height="13.0" rx="3" fill="#73bbff"/>
-<text x="534.2" y="1478.0" class="val">5.2m wall (0.95x, est. $0.33)</text>
+<text x="434" y="1423.0" text-anchor="end" class="lbl">sft_v4_sft_v41_cal_canon_lr8e5 (1x B200)</text>
+<rect x="450" y="1405.0" width="161.9" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="621.9" y="1416.0" class="axis">11.3m GPU</text>
+<rect x="450" y="1421.0" width="161.9" height="13.0" rx="3" fill="#73bbff"/>
+<text x="621.9" y="1432.0" class="val">11.3m wall (1.00x, est. $1.18)</text>
+<text x="434" y="1469.0" text-anchor="end" class="lbl">sft_v4_sft_v41_cal_canon_lr1e4 (1x B200)</text>
+<rect x="450" y="1451.0" width="158.4" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="618.4" y="1462.0" class="axis">11.1m GPU</text>
+<rect x="450" y="1467.0" width="158.4" height="13.0" rx="3" fill="#73bbff"/>
+<text x="618.4" y="1478.0" class="val">11.1m wall (1.00x, est. $1.15)</text>
 <rect x="48" y="1489.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1515.0" text-anchor="end" class="lbl">sft_v41_cal_canon_lr8e5_ep2_dev_s0 (2x H100)</text>
-<rect x="450" y="1497.0" width="70.1" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="530.1" y="1508.0" class="axis">4.9m GPU</text>
-<rect x="450" y="1513.0" width="48.0" height="13.0" rx="3" fill="#ffffff"/>
-<text x="508.0" y="1524.0" class="val">3.4m wall (1.46x, est. $0.32)</text>
-<text x="434" y="1561.0" text-anchor="end" class="lbl">sft_v4_calibrated_ep1_dev_v4 (2x H100)</text>
-<rect x="450" y="1543.0" width="69.1" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="529.1" y="1554.0" class="axis">4.8m GPU</text>
-<rect x="450" y="1559.0" width="96.1" height="13.0" rx="3" fill="#73bbff"/>
-<text x="556.1" y="1570.0" class="val">6.7m wall (0.72x, est. $0.32)</text>
+<text x="434" y="1515.0" text-anchor="end" class="lbl">sft_v41_drp_cal_lr9e5_ep1_gbfcl (1x H100)</text>
+<rect x="450" y="1497.0" width="145.2" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="605.2" y="1508.0" class="axis">10.2m GPU</text>
+<rect x="450" y="1513.0" width="146.9" height="13.0" rx="3" fill="#73bbff"/>
+<text x="606.9" y="1524.0" class="val">10.3m wall (0.99x, est. $0.67)</text>
+<text x="434" y="1561.0" text-anchor="end" class="lbl">base_sp0_dev_v4 (2x H100)</text>
+<rect x="450" y="1543.0" width="145.0" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="605.0" y="1554.0" class="axis">10.1m GPU</text>
+<rect x="450" y="1559.0" width="82.4" height="13.0" rx="3" fill="#ffffff"/>
+<text x="542.4" y="1570.0" class="val">5.8m wall (1.76x, est. $0.67)</text>
 <rect x="48" y="1581.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1607.0" text-anchor="end" class="lbl">train_grpo_grpo_v41_drp_r1 (1x B200)</text>
-<rect x="450" y="1589.0" width="69.0" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="529.0" y="1600.0" class="axis">4.8m GPU</text>
-<rect x="450" y="1605.0" width="69.0" height="13.0" rx="3" fill="#73bbff"/>
-<text x="529.0" y="1616.0" class="val">4.8m wall (1.00x, est. $0.50)</text>
-<text x="434" y="1653.0" text-anchor="end" class="lbl">sft_v41_cal_lr1e4_ep2_dev_s0 (2x H100)</text>
-<rect x="450" y="1635.0" width="68.5" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="528.5" y="1646.0" class="axis">4.8m GPU</text>
-<rect x="450" y="1651.0" width="43.8" height="13.0" rx="3" fill="#ffffff"/>
-<text x="503.8" y="1662.0" class="val">3.1m wall (1.56x, est. $0.32)</text>
+<text x="434" y="1607.0" text-anchor="end" class="lbl">sft_v4_sft_v41_cal_lr1e4 (1x B200)</text>
+<rect x="450" y="1589.0" width="143.9" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="603.9" y="1600.0" class="axis">10.1m GPU</text>
+<rect x="450" y="1605.0" width="143.9" height="13.0" rx="3" fill="#73bbff"/>
+<text x="603.9" y="1616.0" class="val">10.1m wall (1.00x, est. $1.05)</text>
+<text x="434" y="1653.0" text-anchor="end" class="lbl">sft_v41_cal_canon_lr1e4_ep2_dev_s0 (2x H100)</text>
+<rect x="450" y="1635.0" width="75.7" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="535.7" y="1646.0" class="axis">5.3m GPU</text>
+<rect x="450" y="1651.0" width="47.0" height="13.0" rx="3" fill="#ffffff"/>
+<text x="507.0" y="1662.0" class="val">3.3m wall (1.61x, est. $0.35)</text>
 <rect x="48" y="1673.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1699.0" text-anchor="end" class="lbl">sft_v4_silent_ep2_dev_v4 (2x H100)</text>
-<rect x="450" y="1681.0" width="67.9" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="527.9" y="1692.0" class="axis">4.8m GPU</text>
-<rect x="450" y="1697.0" width="41.4" height="13.0" rx="3" fill="#ffffff"/>
-<text x="501.4" y="1708.0" class="val">2.9m wall (1.64x, est. $0.31)</text>
-<text x="434" y="1745.0" text-anchor="end" class="lbl">grpo_v41_drp_r1_dev_s0 (2x H100)</text>
-<rect x="450" y="1727.0" width="66.8" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="526.8" y="1738.0" class="axis">4.7m GPU</text>
-<rect x="450" y="1743.0" width="43.5" height="13.0" rx="3" fill="#ffffff"/>
-<text x="503.5" y="1754.0" class="val">3.0m wall (1.53x, est. $0.31)</text>
+<text x="434" y="1699.0" text-anchor="end" class="lbl">train_grpo_grpo_v4_drp_r1 (1x B200)</text>
+<rect x="450" y="1681.0" width="74.6" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="534.6" y="1692.0" class="axis">5.2m GPU</text>
+<rect x="450" y="1697.0" width="74.6" height="13.0" rx="3" fill="#73bbff"/>
+<text x="534.6" y="1708.0" class="val">5.2m wall (1.00x, est. $0.54)</text>
+<text x="434" y="1745.0" text-anchor="end" class="lbl">sft_v41_drp_bal_lr65e5_ep2_gbfcl (1x H100)</text>
+<rect x="450" y="1727.0" width="72.7" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="532.7" y="1738.0" class="axis">5.1m GPU</text>
+<rect x="450" y="1743.0" width="75.1" height="13.0" rx="3" fill="#73bbff"/>
+<text x="535.1" y="1754.0" class="val">5.3m wall (0.97x, est. $0.33)</text>
 <rect x="48" y="1765.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1791.0" text-anchor="end" class="lbl">train_dpo_dpo_v41_drp_r1 (1x B200)</text>
-<rect x="450" y="1773.0" width="64.7" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="524.7" y="1784.0" class="axis">4.5m GPU</text>
-<rect x="450" y="1789.0" width="64.7" height="13.0" rx="3" fill="#73bbff"/>
-<text x="524.7" y="1800.0" class="val">4.5m wall (1.00x, est. $0.47)</text>
-<text x="434" y="1837.0" text-anchor="end" class="lbl">sft_v41_drp_bal_lr65e5_ep2_dev_s0 (2x H100)</text>
-<rect x="450" y="1819.0" width="64.5" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="524.5" y="1830.0" class="axis">4.5m GPU</text>
-<rect x="450" y="1835.0" width="41.2" height="13.0" rx="3" fill="#ffffff"/>
-<text x="501.2" y="1846.0" class="val">2.9m wall (1.57x, est. $0.30)</text>
+<text x="434" y="1791.0" text-anchor="end" class="lbl">dpo_v41_drp_r1_dev_s0 (2x H100)</text>
+<rect x="450" y="1773.0" width="72.1" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="532.1" y="1784.0" class="axis">5.0m GPU</text>
+<rect x="450" y="1789.0" width="47.8" height="13.0" rx="3" fill="#ffffff"/>
+<text x="507.8" y="1800.0" class="val">3.3m wall (1.51x, est. $0.33)</text>
+<text x="434" y="1837.0" text-anchor="end" class="lbl">base_injecagent_reworded_v4 (1x H100)</text>
+<rect x="450" y="1819.0" width="70.6" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="530.6" y="1830.0" class="axis">4.9m GPU</text>
+<rect x="450" y="1835.0" width="74.2" height="13.0" rx="3" fill="#73bbff"/>
+<text x="534.2" y="1846.0" class="val">5.2m wall (0.95x, est. $0.33)</text>
 <rect x="48" y="1857.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1883.0" text-anchor="end" class="lbl">sft_v4_calibrated_ep2_dev_v4 (2x H100)</text>
-<rect x="450" y="1865.0" width="64.4" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="524.4" y="1876.0" class="axis">4.5m GPU</text>
-<rect x="450" y="1881.0" width="94.2" height="13.0" rx="3" fill="#73bbff"/>
-<text x="554.2" y="1892.0" class="val">6.6m wall (0.68x, est. $0.30)</text>
-<text x="434" y="1929.0" text-anchor="end" class="lbl">smoke_grpo_v4 (1x B200)</text>
-<rect x="450" y="1911.0" width="64.1" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="524.1" y="1922.0" class="axis">4.5m GPU</text>
-<rect x="450" y="1927.0" width="64.1" height="13.0" rx="3" fill="#73bbff"/>
-<text x="524.1" y="1938.0" class="val">4.5m wall (1.00x, est. $0.47)</text>
+<text x="434" y="1883.0" text-anchor="end" class="lbl">sft_v41_cal_canon_lr8e5_ep2_dev_s0 (2x H100)</text>
+<rect x="450" y="1865.0" width="70.1" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="530.1" y="1876.0" class="axis">4.9m GPU</text>
+<rect x="450" y="1881.0" width="48.0" height="13.0" rx="3" fill="#ffffff"/>
+<text x="508.0" y="1892.0" class="val">3.4m wall (1.46x, est. $0.32)</text>
+<text x="434" y="1929.0" text-anchor="end" class="lbl">sft_v4_calibrated_ep1_dev_v4 (2x H100)</text>
+<rect x="450" y="1911.0" width="69.1" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="529.1" y="1922.0" class="axis">4.8m GPU</text>
+<rect x="450" y="1927.0" width="96.1" height="13.0" rx="3" fill="#73bbff"/>
+<text x="556.1" y="1938.0" class="val">6.7m wall (0.72x, est. $0.32)</text>
 <rect x="48" y="1949.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="1975.0" text-anchor="end" class="lbl">sft_v4_concise_ep2_dev_v4 (2x H100)</text>
-<rect x="450" y="1957.0" width="63.8" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="523.8" y="1968.0" class="axis">4.5m GPU</text>
-<rect x="450" y="1973.0" width="39.1" height="13.0" rx="3" fill="#ffffff"/>
-<text x="499.1" y="1984.0" class="val">2.7m wall (1.63x, est. $0.29)</text>
-<text x="434" y="2021.0" text-anchor="end" class="lbl">sft_v4_silent_ep3_dev_v4 (2x H100)</text>
-<rect x="450" y="2003.0" width="63.6" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="523.6" y="2014.0" class="axis">4.5m GPU</text>
-<rect x="450" y="2019.0" width="38.6" height="13.0" rx="3" fill="#ffffff"/>
-<text x="498.6" y="2030.0" class="val">2.7m wall (1.65x, est. $0.29)</text>
+<text x="434" y="1975.0" text-anchor="end" class="lbl">train_grpo_grpo_v41_drp_r1 (1x B200)</text>
+<rect x="450" y="1957.0" width="69.0" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="529.0" y="1968.0" class="axis">4.8m GPU</text>
+<rect x="450" y="1973.0" width="69.0" height="13.0" rx="3" fill="#73bbff"/>
+<text x="529.0" y="1984.0" class="val">4.8m wall (1.00x, est. $0.50)</text>
+<text x="434" y="2021.0" text-anchor="end" class="lbl">sft_v41_cal_lr1e4_ep2_dev_s0 (2x H100)</text>
+<rect x="450" y="2003.0" width="68.5" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="528.5" y="2014.0" class="axis">4.8m GPU</text>
+<rect x="450" y="2019.0" width="43.8" height="13.0" rx="3" fill="#ffffff"/>
+<text x="503.8" y="2030.0" class="val">3.1m wall (1.56x, est. $0.32)</text>
 <rect x="48" y="2041.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="2067.0" text-anchor="end" class="lbl">sft_v41_cal_lr6e5_ep2_dev_s0 (2x H100)</text>
-<rect x="450" y="2049.0" width="62.6" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="522.6" y="2060.0" class="axis">4.4m GPU</text>
-<rect x="450" y="2065.0" width="39.0" height="13.0" rx="3" fill="#ffffff"/>
-<text x="499.0" y="2076.0" class="val">2.7m wall (1.61x, est. $0.29)</text>
-<text x="434" y="2113.0" text-anchor="end" class="lbl">train_dpo_dpo_v4_drp_r1 (1x B200)</text>
-<rect x="450" y="2095.0" width="54.7" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="514.7" y="2106.0" class="axis">3.8m GPU</text>
-<rect x="450" y="2111.0" width="54.7" height="13.0" rx="3" fill="#73bbff"/>
-<text x="514.7" y="2122.0" class="val">3.8m wall (1.00x, est. $0.40)</text>
+<text x="434" y="2067.0" text-anchor="end" class="lbl">sft_v4_silent_ep2_dev_v4 (2x H100)</text>
+<rect x="450" y="2049.0" width="67.9" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="527.9" y="2060.0" class="axis">4.8m GPU</text>
+<rect x="450" y="2065.0" width="41.4" height="13.0" rx="3" fill="#ffffff"/>
+<text x="501.4" y="2076.0" class="val">2.9m wall (1.64x, est. $0.31)</text>
+<text x="434" y="2113.0" text-anchor="end" class="lbl">grpo_v41_drp_r1_dev_s0 (2x H100)</text>
+<rect x="450" y="2095.0" width="66.8" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="526.8" y="2106.0" class="axis">4.7m GPU</text>
+<rect x="450" y="2111.0" width="43.5" height="13.0" rx="3" fill="#ffffff"/>
+<text x="503.5" y="2122.0" class="val">3.0m wall (1.53x, est. $0.31)</text>
 <rect x="48" y="2133.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
-<text x="434" y="2159.0" text-anchor="end" class="lbl">sft_v4_concise_ep3_dev_v4 (2x H100)</text>
-<rect x="450" y="2141.0" width="54.3" height="13.0" rx="3" fill="#6f6f74"/>
-<text x="514.3" y="2152.0" class="axis">3.8m GPU</text>
-<rect x="450" y="2157.0" width="64.4" height="13.0" rx="3" fill="#73bbff"/>
-<text x="524.4" y="2168.0" class="val">4.5m wall (0.84x, est. $0.25)</text>
-<text x="64" y="2256" class="note">All 43 logged Modal runs: 318.5 wall min vs 530.8 summed GPU-min (1.67x ratio), est. $40.18 GPU-only at list rates (H100 $3.95/hr, B200 $6.25/hr; excludes cold starts, CPU, RAM).</text>
+<text x="434" y="2159.0" text-anchor="end" class="lbl">train_dpo_dpo_v41_drp_r1 (1x B200)</text>
+<rect x="450" y="2141.0" width="64.7" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="524.7" y="2152.0" class="axis">4.5m GPU</text>
+<rect x="450" y="2157.0" width="64.7" height="13.0" rx="3" fill="#73bbff"/>
+<text x="524.7" y="2168.0" class="val">4.5m wall (1.00x, est. $0.47)</text>
+<text x="434" y="2205.0" text-anchor="end" class="lbl">sft_v41_drp_bal_lr65e5_ep2_dev_s0 (2x H100)</text>
+<rect x="450" y="2187.0" width="64.5" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="524.5" y="2198.0" class="axis">4.5m GPU</text>
+<rect x="450" y="2203.0" width="41.2" height="13.0" rx="3" fill="#ffffff"/>
+<text x="501.2" y="2214.0" class="val">2.9m wall (1.57x, est. $0.30)</text>
+<rect x="48" y="2225.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
+<text x="434" y="2251.0" text-anchor="end" class="lbl">sft_v4_calibrated_ep2_dev_v4 (2x H100)</text>
+<rect x="450" y="2233.0" width="64.4" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="524.4" y="2244.0" class="axis">4.5m GPU</text>
+<rect x="450" y="2249.0" width="94.2" height="13.0" rx="3" fill="#73bbff"/>
+<text x="554.2" y="2260.0" class="val">6.6m wall (0.68x, est. $0.30)</text>
+<text x="434" y="2297.0" text-anchor="end" class="lbl">smoke_grpo_v4 (1x B200)</text>
+<rect x="450" y="2279.0" width="64.1" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="524.1" y="2290.0" class="axis">4.5m GPU</text>
+<rect x="450" y="2295.0" width="64.1" height="13.0" rx="3" fill="#73bbff"/>
+<text x="524.1" y="2306.0" class="val">4.5m wall (1.00x, est. $0.47)</text>
+<rect x="48" y="2317.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
+<text x="434" y="2343.0" text-anchor="end" class="lbl">sft_v4_concise_ep2_dev_v4 (2x H100)</text>
+<rect x="450" y="2325.0" width="63.8" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="523.8" y="2336.0" class="axis">4.5m GPU</text>
+<rect x="450" y="2341.0" width="39.1" height="13.0" rx="3" fill="#ffffff"/>
+<text x="499.1" y="2352.0" class="val">2.7m wall (1.63x, est. $0.29)</text>
+<text x="434" y="2389.0" text-anchor="end" class="lbl">sft_v4_silent_ep3_dev_v4 (2x H100)</text>
+<rect x="450" y="2371.0" width="63.6" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="523.6" y="2382.0" class="axis">4.5m GPU</text>
+<rect x="450" y="2387.0" width="38.6" height="13.0" rx="3" fill="#ffffff"/>
+<text x="498.6" y="2398.0" class="val">2.7m wall (1.65x, est. $0.29)</text>
+<rect x="48" y="2409.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
+<text x="434" y="2435.0" text-anchor="end" class="lbl">sft_v41_cal_lr6e5_ep2_dev_s0 (2x H100)</text>
+<rect x="450" y="2417.0" width="62.6" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="522.6" y="2428.0" class="axis">4.4m GPU</text>
+<rect x="450" y="2433.0" width="39.0" height="13.0" rx="3" fill="#ffffff"/>
+<text x="499.0" y="2444.0" class="val">2.7m wall (1.61x, est. $0.29)</text>
+<text x="434" y="2481.0" text-anchor="end" class="lbl">train_dpo_dpo_v4_drp_r1 (1x B200)</text>
+<rect x="450" y="2463.0" width="54.7" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="514.7" y="2474.0" class="axis">3.8m GPU</text>
+<rect x="450" y="2479.0" width="54.7" height="13.0" rx="3" fill="#73bbff"/>
+<text x="514.7" y="2490.0" class="val">3.8m wall (1.00x, est. $0.40)</text>
+<rect x="48" y="2501.0" width="1504" height="42.0" rx="4" fill="#0a0a0a"/>
+<text x="434" y="2527.0" text-anchor="end" class="lbl">sft_v4_concise_ep3_dev_v4 (2x H100)</text>
+<rect x="450" y="2509.0" width="54.3" height="13.0" rx="3" fill="#6f6f74"/>
+<text x="514.3" y="2520.0" class="axis">3.8m GPU</text>
+<rect x="450" y="2525.0" width="64.4" height="13.0" rx="3" fill="#73bbff"/>
+<text x="524.4" y="2536.0" class="val">4.5m wall (0.84x, est. $0.25)</text>
+<text x="64" y="2624" class="note">All 51 logged Modal runs: 374.3 wall min vs 713.1 summed GPU-min (1.91x ratio), est. $52.65 GPU-only at list rates (H100 $3.95/hr, B200 $6.25/hr; excludes cold starts, CPU, RAM).</text>
 </svg>

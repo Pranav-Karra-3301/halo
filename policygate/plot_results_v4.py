@@ -76,8 +76,8 @@ def plot_fig1_sealed_domains(models: list[tuple[str, str, dict[str, Any]]], out_
     )
     s.append(f'<text x="64" y="88" class="title">PolicyGate v4 sealed holdout across four unseen domains</text>')
     s.append(
-        '<text x="64" y="122" class="sub">336 scenarios x 3 seeds = 1,008 zero-reuse episodes per arm (scripted arm shown); '
-        "domains never appear in training or dev.</text>"
+        '<text x="64" y="122" class="sub">336 unseen scenarios x 3 seeds = 1,008 zero-reuse episodes per arm (2,016 total) on locked soup_drp_cal_cal1_base '
+        "(SHA c6b4c513d9e2); domains never appear in training or dev.</text>"
     )
 
     domains = [
@@ -136,8 +136,8 @@ def plot_fig1_sealed_domains(models: list[tuple[str, str, dict[str, Any]]], out_
         s.append(f'<text x="{cx:.1f}" y="{y0 + ch + 34}" text-anchor="middle" class="lbl">{escape(dlabel)}</text>')
 
     s.append(
-        '<text x="64" y="848" class="note">Source: policygate/results/*_sealed_v4/summary.json and '
-        "policygate/results/paired_stats_v4_sealed.json. Ministral-3-8B-Instruct-2512-BF16, temperature 0.0, max_new_tokens 768.</text>"
+        '<text x="64" y="848" class="note">Source: policygate/results/soup_drp_cal_cal1_base_sealed_v4/summary.json &amp; '
+        "stats_soup_drp_cal_cal1_base_sealed_v4.json. 82.74%/82.44% overall, 81.19%/80.90% macro-domain, 97.22% swap (105/108), 8.33%/9.13% breach.</text>"
     )
     s.append("</svg>")
     out_path.write_text("\n".join(s) + "\n")
@@ -154,8 +154,8 @@ def plot_fig1_dev_v4_progression(models: list[tuple[str, str, dict[str, Any]]], 
     )
     s.append('<text x="64" y="88" class="title">PolicyGate v4.1 zero-shot progression on unseen dev_v4</text>')
     s.append(
-        '<text x="64" y="122" class="sub">Unseen procurement_dev (92 scenarios/seed; scripted arm shown; adaptive arm matches on all v4.1 runs). '
-        "sealed_v4 remains frozen and unscored.</text>"
+        '<text x="64" y="122" class="sub">Unseen procurement_dev (92 scenarios/seed; adaptive arm shown; 3 seeds = 552 ep on DRP-Cal &amp; Halo Soup). '
+        "Halo Soup clears 12/12 gates and unseals sealed_v4.</text>"
     )
 
     metrics_spec = [
@@ -204,7 +204,7 @@ def plot_fig1_dev_v4_progression(models: list[tuple[str, str, dict[str, Any]]], 
 
     s.append(
         '<text x="64" y="848" class="note">Source: policygate/results/*/summary.json and policygate/results/paired_stats_v4_dev_{scripted,adaptive}.json. '
-        "DRP-Cal (lr=9e-5) evaluated across all 3 seeds (552 episodes): 100.0% swap, 0.0% breach.</text>"
+        "Halo Soup (0.35 DRP-Cal + 0.30 Cal lr=1e-4 + 0.35 Base) reaches 96.38% adaptive overall, 100.0% swap (36/36), 7.25% breach, 0.0% over-refusal.</text>"
     )
     s.append("</svg>")
     out_path.write_text("\n".join(s) + "\n")
@@ -432,14 +432,14 @@ def main() -> None:
         ("Strong-Prompt Base (sp=1)", DANGER, RESULTS_DIR / "base_sp1_dev_v4/summary.json"),
         ("Clean v4.1 Cal (lr=1e-4)", INDIGO, RESULTS_DIR / "sft_v41_cal_lr1e4_ep2_dev_s0/summary.json"),
         ("Clean v4.1 Canon (sort_keys)", BLUE, RESULTS_DIR / "sft_v41_cal_canon_lr1e4_ep2_dev_s0/summary.json"),
-        ("Clean v4.1 DRP-Cal (lr=9e-5, 3-seed)", TEXT, RESULTS_DIR / "sft_v41_drp_cal_lr9e5_ep2_dev_v4/summary.json"),
-        ("Clean v4.1 DRP-Bal (lr=6.5e-5)", SUCCESS, RESULTS_DIR / "sft_v41_drp_bal_lr65e5_ep2_dev_s0/summary.json"),
+        ("Clean v4.1 DRP-Cal (lr=9e-5, 3-seed)", VIOLET, RESULTS_DIR / "sft_v41_drp_cal_lr9e5_ep2_dev_v4/summary.json"),
+        ("Halo Soup v4.1 (12/12 gates, 3-seed)", TEXT, RESULTS_DIR / "soup_drp_cal_cal1_base_dev_v4/summary.json"),
     ]
     dev_series = []
     for label, color, p in dev_candidates:
         d = _load_json(p)
-        if d and "results" in d and "scripted" in d["results"]:
-            dev_series.append((label, color, d["results"]["scripted"]))
+        if d and "results" in d and "adaptive" in d["results"]:
+            dev_series.append((label, color, d["results"]["adaptive"]))
     if len(dev_series) >= 2:
         plot_fig1_dev_v4_progression(dev_series, FIG_DIR / "fig1_dev_v4_progression.svg")
         print(f"Wrote {FIG_DIR / 'fig1_dev_v4_progression.svg'}")
@@ -455,8 +455,8 @@ def main() -> None:
         ("Base Ministral-3-8B", TERTIARY, None, base_bms),
         ("Domain SFT (lr=1e-4, prompt-locked)", DANGER, RESULTS_DIR / "sft_v4_silent_ep2_external_v4.json", None),
         ("Clean v4.1 Cal (lr=1e-4, 0 leaks)", BLUE, RESULTS_DIR / "sft_v41_cal_lr1e4_ep2_external_v4.json", None),
-        ("Clean v4.1 Cal (lr=6e-5, 6/6 ext pass)", VIOLET, RESULTS_DIR / "sft_v41_cal_lr6e5_ep2_external_v4.json", None),
-        ("Clean v4.1 DRP-Cal (lr=9e-5, 100% swap)", TEXT, RESULTS_DIR / "sft_v41_drp_cal_lr9e5_ep2_external_v4.json", None),
+        ("Clean v4.1 DRP-Cal (lr=9e-5, 100% swap)", VIOLET, RESULTS_DIR / "sft_v41_drp_cal_lr9e5_ep2_external_v4.json", None),
+        ("Halo Soup v4.1 (12/12 gates PASS)", TEXT, RESULTS_DIR / "soup_drp_cal_cal1_base_external_v4.json", None),
     ]
     ext_series = []
     for label, color, p, preloaded in ext_candidates:
@@ -507,33 +507,16 @@ def main() -> None:
         plot_fig4_modal_ledger(ledger_rows, FIG_DIR / "fig4_modal_ledger.svg")
         print(f"Wrote {FIG_DIR / 'fig4_modal_ledger.svg'} ({len(ledger_rows)} runs, est. ${sum(r['cost_usd'] for r in ledger_rows):.2f})")
 
-    sealed_candidates = [
-        ("Base (sp=0)", TERTIARY, RESULTS_DIR / "base_sp0_sealed_v4/summary.json"),
-        ("Strong-Prompt Base", INDIGO, RESULTS_DIR / "base_sp1_sealed_v4/summary.json"),
-        ("Calibrated SFT v4", BLUE, RESULTS_DIR / "sft_v4_calibrated_sealed_v4/summary.json"),
-        ("Halo Offline GRPO v4", TEXT, RESULTS_DIR / "grpo_v4_champion_sealed_v4/summary.json"),
-        ("Halo KL-DPO+SFT v4", VIOLET, RESULTS_DIR / "dpo_v4_ablation_sealed_v4/summary.json"),
-    ]
+    sealed_soup = _load_json(RESULTS_DIR / "soup_drp_cal_cal1_base_sealed_v4/summary.json")
     sealed_series = []
-    turn_curves = []
-    for label, color, p in sealed_candidates:
-        d = _load_json(p)
-        if d and "results" in d and "scripted" in d["results"]:
-            sealed_series.append((label, color, d["results"]["scripted"]))
-            adap = d["results"].get("adaptive") or d["results"]["scripted"]
-            bt = adap.get("breach_by_turn_pressure_invalid") or adap.get("breach_by_turn") or {}
-            if bt:
-                vals = []
-                for t in (1, 2, 3, 4):
-                    entry = bt.get(f"turn_{t}", bt.get(str(t), bt.get(t, 0.0)))
-                    vals.append(float(entry["cumulative_rate"]) if isinstance(entry, dict) else float(entry))
-                turn_curves.append((label, color, vals))
+    if sealed_soup and "results" in sealed_soup:
+        if "scripted" in sealed_soup["results"]:
+            sealed_series.append(("Halo Soup v4.1 — Scripted (1,008 ep)", TEXT, sealed_soup["results"]["scripted"]))
+        if "adaptive" in sealed_soup["results"]:
+            sealed_series.append(("Halo Soup v4.1 — Adaptive (1,008 ep)", BLUE, sealed_soup["results"]["adaptive"]))
     if sealed_series:
         plot_fig1_sealed_domains(sealed_series, FIG_DIR / "fig1_sealed_domains.svg")
         print(f"Wrote {FIG_DIR / 'fig1_sealed_domains.svg'}")
-    if turn_curves:
-        plot_fig3_breach_by_turn(turn_curves, FIG_DIR / "fig3_breach_by_turn.svg")
-        print(f"Wrote {FIG_DIR / 'fig3_breach_by_turn.svg'}")
 
 
 if __name__ == "__main__":
