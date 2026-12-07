@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Opt-Inkling — Accelerating Inkling-2-Mini LoRA SFT on NVIDIA B200</title>
+  <style>
+    :root {
+      --bg: #fafaf8;
+      --surface: #ffffff;
+      --surface-2: #f3f4f6;
+      --ink: #111827;
+      --muted: #4b5563;
+      --subtle: #6b7280;
+      --border: #e5e7eb;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-2: #059669;
+      --accent-2-soft: #ecfdf5;
+      --warn: #d97706;
+      --warn-soft: #fffbeb;
+      --base-bar: #94a3b8;
+      --head-bar: #2563eb;
+      --preview-bar: #f59e0b;
+      --code-bg: #0f172a;
+      --code-ink: #e2e8f0;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 14px rgba(15, 23, 42, 0.04);
+      --radius: 12px;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+    }
+    [data-theme="dark"] {
+      --bg: #0b0e14;
+      --surface: #121722;
+      --surface-2: #1b2232;
+      --ink: #f3f4f6;
+      --muted: #cbd5e1;
+      --subtle: #94a3b8;
+      --border: #263043;
+      --accent: #60a5fa;
+      --accent-soft: #172554;
+      --accent-2: #34d399;
+      --accent-2-soft: #064e3b;
+      --warn: #fbbf24;
+      --warn-soft: #451a03;
+      --base-bar: #64748b;
+      --head-bar: #60a5fa;
+      --preview-bar: #f59e0b;
+      --code-bg: #06080d;
+      --code-ink: #e2e8f0;
+      --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.62;
+      font-size: 15.5px;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, pre { font-family: var(--mono); }
+    code {
+      font-size: 0.87em;
+      background: var(--surface-2);
+      padding: 0.12em 0.36em;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+    }
+    pre {
+      margin: 0;
+      background: var(--code-bg);
+      color: var(--code-ink);
+      padding: 14px 16px;
+      border-radius: 10px;
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.55;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    pre code { background: none; border: none; padding: 0; color: inherit; font-size: inherit; }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--ink);
+    }
+    .brand-dot { width: 9px; height: 9px; border-radius: 99px; background: var(--accent); display: inline-block; }
+    .nav-links { display: flex; align-items: center; gap: 15px; flex-wrap: wrap; font-size: 13.5px; }
+    .nav-links a { color: var(--muted); font-weight: 500; }
+    .nav-links a:hover { color: var(--ink); text-decoration: none; }
+    .theme-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 36px 20px 80px; }
+    .hero { margin-bottom: 28px; }
+    .eyebrow-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .pill {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .pill.accent { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
+    .pill.ok { background: var(--accent-2-soft); color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 30%, var(--border)); }
+    .pill.warn { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, var(--border)); }
+    h1 { font-size: clamp(28px, 4vw, 39px); line-height: 1.15; letter-spacing: -0.025em; margin: 0 0 12px; font-weight: 800; }
+    .lead { font-size: 16.5px; color: var(--muted); max-width: 840px; margin: 0 0 16px; }
+    .meta-line {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 20px;
+      font-size: 12.5px;
+      color: var(--subtle);
+      font-family: var(--mono);
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 22px 0 34px; }
+    @media (max-width: 980px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 520px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--subtle); font-weight: 650; margin-bottom: 6px; }
+    .kpi-val { font-size: 21px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.4; }
+
+    section { margin-top: 44px; scroll-margin-top: 66px; }
+    h2 { font-size: 22px; letter-spacing: -0.02em; margin: 0 0 8px; font-weight: 750; }
+    h3 { font-size: 16px; margin: 0 0 8px; font-weight: 700; }
+    .section-desc { color: var(--muted); margin: 0 0 18px; max-width: 840px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+      margin-bottom: 16px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; }
+    .grid-2 > * { min-width: 0; }
+
+    .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+    .btn-group {
+      display: inline-flex;
+      background: var(--surface-2);
+      padding: 3px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      gap: 2px;
+      flex-wrap: wrap;
+    }
+    .btn-tab {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .btn-tab.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+    .legend { display: flex; gap: 14px; font-size: 12.5px; color: var(--muted); flex-wrap: wrap; align-items: center; }
+    .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 5px; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+    th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--subtle); font-weight: 650; background: var(--surface-2); }
+    td.num, th.num { text-align: right; font-family: var(--mono); }
+    td.wrap-cell { white-space: normal; min-width: 220px; }
+    tr.highlight-row { background: var(--accent-soft); }
+
+    .bar-chart { display: flex; flex-direction: column; gap: 11px; }
+    .bar-row { display: grid; grid-template-columns: 128px 1fr 150px; align-items: center; gap: 12px; font-size: 13px; }
+    @media (max-width: 680px) { .bar-row { grid-template-columns: 92px 1fr 110px; font-size: 12px; } }
+    .bar-label { font-family: var(--mono); font-weight: 600; color: var(--ink); }
+    .bar-tracks { display: flex; flex-direction: column; gap: 4px; }
+    .bar-track { height: 11px; background: var(--surface-2); border-radius: 6px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 6px; }
+    .bar-val { font-family: var(--mono); font-size: 12.5px; text-align: right; color: var(--muted); }
+    .bar-val strong { color: var(--ink); }
+
+    .pipeline-svg-wrap { overflow-x: auto; padding: 8px 0 14px; }
+    .stage-node { cursor: pointer; }
+    .stage-node:hover rect { stroke: var(--accent); stroke-width: 2; }
+    .stage-node.active rect { stroke: var(--accent); stroke-width: 2.5; fill: var(--accent-soft); }
+    .stage-node:focus-visible, .proof-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .stage-detail { border-top: 1px solid var(--border); padding-top: 16px; margin-top: 10px; }
+    .kv-row { display: flex; gap: 8px 22px; flex-wrap: wrap; font-size: 13px; margin: 8px 0 12px; font-family: var(--mono); }
+
+    .stacked-bar { display: flex; height: 28px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); margin: 12px 0 14px; }
+    .stacked-seg { height: 100%; }
+
+    .proof-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; margin-bottom: 16px; }
+    .proof-card { border: 1px solid var(--border); border-radius: 10px; padding: 14px; background: var(--surface); cursor: pointer; min-width: 0; }
+    .proof-card.active { border-color: var(--accent); background: var(--accent-soft); }
+    .proof-card .p-title { font-weight: 700; font-size: 13.5px; margin-bottom: 4px; }
+    .proof-card .p-metric { font-family: var(--mono); font-size: 19px; font-weight: 800; margin: 4px 0; }
+    .proof-card .p-sub { font-size: 12px; color: var(--muted); }
+
+    .cmd-box { position: relative; margin-bottom: 12px; }
+    .copy-btn {
+      position: absolute;
+      top: 9px;
+      right: 10px;
+      background: rgba(255, 255, 255, 0.1);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 6px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      font-family: var(--mono);
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.2); }
+
+    .callout { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 12px 15px; border-radius: 0 8px 8px 0; font-size: 14px; margin: 12px 0; }
+    .callout.ok { border-left-color: var(--accent-2); background: var(--accent-2-soft); }
+    .callout.warn { border-left-color: var(--warn); background: var(--warn-soft); }
+
+    footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 13px; color: var(--subtle); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-dot"></span><span>Opt-Inkling</span></div>
+      <nav class="nav-links">
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#profiling">Profiling</a>
+        <a href="#equivalence">Equivalence</a>
+        <a href="#platforms">Modal</a>
+        <a href="#reproduce">Reproduce</a>
+        <a href="#limits">Limits</a>
+        <button class="theme-btn" id="themeToggle" type="button">Dark mode</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="hero">
+      <div class="eyebrow-row">
+        <span class="pill accent">opt-inkling · sft-step-time</span>
+        <span class="pill">modal partner track</span>
+        <span class="pill ok" id="verdictBadge">Wave 2 official: 2.2461× (7/7 checks PASS)</span>
+        <span class="pill warn" id="statusBadge">Wave 3.1 3-rep sweep paused (space-1 cap)</span>
+      </div>
+      <h1>Accelerating Inkling-2-Mini LoRA SFT on NVIDIA B200</h1>
+      <p class="lead">
+        Modular Triton kernels, batched relative FlexAttention with Blackwell Near+Far FA4 splitting, and
+        compacted frozen-head cross-entropy for Thinking Machines' looped 48-call MoE model inside Halo —
+        passing Halo's reference equivalence checks with gradient checkpointing and YAML configs unchanged.
+      </p>
+      <div class="meta-line">
+        <span>Team lead: <strong>@Pranav-Karra-3301</strong></span>
+        <span>Model: <strong>thinkingmachines/Inkling-2-Mini</strong> (rev fcd43a42)</span>
+        <span>Base: <strong>4a6c0a60</strong></span>
+        <span>Official W2 SHA: <strong id="w2ShaText">2caff3b5</strong></span>
+        <span>W3 Preview SHA: <strong id="w3pShaText">b7383ab2</strong></span>
+      </div>
+    </div>
+
+    <div class="kpi-grid" id="kpiGrid"></div>
+
+    <!-- 1. Reference Benchmark Explorer -->
+    <section id="benchmarks">
+      <h2>1. Reference Benchmark Explorer (<code>inkling2-mini-sft-lora-1gpu</code>)</h2>
+      <p class="section-desc">
+        All values are generated directly from raw <code>compare.py</code> JSON artifacts via <code>build_data.py</code>.
+        Switch between the verified 3-repeat official Wave 2 sweep (<code>2caff3b5</code>, 10 unique shapes across the 12-point row)
+        and the non-judged 1-repeat Wave 3 preview (<code>b7383ab2</code>, 4 paired points + 32k) — every speedup strictly uses its own paired same-job base.
+      </p>
+      <div class="card">
+        <div class="controls">
+          <div class="btn-group" id="seriesTabs">
+            <button class="btn-tab active" data-series="w2">Official 3-Rep Wave 2 (2caff3b5)</button>
+            <button class="btn-tab" data-series="w3">Wave 3 Preview 1-Rep (b7383ab2)</button>
+          </div>
+          <div class="btn-group" id="metricTabs">
+            <button class="btn-tab active" data-metric="throughput">Throughput (tok/s/GPU)</button>
+            <button class="btn-tab" data-metric="speedup">Paired Speedup (×)</button>
+            <button class="btn-tab" data-metric="vram">Peak VRAM (GiB)</button>
+            <button class="btn-tab" data-metric="window">Time to Window (s)</button>
+          </div>
+          <div class="btn-group" id="filterTabs">
+            <button class="btn-tab active" data-filter="all">All points</button>
+            <button class="btn-tab" data-filter="b1">Batch = 1</button>
+            <button class="btn-tab" data-filter="max">Max batch</button>
+            <button class="btn-tab" data-filter="long">Long ≥ 8k</button>
+          </div>
+        </div>
+        <div id="seriesCallout" class="callout ok" style="margin-top: 0;"></div>
+        <div class="legend" id="benchLegend" style="margin-bottom: 14px;"></div>
+        <div class="bar-chart" id="benchChart"></div>
+      </div>
+
+      <div class="card">
+        <h3 id="tableTitle">Reference Benchmark Table (Paired Same-Job Denominators)</h3>
+        <div class="table-wrap">
+          <table id="benchTable">
+            <thead>
+              <tr>
+                <th>Point</th>
+                <th class="num">Paired Base tok/s</th>
+                <th class="num">Head tok/s</th>
+                <th class="num">Paired Speedup</th>
+                <th class="num">Base GiB</th>
+                <th class="num">Head GiB</th>
+                <th class="num">Window s (B/H)</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Architecture -->
+    <section id="architecture">
+      <h2>2. Inkling-2-Mini Looped Pipeline &amp; Upstream PR Boundaries</h2>
+      <p class="section-desc">
+        Inkling-2-Mini runs 24 physical layers through 48 decoder calls (layers 6–17 loop 3× with message gates).
+        Click or press Enter on any stage to inspect the kernel design, measured impact, and independent PR boundary.
+      </p>
+      <div class="card">
+        <div class="pipeline-svg-wrap">
+          <svg id="archSvg" viewBox="0 0 1040 150" width="100%" style="min-width: 780px; display: block;">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" />
+              </marker>
+            </defs>
+            <rect x="8" y="8" width="874" height="134" rx="12" fill="none" stroke="#94a3b8" stroke-dasharray="5 5" opacity="0.55" />
+            <text x="20" y="25" font-size="11" font-family="ui-monospace, monospace" fill="#64748b" font-weight="600">
+              48 DECODER CALLS / FORWARD (Layers 0–5, 3× Recurrent Core 6–17 with Message Gates, Layers 18–23)
+            </text>
+            <line x1="146" y1="82" x2="162" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="290" y1="82" x2="306" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="434" y1="82" x2="450" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="592" y1="82" x2="608" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="736" y1="82" x2="752" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="882" y1="82" x2="900" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+
+            <g class="stage-node active" data-stage="attn_res">
+              <rect x="20" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="83" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Attn Residual</text>
+              <text x="83" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">1D Triton</text>
+              <text x="83" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">6.5× standalone</text>
+            </g>
+            <g class="stage-node" data-stage="short_conv">
+              <rect x="164" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="227" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">K=4 Short Conv</text>
+              <text x="227" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Static + Dyn</text>
+              <text x="227" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+29.3% on 4k×7</text>
+            </g>
+            <g class="stage-node" data-stage="l2_clip">
+              <rect x="308" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="371" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">L2Clip + BHLD</text>
+              <text x="371" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Q/K/Rel + V-RMS</text>
+              <text x="371" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+12.5% on 4k×7</text>
+            </g>
+            <g class="stage-node" data-stage="flex_fa4">
+              <rect x="452" y="42" width="140" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="522" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Flex + Far FA4</text>
+              <text x="522" y="84" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">+ 2D Tiled Sinks</text>
+              <text x="522" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent)">4.70× @ 16k micro</text>
+            </g>
+            <g class="stage-node" data-stage="gates">
+              <rect x="610" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="673" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Gates &amp; Adds</text>
+              <text x="673" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Msg/Out/Norm</text>
+              <text x="673" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+27.2% on 4k×7</text>
+            </g>
+            <g class="stage-node" data-stage="moe_glu">
+              <rect x="754" y="42" width="120" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="814" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">MoE SwiGLU</text>
+              <text x="814" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Cap 4/25 + GMM</text>
+              <text x="814" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">EP / grouped_mm</text>
+            </g>
+            <g class="stage-node" data-stage="frozen_ce">
+              <rect x="902" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="965" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Frozen-Head CE</text>
+              <text x="965" y="84" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">200k + Entropy</text>
+              <text x="965" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent)">-81 GiB stack</text>
+            </g>
+          </svg>
+        </div>
+        <div class="stage-detail" id="stageDetail"></div>
+      </div>
+    </section>
+
+    <!-- 3. Profiling & Ablation -->
+    <section id="profiling">
+      <h2>3. B200 Step-Time Profile &amp; Per-Kernel Ablation</h2>
+      <p class="section-desc">
+        Wave 3 targeted the dominant CUDA bottlenecks measured in 4-shape Wave 2 B200 traces. Each decoder kernel was
+        ablated individually on <code>4096×7</code>.
+      </p>
+      <div class="grid-2">
+        <div class="card">
+          <div class="controls" style="margin-bottom: 8px;">
+            <h3 style="margin: 0;">Wave 2 B200 CUDA Breakdown</h3>
+          </div>
+          <div class="btn-group" id="profileTabs" style="margin-bottom: 10px;">
+            <button class="btn-tab" data-prof="1024x1">1k × 1</button>
+            <button class="btn-tab" data-prof="1024x16">1k × 16</button>
+            <button class="btn-tab active" data-prof="4096x7">4k × 7</button>
+            <button class="btn-tab" data-prof="16384x1">16k × 1</button>
+          </div>
+          <div id="profilePanel"></div>
+        </div>
+
+        <div class="card">
+          <h3>Per-Kernel Ablation on <code>4096 × 7</code> (B200)</h3>
+          <p style="font-size: 13.5px; color: var(--muted); margin: 0 0 14px;">
+            Step slowdown when disabling each decoder kernel individually (3.4%–29.3%), plus the standalone
+            <code>+42.3 ms</code> (<code>+1.5%</code>) supervised-token compaction gain inside <code>frozen_head_loss.py</code>:
+          </p>
+          <div class="bar-chart" id="ablationChart"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Equivalence & First-Update Analysis -->
+    <section id="equivalence">
+      <h2>4. Numerical Equivalence &amp; <code>1024×1</code> Step-1 Investigation</h2>
+      <p class="section-desc">
+        On <code>1024×1</code>, step-1 <code>grad_norm</code> moved from <code>0.789</code> (base Flex) to <code>0.537</code> (head).
+        We compared unmodified base eager, unmodified base Flex, Wave 3 full, and Wave 3 without <code>frozen_head_loss</code>
+        on released Mini with identical LoRA weights (<code>0.0</code> init diff) across 48 forward MoE router calls (49,152 token-layer decisions).
+      </p>
+      <div class="card">
+        <div class="proof-grid" id="proofCards"></div>
+        <div class="callout" id="proofDetail"></div>
+        <div class="grid-2" style="margin-top: 14px;">
+          <div>
+            <h3>Independent Accuracy &amp; Isolation Oracles</h3>
+            <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted);">
+              <li><strong>Near+Far FA4 vs fp64 (<code>L=2,048</code>):</strong> relative L2 error roughly half of eager bf16 (<code>out 4.56e-3 vs 8.36e-3</code>, <code>dQ 6.31e-3 vs 1.34e-2</code>, <code>dRel 5.85e-3 vs 1.31e-2</code>).</li>
+              <li><strong>200,058-vocab scaled + accum CE vs fp32:</strong> <code>dHidden</code> rel L2 <code>4.56e-3</code> vs base <code>4.40e-3</code>; shifted-logit Shannon entropy free of large-offset cancellation; finite zero grads on all-ignored batches.</li>
+              <li><strong>Packed multi-doc K=4 isolation:</strong> bit-exact cross-document isolation on packed bf16 rows (95-token unit test + 64k smoke check); static fallback pre-masks taps in fp32.</li>
+              <li><strong>Wave 3.1 hardening:</strong> excludes <code>head_dim=256</code> from FA4 beta37, honors deterministic mode &amp; SM100+ check, invalidates cached <code>position_ids</code> metadata via <code>_version</code>, and logs SFT fast-path misses once.</li>
+            </ul>
+          </div>
+          <div>
+            <h3>Conventions &amp; Multi-GPU Parity</h3>
+            <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted);">
+              <li><strong>Local AST convention suites (Wave 3.1):</strong> <code>ruff format/check</code> clean, link check OK, voice scan 0 over limit, 10 pure-stdlib convention suites (<code>73 passed, 1,118 subtests</code>, strictly acyclic module graph).</li>
+              <li><strong>Modal 5-shard verification (Wave 3 <code>e5c8bcf5</code>):</strong> 255 Inkling/SFT CPU tests, 15 selected static convention files (115 tests, 1,118 subtests), 5/5 residual+CE, 8/8 Flex+FA4, 42/42 GLU.</li>
+              <li><strong>2× B200 EP/ETP &amp; synthetic frozen banks:</strong> <code>test_ep_family_vs_reference.py --family inkling2_text</code> passes at <code>EP=2</code> and <code>ETP=2</code>; synthetic EP2 release-layout fixtures in <code>test_lazy_load_inkling2_frozen.py</code> pass on Small &amp; Mini NVFP4/MXFP8 layouts.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Platforms used (Modal) -->
+    <section id="platforms">
+      <h2>5. Platforms Used — Modal Compute, Modeled Spend &amp; <code>.spawn()</code> Studies</h2>
+      <p class="section-desc">
+        All GPU benchmarking, profiling, multi-GPU parity runs, variance studies, and remote test suites ran on
+        <strong>Modal</strong> in <code>public.ecr.aws/whitecircle/halo:blackwell-1.3.0</code> with a persistent Volume v2
+        (<code>halo-runs</code>). Offloading CPU work to <code>CPU16</code> ($1.27/h) instead of <code>1× B200</code> ($9.27/h)
+        cuts non-GPU compute cost by 86%.
+      </p>
+
+      <div class="card">
+        <h3>Modal Compute Accounting (Modeled at 2026-12-07 Published List Rates)</h3>
+        <div class="table-wrap">
+          <table id="modalCostTable">
+            <thead>
+              <tr>
+                <th>Workload</th>
+                <th>Hardware</th>
+                <th class="num">Time</th>
+                <th class="num">Hours</th>
+                <th class="num">Modeled USD</th>
+                <th>Basis</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="pricingNote" style="font-size: 12.5px; color: var(--subtle); margin: 10px 0 0;"></p>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>5-Call <code>.spawn()</code> Cold-Launch Variance Study (<code>4096×1</code>)</h3>
+          <p style="font-size: 13.5px; color: var(--muted); margin: 0 0 12px;">
+            5 concurrent single-launch calls on <code>e5c8bcf5</code> across <strong>4 physical B200 GPU UUIDs</strong>
+            (worker 5 reused worker 1's warm container: 58.8s vs ~101s cold). Peak VRAM (<code>55.27 GiB</code>),
+            <code>step1_loss</code> (<code>1.21077</code>), and <code>batch_digests_sha256</code> matched identically
+            (final loss <code>0.5622–0.5634</code>), while cold one-shot rates spanned <strong>17.18% sample CV</strong> —
+            consistent with keeping judged repeats warm inside a single host (Wave 2 within-host CV: <code>0.08–0.23%</code> at 4k×1; <code>3.33%/1.10%</code> at 1k×1).
+          </p>
+          <div class="bar-chart" id="varianceChart"></div>
+        </div>
+
+        <div class="card">
+          <h3>5-Shard <code>.spawn()</code> Heterogeneous Verification Fan-Out</h3>
+          <div id="fanoutSummary" style="font-size: 13.5px; color: var(--muted); margin: 0 0 12px;"></div>
+          <div class="bar-chart" id="fanoutChart"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Three Modal + Halo Engineering Patterns in <code>competition/modal_bench.py</code></h3>
+        <div class="grid-2" style="grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));">
+          <div>
+            <h3>1. Pre-Warmed Volume &amp; Exact Git-Bundle Delivery</h3>
+            <p style="font-size: 14px; color: var(--muted); margin: 0;">
+              Warms the base commit by SHA once via a single CPU16 <code>.remote()</code> call before any <code>.spawn()</code> fan-out (avoiding concurrent Volume init races), copies to local NVMe, and hydrates either <code>--repo --ref</code> or an exact local <code>git bundle</code> with live streamed output.
+            </p>
+          </div>
+          <div>
+            <h3>2. Strict Single-Host Default &amp; Opt-In Diagnostic Resume</h3>
+            <p style="font-size: 14px; color: var(--muted); margin: 0;">
+              Leaves <code>NVIDIA_VISIBLE_DEVICES</code> untouched during judged <code>compare</code> runs so launches never mix devices across containers; pins <code>all</code> only when <code>--allow-cross-container-resume</code> is explicitly passed for diagnostic resumes.
+            </p>
+          </div>
+          <div>
+            <h3>3. Local NVMe Staging &amp; CPU16 Dataset Prep</h3>
+            <p style="font-size: 14px; color: var(--muted); margin: 0;">
+              Stages <code>data/&lt;row&gt;</code> on <code>/tmp/ref-root</code> so kit hard links stay on one filesystem, and provides <code>--action data</code> on <code>CPU16</code> to build and sync canonical datasets back to the Volume at 86% lower hourly cost.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Reproducibility & Third-Party Materials -->
+    <section id="reproduce">
+      <h2>6. Reproducibility &amp; Third-Party Materials</h2>
+      <div class="card">
+        <h3>Local Single-Node Halo Reproduction (<code>run.command</code>)</h3>
+        <div class="cmd-box">
+          <button class="copy-btn" data-copy="cmdLocal" type="button">Copy</button>
+          <pre id="cmdLocal"><code>python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1</code></pre>
+        </div>
+        <h3>Modal Single-Side Smoke Check &amp; Full Paired Sweep (<code>competition/modal_bench.py</code>)</h3>
+        <div class="cmd-box">
+          <button class="copy-btn" data-copy="cmdModal" type="button">Copy</button>
+          <pre id="cmdModal"><code># Single-side (head) 4096x1 smoke check from a local checkout:
+modal run competition/modal_bench.py --worktree . --action measure --point 4096x1 --out ./modal_out
+
+# Full paired 3-repeat sweep on one B200 container from a published fork commit:
+modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301/halo.git --ref &lt;published-sha&gt; --action compare --repeats 3 --points all --out ./modal_out</code></pre>
+        </div>
+        <h3 style="margin-top: 16px;">Third-Party Materials (Pinned Revisions)</h3>
+        <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; color: var(--muted);">
+          <li><code>whitecircle/halo</code> @ <code>4a6c0a60420262c1da8de11b32277a0d1bc1581b</code> (<code>public.ecr.aws/whitecircle/halo:blackwell-1.3.0</code>)</li>
+          <li><code>thinkingmachines/Inkling-2-Mini</code> @ <code>fcd43a4241eb71e9f56f5f4d4bb125438cc613d9</code></li>
+          <li><code>HuggingFaceH4/ultrachat_200k</code> (<code>train_sft</code>, canonical <code>data_sha256</code> per sequence length pinned by <code>rows.yaml</code>)</li>
+          <li>PyTorch FlexAttention, Triton, <code>flash_attn.cute</code> (FA4 <code>4.0.0b37</code>), Liger Kernel (image-pinned)</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 7. Limits -->
+    <section id="limits">
+      <h2>7. Scope &amp; Honest Limits</h2>
+      <div class="card">
+        <ul style="margin: 0; padding-left: 18px; font-size: 14.5px; color: var(--muted); display: grid; gap: 8px;">
+          <li><strong>Model scale &amp; EP4/EP8:</strong> Throughput measurements cover <code>Inkling-2-Mini</code> LoRA SFT at <code>EP=1</code> on one B200. Released <code>Inkling-2-Small</code> EP4/EP8 throughput, adapter reload parity, and online/environmental GRPO were not benchmarked on this single-GPU row; <code>test_lazy_load_inkling2_frozen.py</code> provides synthetic EP2 release-layout fixture coverage only. Small's packed frozen banks run through <code>frozen_banks.py</code>, so <code>grouped_mm.py</code>'s bf16 save elision applies to bf16 expert banks only.</li>
+          <li><strong>Attention fast-path boundaries:</strong> Near+Far FA4 splitting requires Blackwell CUDA (SM100+), non-deterministic mode, <code>head_dim</code> in <code>{64, 128}</code> (width 256 stays on full FlexAttention), bf16/fp16, <code>length &gt; rel_extent</code>, and unpadded single-document <code>[1, seq]</code> <code>position_ids</code>. Padded batches use <code>split(1)</code>; packed full-attention rows use single-pass FlexAttention; KV-cache decode uses eager attention.</li>
+          <li><strong>Frozen-head CE boundaries:</strong> Activates under <code>use_liger_kernel: true</code> on CUDA for a frozen, bias-free, unsharded, unhooked plain <code>nn.Linear</code> head (bf16/fp32, no fp16/TP/PP/aux-loss/multimodal/<code>return_dict=False</code>/logits-reading losses). Trainable heads and <code>liger_kernel_config.fused_linear_cross_entropy: false</code> take the standard path.</li>
+          <li><strong>Short-batch overhead &amp; pending Wave 3.1 sweep:</strong> With reentrant gradient checkpointing unchanged across 48 small-M MoE calls, launch latency, small-M grouped GEMMs, and host syncs dominate <code>1k×1</code> (<code>1.53×</code> W2 / <code>1.54×</code> W3 preview). Wave 3.1 code hardening passes all local checks and awaits <code>space-1</code> re-enablement for its <code>test-fanout</code> and official 3-repeat sweep.</li>
+        </ul>
+      </div>
+    </section>
+
+    <footer>
+      <span>Team lead: @Pranav-Karra-3301 · White Circle Halo Competition (<code>opt-inkling</code> + <code>modal</code>)</span>
+      <span>Static Hugging Face Space / Lovable bundle · Zero external CDN dependencies · Data auto-generated via <code>build_data.py</code></span>
+    </footer>
+  </main>
+
+  <script src="data.js"></script>
+  <script>
+    (function () {
+      const D = window.OPT_INKLING_DATA;
+      const fmt = (v, d = 1) => (v == null ? "—" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
+
+      const themeBtn = document.getElementById("themeToggle");
+      themeBtn.addEventListener("click", () => {
+        const dark = document.documentElement.getAttribute("data-theme") === "dark";
+        document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
+        themeBtn.textContent = dark ? "Dark mode" : "Light mode";
+      });
+
+      document.getElementById("w2ShaText").textContent = D.meta.wave2Commit.slice(0, 8);
+      document.getElementById("w3pShaText").textContent = D.meta.wave3PreviewCommit.slice(0, 8);
+
+      const h = D.meta.headline;
+      const kpis = [
+        {
+          label: "Official 3-Rep Geomean (W2)",
+          val: `${h.w2Gain.toFixed(4)}×`,
+          sub: `${fmt(h.w2BaseGeomean)} → ${fmt(h.w2HeadGeomean)} tok/s/GPU (2caff3b5, 7/7 checks)`
+        },
+        {
+          label: "Peak Throughput (W2 / W3 Prev)",
+          val: `${fmt(h.w2PeakThroughput)} / ${fmt(h.w3PreviewPeakThroughput)}`,
+          sub: `${h.w2PeakSpeedup.toFixed(3)}× official · ${h.w3PreviewPeakSpeedup.toFixed(3)}× W3 1-rep preview`
+        },
+        {
+          label: "Peak VRAM (4k × 7)",
+          val: `${fmt(h.w2Vram4k7Base)} → ${fmt(h.w2Vram4k7Head)} GiB`,
+          sub: `-${Math.round((1 - h.w2Vram4k7Head / h.w2Vram4k7Base) * 100)}% allocated VRAM on official W2`
+        },
+        {
+          label: "32k Context Unlock",
+          val: `${fmt(h.w2Seq32kHead)} / ${fmt(h.w3PreviewSeq32kHead)} tok/s`,
+          sub: `Base OOM → fits at ${fmt(h.w2Seq32kGib)} GiB (W2) / ${fmt(h.w3PreviewSeq32kGib)} GiB (W3 prev)`
+        },
+        {
+          label: "W3 4-Pt Preview (Non-Judged)",
+          val: `${h.w3PreviewRawGain4pt.toFixed(3)}× raw`,
+          sub: `b7383ab2 (1 rep, no loss_mean); 3-rep sweep paused on space-1 cap`
+        }
+      ];
+      document.getElementById("kpiGrid").innerHTML = kpis
+        .map(k => `<div class="kpi"><div class="kpi-label">${k.label}</div><div class="kpi-val">${k.val}</div><div class="kpi-sub">${k.sub}</div></div>`)
+        .join("");
+
+      // Benchmark Explorer (strictly paired same-job baselines per selected series)
+      let curSeries = D.meta.wave3OfficialReady ? "w3" : "w2";
+      let curMetric = "throughput";
+      let curFilter = "all";
+
+      function renderBench() {
+        const isW2 = curSeries === "w2";
+        const callout = document.getElementById("seriesCallout");
+        if (isW2) {
+          callout.className = "callout ok";
+          callout.innerHTML = `<strong>Official 3-repeat sweep (Wave 2, commit <code>${D.meta.wave2Commit.slice(0, 8)}</code>):</strong> <code>verdict.pass = true</code>, 9/9 common-fit points outside noise, 7/7 equivalence checks passing, <code>2.2461×</code> geometric mean (<code>3,519.0 → 7,903.9 tok/s/GPU</code>).`;
+        } else {
+          callout.className = "callout warn";
+          callout.innerHTML = `<strong>Non-judged 1-repeat preview (Wave 3, commit <code>${D.meta.wave3PreviewCommit.slice(0, 8)}</code>):</strong> 4 paired comparable points (<code>${h.w3PreviewRawGain4pt.toFixed(3)}×</code> raw geomean) + <code>32k×1</code>. One repeat per side has no noise margin, omits <code>loss_mean</code>, and prints no judged verdict. Unmeasured points display <code>—</code>.`;
+        }
+
+        const headColor = isW2 ? "var(--head-bar)" : "var(--preview-bar)";
+        const headLabel = isW2 ? `Wave 2 Official 3-rep (<code>${D.meta.wave2Commit.slice(0, 8)}</code>)` : `Wave 3 Preview 1-rep (<code>${D.meta.wave3PreviewCommit.slice(0, 8)}</code>)`;
+        document.getElementById("benchLegend").innerHTML = `
+          <span><span class="swatch" style="background: var(--base-bar);"></span>Paired Same-Job Base (<code>${D.meta.baseCommit.slice(0, 8)}</code>)</span>
+          <span><span class="swatch" style="background: ${headColor};"></span>${headLabel}</span>
+        `;
+
+        const pts = D.points.filter(p => {
+          if (curFilter === "b1") return p.batch === 1;
+          if (curFilter === "max") return p.isMax;
+          if (curFilter === "long") return p.seq >= 8192;
+          return true;
+        });
+
+        const getPair = p => isW2
+          ? { b: p.w2Base, h: p.w2Head, sp: p.w2Speedup, bG: p.w2BaseGib, hG: p.w2HeadGib, bW: p.w2BaseWin, hW: p.w2HeadWin, st: p.fitsBase ? "3-rep official PASS (7/7)" : "3-rep official (head fits)" }
+          : { b: p.w3Base, h: p.w3Head, sp: p.w3Speedup, bG: p.w3BaseGib, hG: p.w3HeadGib, bW: p.w3BaseWin, hW: p.w3HeadWin, st: p.w3Status === "preview" ? (p.fitsBase ? "1-rep preview (non-judged)" : "1-rep preview (head fits)") : "unmeasured (awaiting 3-rep)" };
+
+        let maxVal = 1;
+        pts.forEach(p => {
+          const x = getPair(p);
+          if (curMetric === "throughput") maxVal = Math.max(maxVal, x.b || 0, x.h || 0);
+          else if (curMetric === "speedup") maxVal = Math.max(maxVal, x.sp || 0, 1);
+          else if (curMetric === "vram") maxVal = Math.max(maxVal, x.bG || 0, x.hG || 0);
+          else maxVal = Math.max(maxVal, x.bW || 0, x.hW || 0);
+        });
+
+        document.getElementById("benchChart").innerHTML = pts.map(p => {
+          const x = getPair(p);
+          if (x.h == null && x.b == null) {
+            return `
+              <div class="bar-row">
+                <div class="bar-label">${p.label}</div>
+                <div class="bar-tracks"><div class="bar-track"><div class="bar-fill" style="width:0%"></div></div></div>
+                <div class="bar-val">— (unmeasured)</div>
+              </div>
+            `;
+          }
+          let bV, hV, rightTxt;
+          if (curMetric === "throughput") {
+            bV = x.b; hV = x.h;
+            rightTxt = `<strong>${fmt(hV)}</strong> ${x.sp != null ? `(${x.sp.toFixed(3)}×)` : "(OOM→fit)"}`;
+          } else if (curMetric === "speedup") {
+            bV = x.sp != null ? 1.0 : null;
+            hV = x.sp;
+            rightTxt = x.sp != null ? `<strong>${x.sp.toFixed(3)}×</strong>` : `<strong>OOM → fit</strong>`;
+          } else if (curMetric === "vram") {
+            bV = x.bG; hV = x.hG;
+            rightTxt = bV != null ? `${fmt(bV)} → <strong>${fmt(hV)} GiB</strong>` : `OOM → <strong>${fmt(hV)} GiB</strong>`;
+          } else {
+            bV = x.bW; hV = x.hW;
+            rightTxt = bV != null ? `${fmt(bV)} → <strong>${fmt(hV)}s</strong>` : `<strong>${fmt(hV)}s</strong>`;
+          }
+          const pct = v => (v == null ? 0 : Math.max(2, (v / maxVal) * 100));
+          return `
+            <div class="bar-row">
+              <div class="bar-label">${p.label}</div>
+              <div class="bar-tracks">
+                <div class="bar-track" title="Paired Base: ${bV == null ? 'OOM / —' : fmt(bV, 2)}"><div class="bar-fill" style="width:${pct(bV)}%;background:var(--base-bar)"></div></div>
+                <div class="bar-track" title="Head: ${hV == null ? '—' : fmt(hV, 2)}"><div class="bar-fill" style="width:${pct(hV)}%;background:${headColor}"></div></div>
+              </div>
+              <div class="bar-val">${rightTxt}</div>
+            </div>
+          `;
+        }).join("");
+
+        document.querySelector("#benchTable tbody").innerHTML = pts.map(p => {
+          const x = getPair(p);
+          const unmeas = x.h == null && x.b == null;
+          return `
+            <tr class="${!p.fitsBase ? 'highlight-row' : ''}">
+              <td><code>${p.label}</code></td>
+              <td class="num">${unmeas ? "—" : (p.fitsBase ? fmt(x.b) : "OOM")}</td>
+              <td class="num"><strong>${unmeas ? "—" : fmt(x.h)}</strong></td>
+              <td class="num"><strong>${unmeas ? "—" : (x.sp != null ? x.sp.toFixed(3) + "×" : "OOM → fit")}</strong></td>
+              <td class="num">${unmeas ? "—" : (x.bG != null ? fmt(x.bG) : "OOM")}</td>
+              <td class="num">${unmeas ? "—" : fmt(x.hG)}</td>
+              <td class="num">${unmeas ? "—" : `${x.bW != null ? fmt(x.bW) : "—"} / ${fmt(x.hW)}`}</td>
+              <td>${x.st}</td>
+            </tr>
+          `;
+        }).join("");
+      }
+
+      document.querySelectorAll("#seriesTabs .btn-tab").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#seriesTabs .btn-tab").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          curSeries = btn.dataset.series;
+          renderBench();
+        });
+      });
+      document.querySelectorAll("#metricTabs .btn-tab").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#metricTabs .btn-tab").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          curMetric = btn.dataset.metric;
+          renderBench();
+        });
+      });
+      document.querySelectorAll("#filterTabs .btn-tab").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#filterTabs .btn-tab").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          curFilter = btn.dataset.filter;
+          renderBench();
+        });
+      });
+      renderBench();
+
+      // Architecture stage inspector
+      function renderStage(id) {
+        const s = D.architectureStages.find(x => x.id === id) || D.architectureStages[0];
+        document.querySelectorAll(".stage-node").forEach(n => n.classList.toggle("active", n.dataset.stage === s.id));
+        document.getElementById("stageDetail").innerHTML = `
+          <h3>${s.name}</h3>
+          <div class="kv-row">
+            <span>File: <code>${s.file}</code></span>
+            <span>Impact: <strong>${s.impact}</strong></span>
+            <span>PR boundary: <strong>${s.prScope}</strong></span>
+            <span>Sensitive path: <strong>${s.sensitive}</strong></span>
+          </div>
+          <p style="margin: 0 0 8px; color: var(--muted);">${s.summary}</p>
+          <p style="margin: 0; font-size: 13.5px; color: var(--subtle);"><strong>Verification:</strong> ${s.verification}</p>
+        `;
+      }
+      document.querySelectorAll(".stage-node").forEach(node => {
+        node.setAttribute("tabindex", "0");
+        node.setAttribute("role", "button");
+        node.addEventListener("click", () => renderStage(node.dataset.stage));
+        node.addEventListener("keydown", e => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); renderStage(node.dataset.stage); }
+        });
+      });
+      renderStage("attn_res");
+
+      // Profiling & Ablation
+      function renderProfile(key) {
+        const pr = D.profiles[key];
+        const tot = pr.slices.reduce((a, s) => a + s.ms, 0);
+        document.getElementById("profilePanel").innerHTML = `
+          <div style="font-size:13px; color:var(--muted); font-family:var(--mono);">
+            ${pr.label} · Wall: <strong>${fmt(pr.wallMs)} ms</strong> · CUDA: <strong>${fmt(pr.cudaMs)} ms</strong>
+          </div>
+          <div class="stacked-bar">
+            ${pr.slices.map(s => `<div class="stacked-seg" style="width:${(s.ms / tot) * 100}%; background:${s.color}" title="${s.name}: ${fmt(s.ms)} ms"></div>`).join("")}
+          </div>
+          <div style="display:flex; flex-direction:column; gap:6px; font-size:13px;">
+            ${pr.slices.map(s => `
+              <div style="display:flex; justify-content:space-between; gap:12px; align-items:center;">
+                <span><span class="swatch" style="background:${s.color}"></span>${s.name}</span>
+                <span style="font-family:var(--mono); color:var(--muted); white-space:nowrap; flex-shrink:0;">${fmt(s.ms)} ms (${((s.ms / tot) * 100).toFixed(1)}%)</span>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      }
+      document.querySelectorAll("#profileTabs .btn-tab").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#profileTabs .btn-tab").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          renderProfile(btn.dataset.prof);
+        });
+      });
+      renderProfile("4096x7");
+
+      const maxAbl = Math.max(...D.ablations4k7.map(a => a.deltaMs));
+      document.getElementById("ablationChart").innerHTML = D.ablations4k7.map(a => `
+        <div class="bar-row" style="grid-template-columns: 1fr 124px;">
+          <div>
+            <div style="font-size:13px; font-weight:600; margin-bottom:4px;"><code>${a.name}</code></div>
+            <div class="bar-track" style="height:12px;"><div class="bar-fill" style="width:${(a.deltaMs / maxAbl) * 100}%; background:var(--accent-2)"></div></div>
+          </div>
+          <div class="bar-val"><strong>+${fmt(a.deltaMs)} ms</strong> (+${a.deltaPct}%)</div>
+        </div>
+      `).join("");
+
+      // First-update proof cards
+      function renderProof(id) {
+        const p = D.firstUpdateProof.find(x => x.id === id) || D.firstUpdateProof[2];
+        document.getElementById("proofCards").innerHTML = D.firstUpdateProof.map(x => `
+          <div class="proof-card ${x.id === p.id ? 'active' : ''}" data-proof="${x.id}" tabindex="0" role="button">
+            <div class="p-title">${x.label}</div>
+            <div class="p-metric">${x.gradNorm.toFixed(4)} <span style="font-size:11.5px;font-weight:600;color:var(--muted)">(${x.deltaLabel})</span></div>
+            <div class="p-sub">Loss: ${x.loss.toFixed(5)} · Grad cos (${x.cosLabel}): ${x.gradCos.toFixed(4)}</div>
+            <div class="p-sub">Overlap: ${x.routeOverlap} · Upd cos: ${x.updCos.toFixed(4)}</div>
+          </div>
+        `).join("");
+        document.getElementById("proofDetail").innerHTML = `<strong>${p.label}:</strong> ${p.verdict}`;
+        document.querySelectorAll(".proof-card").forEach(c => {
+          c.addEventListener("click", () => renderProof(c.dataset.proof));
+          c.addEventListener("keydown", e => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); renderProof(c.dataset.proof); }
+          });
+        });
+      }
+      renderProof("head_full");
+
+      // Modal Cost Table
+      const m = D.modal;
+      document.querySelector("#modalCostTable tbody").innerHTML = [
+        ...m.costRows.map(r => `
+          <tr>
+            <td class="wrap-cell">${r.task}</td>
+            <td><code>${r.hw}</code></td>
+            <td class="num">${r.time}</td>
+            <td class="num">${r.hours}</td>
+            <td class="num"><strong>$${r.cost.toFixed(2)}</strong></td>
+            <td>${r.kind}</td>
+          </tr>
+        `),
+        `<tr class="highlight-row">
+          <td class="wrap-cell"><strong>Total modeled opt-inkling spend (list-rate estimate)</strong></td>
+          <td><code>mixed</code></td>
+          <td class="num">—</td>
+          <td class="num"><strong>~6.68 B200-h + 1.62 CPU16-h</strong></td>
+          <td class="num"><strong>~$${m.totalModeledUsd.toFixed(2)}</strong></td>
+          <td>not CSV-reconciled</td>
+        </tr>`
+      ].join("");
+      document.getElementById("pricingNote").textContent =
+        `Published Modal list rates verified ${m.pricingDate} on modal.com/pricing: B200 $0.002081/s ($${m.rates.b200_gpu_h}/GPU-h) + CPU $0.0000131/core-s + RAM $0.00000222/GiB-s ($${m.rates.b200_1_container_h}/h for 1×B200/16CPU/128GiB, $${m.rates.b200_2_container_h}/h for 2×B200, $${m.rates.cpu16_container_h}/h for CPU16/64GiB).`;
+
+      // Modal Variance Chart (strictly the 5 cold/reused calls from variance.json — no cherry-picked bar)
+      const v5 = m.variance5;
+      const maxVar = Math.max(...v5.runs.map(r => r.rate));
+      document.getElementById("varianceChart").innerHTML = v5.runs.map(r => `
+        <div class="bar-row" style="grid-template-columns: 132px 1fr 122px;">
+          <div class="bar-label">W${r.worker} · ${r.gpu.slice(0, 12)}</div>
+          <div class="bar-track" style="height:12px;"><div class="bar-fill" style="width:${(r.rate / maxVar) * 100}%; background:var(--accent)"></div></div>
+          <div class="bar-val"><strong>${fmt(r.rate)}</strong> (${r.wallS}s)</div>
+        </div>
+      `).join("");
+
+      // Modal Test Fan-Out Chart
+      const tf = m.testFanout;
+      document.getElementById("fanoutSummary").innerHTML =
+        `5 parallel shards (<code>2×CPU16 + 2×(1×B200) + 1×(2×B200)</code>; 15 selected static convention files of 74): <strong>${fmt(tf.sequential_sum_s)}s</strong> summed shard time finished in <strong>${fmt(tf.parallel_wall_s)}s</strong> wall (<strong>${tf.speedup_vs_sequential.toFixed(2)}×</strong> parallelism speedup incl. container cold start). Right-sizing cost: <strong>$${tf.cost_usd_heterogeneous.toFixed(2)}</strong> vs <strong>$${tf.cost_usd_homogeneous_2xb200.toFixed(2)}</strong> modeled on one <code>2×B200</code> (<strong>${tf.rightsizing_savings_pct}%</strong> right-sizing saving).`;
+      const maxS = Math.max(...tf.shards.map(s => s.wall_s));
+      document.getElementById("fanoutChart").innerHTML = tf.shards.map(s => `
+        <div class="bar-row" style="grid-template-columns: 148px 1fr 108px;">
+          <div class="bar-label">${s.shard}</div>
+          <div class="bar-track" style="height:12px;"><div class="bar-fill" style="width:${(s.wall_s / maxS) * 100}%; background:${s.hardware === 'cpu16' ? 'var(--accent-2)' : s.hardware === 'b200x2' ? 'var(--preview-bar)' : 'var(--accent)'}"></div></div>
+          <div class="bar-val"><strong>${fmt(s.wall_s)}s</strong> · $${s.est_usd.toFixed(2)}</div>
+        </div>
+      `).join("");
+
+      // Copy buttons with sandboxed iframe fallback
+      document.querySelectorAll(".copy-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const text = document.getElementById(btn.dataset.copy).innerText;
+          const ok = () => { btn.textContent = "Copied"; setTimeout(() => { btn.textContent = "Copy"; }, 1400); };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(ok).catch(() => {
+              const ta = document.createElement("textarea");
+              ta.value = text;
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand("copy");
+              document.body.removeChild(ta);
+              ok();
+            });
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+            ok();
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

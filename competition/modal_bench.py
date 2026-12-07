@@ -1,0 +1,960 @@
+"""Portable Modal runner for Halo reference benchmarks, data prep, variance studies, and sharded tests."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+import modal
+
+DEFAULT_BASE_COMMIT = "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
+UPSTREAM_REPO = "https://github.com/whitecircle/halo.git"
+HALO_IMAGE_TAG = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
+_RUN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_URL_CRED_RE = re.compile(r"(https?://)([^/@\s]+@)")
+_SECRET_FILE_RE = re.compile(r"(^|/)\.env(\.|$)|secret|token|credential|\.pem$|\.key$", re.IGNORECASE)
+
+# Modal published per-second list rates as of 2026-12-07 (https://modal.com/pricing):
+# B200 $0.002081/s ($7.4916/GPU-h), CPU $0.0000131/core-s, RAM $0.00000222/GiB-s.
+_HOURLY_USD = {
+    "cpu16": 16 * 0.0000131 * 3600 + 64 * 0.00000222 * 3600,
+    "b200x1": 0.002081 * 3600 + 16 * 0.0000131 * 3600 + 128 * 0.00000222 * 3600,
+    "b200x2": 2 * (0.002081 * 3600 + 16 * 0.0000131 * 3600 + 128 * 0.00000222 * 3600),
+}
+
+app = modal.App("halo-opt-inkling-bench")
+
+image = (
+    modal.Image.from_registry(HALO_IMAGE_TAG)
+    .entrypoint([])
+    .env(
+        {
+            "HF_HOME": "/mnt/halo/hf",
+            "HALO_DATA_ROOT": "/mnt/halo",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "TRITON_CACHE_DIR": "/tmp/triton-cache",
+            "TORCHINDUCTOR_CACHE_DIR": "/tmp/inductor-cache",
+        }
+    )
+)
+
+volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
+_HF_SECRET_NAME = os.environ.get("MODAL_HF_SECRET", "").strip()
+_SECRETS = [modal.Secret.from_name(_HF_SECRET_NAME)] if _HF_SECRET_NAME else []
+
+
+def _emit(msg: str) -> None:
+    sys.stdout.write(msg if msg.endswith("\n") else msg + "\n")
+    sys.stdout.flush()
+
+
+def _sanitize_cmd(cmd: list[str]) -> str:
+    return " ".join(_URL_CRED_RE.sub(r"\1***@", part) for part in cmd)
+
+
+def _runner_sha256() -> str:
+    try:
+        return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "unknown"
+
+
+def _run(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+    capture: bool = False,
+    stream: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    safe = _sanitize_cmd(cmd)
+    _emit(f"+ {safe}")
+    if not capture:
+        proc = subprocess.run(cmd, cwd=cwd, env=env, text=True)
+        if check and proc.returncode != 0:
+            raise RuntimeError(f"Command failed ({proc.returncode}): {safe}")
+        return proc
+
+    if stream:
+        buf: list[str] = []
+        popen = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=1,
+        )
+        assert popen.stdout is not None
+        for line in popen.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            buf.append(line)
+        rc = popen.wait()
+        combined = "".join(buf)
+        if check and rc != 0:
+            raise RuntimeError(f"Command failed ({rc}): {safe}")
+        return subprocess.CompletedProcess(cmd, rc, stdout=combined, stderr="")
+
+    proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True)
+    if proc.stdout:
+        _emit(proc.stdout)
+    if proc.stderr:
+        _emit(proc.stderr)
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"Command failed ({proc.returncode}): {safe}")
+    return proc
+
+
+def _ensure_cached_base_repo(base_commit: str) -> Path:
+    """Maintain a cached git repository on the Volume that contains ``base_commit`` by SHA."""
+    volume.reload()
+    cached_repo = Path("/mnt/halo/opt-base-repo")
+    if not (cached_repo / ".git").exists():
+        if cached_repo.exists():
+            shutil.rmtree(cached_repo)
+        cached_repo.mkdir(parents=True, exist_ok=True)
+        _run(["git", "init"], cwd=cached_repo)
+        _run(["git", "remote", "add", "origin", UPSTREAM_REPO], cwd=cached_repo)
+        _run(["git", "fetch", "--depth", "1", "origin", base_commit], cwd=cached_repo)
+        _run(["git", "checkout", "--force", "FETCH_HEAD"], cwd=cached_repo)
+        volume.commit()
+        return cached_repo
+
+    chk = subprocess.run(
+        ["git", "cat-file", "-e", f"{base_commit}^{{commit}}"],
+        cwd=cached_repo,
+        capture_output=True,
+    )
+    if chk.returncode != 0:
+        _run(["git", "fetch", "--depth", "1", "origin", base_commit], cwd=cached_repo)
+        volume.commit()
+    return cached_repo
+
+
+def _prepare_work_repo(
+    *,
+    base_commit: str,
+    repo_url: str = "",
+    ref: str = "",
+    git_bundle: bytes = b"",
+    patch_bytes: bytes = b"",
+    untracked_tar: bytes = b"",
+) -> Path:
+    """Hydrate an isolated git checkout on local NVMe (``/tmp/halo-work``) at ``base_commit`` + candidate."""
+    cached_repo = _ensure_cached_base_repo(base_commit)
+    work = Path("/tmp/halo-work")
+    if work.exists():
+        shutil.rmtree(work)
+    shutil.copytree(cached_repo, work, symlinks=True)
+
+    _run(["git", "config", "user.email", "bench@local"], cwd=work)
+    _run(["git", "config", "user.name", "Halo Bench"], cwd=work)
+    _run(["git", "checkout", "--force", base_commit], cwd=work)
+
+    if repo_url and ref:
+        _run(["git", "fetch", repo_url, ref], cwd=work)
+        _run(["git", "checkout", "-B", "opt-candidate", "FETCH_HEAD"], cwd=work)
+        return work
+
+    if git_bundle:
+        bundle_file = Path("/tmp/candidate.bundle")
+        bundle_file.write_bytes(git_bundle)
+        _run(["git", "fetch", str(bundle_file), "HEAD"], cwd=work)
+        _run(["git", "checkout", "-B", "opt-candidate", "FETCH_HEAD"], cwd=work)
+        return work
+
+    _run(["git", "checkout", "-B", "opt-candidate"], cwd=work)
+    if patch_bytes:
+        patch_file = Path("/tmp/candidate.patch")
+        patch_file.write_bytes(patch_bytes)
+        _run(["git", "apply", "--whitespace=nowarn", str(patch_file)], cwd=work)
+    if untracked_tar:
+        with tarfile.open(fileobj=io.BytesIO(untracked_tar), mode="r:gz") as tf:
+            tf.extractall(path=work, filter="data")
+
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=work, capture_output=True, text=True, check=True)
+    if status.stdout.strip():
+        _run(["git", "add", "-A"], cwd=work)
+        commit_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Halo Bench",
+            "GIT_AUTHOR_EMAIL": "bench@local",
+            "GIT_COMMITTER_NAME": "Halo Bench",
+            "GIT_COMMITTER_EMAIL": "bench@local",
+        }
+        _run(["git", "commit", "-m", "opt candidate"], cwd=work, env=commit_env)
+    return work
+
+
+def _stage_ref_root_local(row_id: str, include_prep: bool) -> Path:
+    """Stage row reference data onto local ``/tmp/ref-root`` so kit hard links stay on one filesystem."""
+    volume.reload()
+    vol_root = Path("/mnt/halo/ref-data")
+    vol_root.mkdir(parents=True, exist_ok=True)
+    local_root = Path("/tmp/ref-root")
+    if local_root.exists():
+        shutil.rmtree(local_root)
+    local_root.mkdir(parents=True, exist_ok=True)
+
+    rel_paths = [Path("data") / row_id]
+    if include_prep:
+        rel_paths.extend((Path("data") / "samples", Path("preparation"), Path("models")))
+    for rel in rel_paths:
+        src = vol_root / rel
+        if src.exists():
+            shutil.copytree(src, local_root / rel, symlinks=True)
+    return local_root
+
+
+def _sync_ref_root_back(local_root: Path, row_id: str, include_prep: bool) -> None:
+    """Copy newly generated canonical datasets back to the Volume without touching existing files."""
+    vol_root = Path("/mnt/halo/ref-data")
+    vol_root.mkdir(parents=True, exist_ok=True)
+    copied = False
+    rel_roots = [Path("data") / row_id]
+    if include_prep:
+        rel_roots.extend((Path("data") / "samples", Path("preparation"), Path("models")))
+    for rel_root in rel_roots:
+        src = local_root / rel_root
+        if src.exists():
+            for path in src.rglob("*"):
+                rel = path.relative_to(local_root)
+                target = vol_root / rel
+                if path.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                elif not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, target)
+                    copied = True
+    if copied:
+        volume.commit()
+
+
+def _pack_dir_tar(root: Path, max_file_mb: int = 15) -> bytes:
+    buf = io.BytesIO()
+    max_bytes = max_file_mb * 1024 * 1024
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and path.stat().st_size <= max_bytes:
+                tf.add(path, arcname=str(path.relative_to(root)))
+    return buf.getvalue()
+
+
+def _container_env(
+    work: Path, *, is_gpu: bool, extra_env: str = "", allow_cross_container_resume: bool = False
+) -> dict[str, str]:
+    env = {**os.environ, "PYTHONPATH": str(work)}
+    if is_gpu and allow_cross_container_resume:
+        # Diagnostic-only cross-container --resume mode: Modal injects a per-container GPU UUID into
+        # NVIDIA_VISIBLE_DEVICES which launching.py hashes into launch_identity_env. Left untouched by default so
+        # scored compare runs never mix devices across containers.
+        env["NVIDIA_VISIBLE_DEVICES"] = "all"
+    if extra_env:
+        for item in extra_env.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            key, sep, val = item.partition("=")
+            if not sep:
+                raise ValueError(f"Invalid --extra-env item {item!r}; expected KEY=VALUE")
+            env[key.strip()] = val.strip()
+    return env
+
+
+def _parse_measure_output(text: str) -> dict[str, object]:
+    """Extract structured metrics from ``compare.py measure`` output."""
+    parsed: dict[str, object] = {}
+    for line in reversed(text.splitlines()):
+        if line.startswith("REFERENCE_RESULT "):
+            try:
+                payload = json.loads(line.split(" ", 1)[1])
+                if isinstance(payload, dict):
+                    parsed["reference_result"] = payload
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+    patterns = {
+        "tokens_per_s": r"([0-9]+(?:\.[0-9]+)?)\s+tokens/s/GPU",
+        "peak_gib": r"peak\s+([0-9]+(?:\.[0-9]+)?)\s+GiB",
+        "batch_digests_sha256": r"batch_digests_sha256[:=\s]+([0-9a-f]{64})",
+    }
+    for key, pat in patterns.items():
+        m = re.search(pat, text)
+        if m:
+            raw = m.group(1)
+            parsed[key] = raw if key == "batch_digests_sha256" else float(raw)
+    return parsed
+
+
+def _extract_test_summary(output: str) -> list[str]:
+    """Pull compact pytest summary and Halo GPU harness RESULT lines for fan-out provenance."""
+    lines: list[str] = []
+    for line in output.splitlines():
+        s = line.strip()
+        if (
+            re.search(r"\b\d+\s+passed\b", s)
+            or s.startswith("RESULT:")
+            or s.startswith("__HALO_TEST_RESULT__")
+            or s.startswith("FAILED ")
+        ):
+            lines.append(s[:240])
+    return lines[-12:]
+
+
+def _validate_cli_args(
+    *,
+    action: str,
+    hardware: str,
+    run_name: str,
+    side: str,
+    repeats: int | None,
+    resume: bool,
+    point: str,
+    allow_cross_container_resume: bool,
+) -> int:
+    """Validate CLI flag combinations and return the resolved repeat count."""
+    valid_actions = {"measure", "compare", "preview", "data", "warm-cache", "variance", "test-fanout", "shell"}
+    if action not in valid_actions:
+        raise ValueError(f"Unsupported --action {action!r}; choose from {sorted(valid_actions)}.")
+    if hardware not in ("cpu16", "b200", "b200x2"):
+        raise ValueError(f"Unsupported --hardware {hardware!r}; choose from 'cpu16', 'b200', 'b200x2'.")
+    if not _RUN_NAME_RE.match(run_name):
+        raise ValueError(f"Invalid --run-name {run_name!r}; allowed characters are [A-Za-z0-9._-].")
+    if side not in ("head", "base"):
+        raise ValueError(f"Invalid --side {side!r}; expected 'head' or 'base'.")
+    if side == "base" and action in ("compare", "preview", "test-fanout", "data", "warm-cache"):
+        raise ValueError(f"--side base is invalid for --action {action!r} (only measure, variance, shell).")
+    if resume and action == "measure":
+        raise ValueError("--resume is not supported for --action measure.")
+    if allow_cross_container_resume and action == "compare":
+        _emit(
+            "WARNING: --allow-cross-container-resume enabled; do not use cross-host resumed timings for scored runs."
+        )
+    if hardware == "cpu16" and action in ("variance", "test-fanout"):
+        raise ValueError(f"--hardware cpu16 is invalid for --action {action!r} (schedules GPU workers).")
+    if action == "data" and point:
+        raise ValueError(
+            "--point is not used with --action data (builds all canonical sequence datasets for the row)."
+        )
+
+    resolved_repeats = (1 if action == "preview" else 3) if repeats is None else repeats
+    if action == "preview" and resolved_repeats not in (1, 2):
+        raise ValueError(f"--action preview requires --repeats 1 or 2 (got {resolved_repeats}).")
+    if action == "compare" and resolved_repeats < 1:
+        raise ValueError(f"--action compare requires --repeats >= 1 (got {resolved_repeats}).")
+    return resolved_repeats
+
+
+def _execute_remote(
+    *,
+    is_gpu: bool,
+    action: str,
+    run_name: str,
+    row_id: str,
+    base_commit: str,
+    repo_url: str,
+    ref: str,
+    git_bundle: bytes,
+    patch_bytes: bytes,
+    untracked_tar: bytes,
+    repeats: int,
+    points: str,
+    point: str,
+    cmd: str,
+    launch_timeout: int,
+    resume: bool,
+    extra_env: str,
+    side: str = "head",
+    allow_cross_container_resume: bool = False,
+) -> dict:
+    t0 = time.monotonic()
+    if action == "warm-cache":
+        _ensure_cached_base_repo(base_commit)
+        return {"status": "ok", "base_commit": base_commit, "wall_s": round(time.monotonic() - t0, 2)}
+
+    work = _prepare_work_repo(
+        base_commit=base_commit,
+        repo_url=repo_url,
+        ref=ref,
+        git_bundle=git_bundle,
+        patch_bytes=patch_bytes,
+        untracked_tar=untracked_tar,
+    )
+    if side == "base":
+        _run(["git", "checkout", "--force", base_commit], cwd=work)
+
+    head_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    env = _container_env(
+        work,
+        is_gpu=is_gpu,
+        extra_env=extra_env,
+        allow_cross_container_resume=allow_cross_container_resume,
+    )
+
+    gpu_info = ""
+    if is_gpu:
+        proc_gpu = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,uuid,memory.total,driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+        )
+        gpu_info = proc_gpu.stdout.strip()
+        _emit(f"GPU: {gpu_info}")
+
+    if action == "shell":
+        if not cmd:
+            raise ValueError("--cmd is required for action=shell")
+        proc = _run(["bash", "-lc", cmd], cwd=work, env=env, check=False, capture=True, stream=True)
+        return {
+            "status": "ok" if proc.returncode == 0 else "failed",
+            "returncode": proc.returncode,
+            "head_sha": head_sha,
+            "gpu": gpu_info,
+            "wall_s": time.monotonic() - t0,
+            "summary_lines": _extract_test_summary(proc.stdout or ""),
+        }
+
+    include_prep = (action == "data") or row_id.endswith("-cpu16") or (not is_gpu)
+    local_root = _stage_ref_root_local(row_id, include_prep=include_prep)
+    env["HALO_BENCHMARK_ROOT"] = str(local_root)
+
+    if action == "data":
+        data_cmd = [
+            "python",
+            "scripts/benchmarks/reference/compare.py",
+            "data",
+            row_id,
+            "--root",
+            str(local_root),
+        ]
+        _run(data_cmd, cwd=work, env=env, check=True, capture=True, stream=True)
+        _sync_ref_root_back(local_root, row_id, include_prep=True)
+        return {
+            "status": "ok",
+            "action": "data",
+            "row_id": row_id,
+            "head_sha": head_sha,
+            "wall_s": time.monotonic() - t0,
+        }
+
+    local_out = Path("/tmp/ref-out")
+    if local_out.exists():
+        shutil.rmtree(local_out)
+    vol_out = Path(f"/mnt/halo/ref-results/{run_name}")
+    if resume and vol_out.exists():
+        shutil.copytree(vol_out, local_out, symlinks=True)
+    else:
+        local_out.mkdir(parents=True, exist_ok=True)
+
+    if action == "measure":
+        measure_cmd = [
+            "python",
+            "scripts/benchmarks/reference/compare.py",
+            "measure",
+            row_id,
+            "--root",
+            str(local_root),
+            "--out",
+            str(local_out),
+            "--timeout",
+            str(launch_timeout),
+        ]
+        if point:
+            measure_cmd += ["--point", point]
+        proc = _run(measure_cmd, cwd=work, env=env, check=True, capture=True, stream=True)
+        _sync_ref_root_back(local_root, row_id, include_prep=include_prep)
+        if vol_out.exists():
+            shutil.rmtree(vol_out)
+        shutil.copytree(local_out, vol_out, symlinks=True)
+        volume.commit()
+        metrics = _parse_measure_output(proc.stdout or "")
+        launch_json = next(local_out.rglob("launch.json"), None)
+        if launch_json and launch_json.exists():
+            data = json.loads(launch_json.read_text())
+            metrics["launch_json"] = {
+                "rate": data.get("rate"),
+                "peak_allocated_gib": data.get("peak_allocated_gib") or data.get("peak_mem_allocated_gib"),
+                "time_to_step1_s": data.get("time_to_step1_s"),
+                "time_to_window_s": data.get("time_to_window_s"),
+                "batch_digests_sha256": data.get("batch_digests_sha256"),
+                "step1_loss": data.get("step1_loss"),
+                "loss_mean": data.get("loss_mean"),
+                "grad_norm_step1": data.get("grad_norm_step1"),
+                "identity": data.get("identity"),
+            }
+        return {
+            "status": "ok",
+            "side": side,
+            "head_sha": head_sha,
+            "gpu": gpu_info,
+            "image": HALO_IMAGE_TAG,
+            "wall_s": time.monotonic() - t0,
+            "metrics": metrics,
+            "tar": _pack_dir_tar(local_out),
+        }
+
+    if action in ("compare", "preview"):
+        if action == "preview":
+            run_cmd = [
+                "python",
+                "competition/relaxed_repeats.py",
+                "preview",
+                "run",
+                row_id,
+                f"--base={base_commit}",
+                f"--repeats={repeats}",
+                f"--root={local_root}",
+                f"--out={local_out}",
+                f"--timeout={launch_timeout}",
+            ]
+        else:
+            run_cmd = [
+                "python",
+                "scripts/benchmarks/reference/compare.py",
+                "run",
+                row_id,
+                f"--base={base_commit}",
+                f"--repeats={repeats}",
+                f"--root={local_root}",
+                f"--out={local_out}",
+                f"--timeout={launch_timeout}",
+            ]
+        if points and points != "all":
+            run_cmd.append(f"--points={points}")
+        run_rc = 0
+        try:
+            proc_run = _run(run_cmd, cwd=work, env=env, check=False, capture=False)
+            run_rc = proc_run.returncode
+        finally:
+            _sync_ref_root_back(local_root, row_id, include_prep=include_prep)
+            if vol_out.exists():
+                shutil.rmtree(vol_out)
+            shutil.copytree(local_out, vol_out, symlinks=True)
+            volume.commit()
+
+        result_file = local_out / "result.json"
+        rep_proc = _run(
+            ["python", "scripts/benchmarks/reference/compare.py", "report", str(local_out)],
+            cwd=work,
+            env=env,
+            check=False,
+            capture=True,
+            stream=True,
+        )
+        (local_out / "report.txt").write_text(rep_proc.stdout or "")
+        (vol_out / "report.txt").write_text(rep_proc.stdout or "")
+        volume.commit()
+
+        verdict_pass = False
+        if result_file.exists():
+            try:
+                rj = json.loads(result_file.read_text())
+                verdict_pass = bool((rj.get("verdict") or {}).get("pass", False))
+            except json.JSONDecodeError:
+                verdict_pass = False
+
+        if not result_file.exists():
+            status = "execution_error"
+        elif action == "preview":
+            status = "preview_complete" if run_rc == 0 else "preview_check_failed"
+        else:
+            status = "ok" if (run_rc == 0 and rep_proc.returncode == 0 and verdict_pass) else "compare_failed"
+
+        return {
+            "status": status,
+            "run_returncode": run_rc,
+            "report_returncode": rep_proc.returncode,
+            "verdict_pass": verdict_pass,
+            "head_sha": head_sha,
+            "gpu": gpu_info,
+            "image": HALO_IMAGE_TAG,
+            "cross_container_resume": allow_cross_container_resume,
+            "wall_s": time.monotonic() - t0,
+            "report": rep_proc.stdout or "",
+            "tar": _pack_dir_tar(local_out),
+        }
+
+    raise ValueError(f"Unsupported action: {action!r}")
+
+
+@app.function(image=image, cpu=16, memory=65536, volumes={"/mnt/halo": volume}, secrets=_SECRETS, timeout=3600)
+def run_cpu16(**kwargs) -> dict:
+    return _execute_remote(is_gpu=False, **kwargs)
+
+
+@app.function(
+    image=image, gpu="B200:1", cpu=16, memory=131072, volumes={"/mnt/halo": volume}, secrets=_SECRETS, timeout=8 * 3600
+)
+def run_b200(**kwargs) -> dict:
+    return _execute_remote(is_gpu=True, **kwargs)
+
+
+@app.function(
+    image=image, gpu="B200:2", cpu=32, memory=262144, volumes={"/mnt/halo": volume}, secrets=_SECRETS, timeout=2 * 3600
+)
+def run_b200x2(**kwargs) -> dict:
+    return _execute_remote(is_gpu=True, **kwargs)
+
+
+def _bundle_local_worktree(worktree: Path, base_commit: str) -> tuple[bytes, bytes, bytes]:
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=worktree, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    head_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=worktree, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    if not status and head_sha != base_commit:
+        bundle_path = Path(f"/tmp/halo-bundle-{os.getpid()}.bundle")
+        try:
+            subprocess.run(
+                ["git", "bundle", "create", str(bundle_path), f"{base_commit}..HEAD"],
+                cwd=worktree,
+                capture_output=True,
+                check=True,
+            )
+            return b"", b"", bundle_path.read_bytes()
+        finally:
+            bundle_path.unlink(missing_ok=True)
+
+    diff = subprocess.run(
+        ["git", "diff", "--binary", base_commit], cwd=worktree, capture_output=True, check=True
+    ).stdout
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    safe_untracked: list[str] = []
+    skipped_untracked: list[str] = []
+    for rel in untracked:
+        p = worktree / rel
+        if not p.is_file() or "__pycache__" in p.parts:
+            continue
+        if _SECRET_FILE_RE.search(rel):
+            skipped_untracked.append(rel)
+            continue
+        safe_untracked.append(rel)
+    if skipped_untracked:
+        _emit(f"Skipped sensitive untracked files in dirty mode: {skipped_untracked}")
+    if safe_untracked:
+        _emit(f"Bundling {len(safe_untracked)} untracked file(s): {safe_untracked}")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for rel in safe_untracked:
+            tf.add(worktree / rel, arcname=rel)
+    return diff, buf.getvalue() if safe_untracked else b"", b""
+
+
+@app.local_entrypoint()
+def main(
+    action: str = "measure",
+    row_id: str = "inkling2-mini-sft-lora-1gpu",
+    hardware: str = "b200",
+    worktree: str = "",
+    repo: str = "",
+    ref: str = "",
+    base_commit: str = DEFAULT_BASE_COMMIT,
+    run_name: str = "inkling_modal_run",
+    repeats: int | None = None,
+    points: str = "all",
+    point: str = "",
+    cmd: str = "",
+    launch_timeout: int = 1800,
+    resume: bool = False,
+    overwrite: bool = False,
+    allow_cross_container_resume: bool = False,
+    extra_env: str = "",
+    side: str = "head",
+    workers: int = 5,
+    out: str = "./modal_out",
+):
+    if action in ("measure", "variance") and not point:
+        point = "4096x1"
+    resolved_repeats = _validate_cli_args(
+        action=action,
+        hardware=hardware,
+        run_name=run_name,
+        side=side,
+        repeats=repeats,
+        resume=resume,
+        point=point,
+        allow_cross_container_resume=allow_cross_container_resume,
+    )
+
+    patch_bytes = b""
+    untracked_tar = b""
+    git_bundle = b""
+    if action != "warm-cache":
+        if repo and ref:
+            _emit(f"Using remote repo={_URL_CRED_RE.sub(r'\\1***@', repo)} ref={ref}")
+        elif worktree:
+            wt = Path(worktree).resolve()
+            patch_bytes, untracked_tar, git_bundle = _bundle_local_worktree(wt, base_commit)
+            if git_bundle:
+                _emit(f"Bundled {len(git_bundle)} bytes exact git bundle from {wt}")
+            else:
+                _emit(f"Bundled {len(patch_bytes)} bytes patch + {len(untracked_tar)} bytes untracked from {wt}")
+        else:
+            raise ValueError("Provide either --repo <url> --ref <sha> or --worktree <local path>.")
+
+    common = {
+        "row_id": row_id,
+        "base_commit": base_commit,
+        "repo_url": repo,
+        "ref": ref,
+        "git_bundle": git_bundle,
+        "patch_bytes": patch_bytes,
+        "untracked_tar": untracked_tar,
+        "repeats": resolved_repeats,
+        "points": points,
+        "point": point,
+        "cmd": cmd,
+        "launch_timeout": launch_timeout,
+        "resume": resume,
+        "extra_env": extra_env,
+        "side": side,
+        "allow_cross_container_resume": allow_cross_container_resume,
+    }
+
+    out_root = Path(out).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    runner_hash = _runner_sha256()
+
+    if action == "warm-cache":
+        res = run_cpu16.remote(action="warm-cache", run_name=run_name, **common)
+        _emit(json.dumps(res, indent=2))
+        return
+
+    if action == "data":
+        res = run_cpu16.remote(action="data", run_name=run_name, **common)
+        _emit(json.dumps(res, indent=2))
+        return
+
+    if action == "variance":
+        # Warm the Volume base-repo cache once before spawning concurrent workers (avoids concurrent git-init races).
+        _emit("Warming shared Volume base-repo cache once via CPU16 before .spawn() fan-out...")
+        run_cpu16.remote(action="warm-cache", run_name=f"{run_name}_warm", **common)
+        t_start = time.monotonic()
+        handles = [
+            run_b200.spawn(action="measure", run_name=f"{run_name}_w{i}", **common) for i in range(1, workers + 1)
+        ]
+        results = [h.get() for h in handles]
+        wall_total = time.monotonic() - t_start
+        rates = []
+        digests = set()
+        gpu_uuids = []
+        rows = []
+        for idx, res in enumerate(results, 1):
+            m = res.get("metrics") or {}
+            rr = m.get("reference_result") or {}
+            lj = m.get("launch_json") or {}
+            rate = rr.get("tokens_per_second_per_gpu") or rr.get("rate") or lj.get("rate") or m.get("tokens_per_s")
+            digest = rr.get("batch_digests_sha256") or lj.get("batch_digests_sha256") or m.get("batch_digests_sha256")
+            if rate is not None:
+                rates.append(float(rate))
+            if digest:
+                digests.add(str(digest))
+            gpu_uuids.append(res.get("gpu", ""))
+            rows.append(
+                {
+                    "worker": idx,
+                    "gpu": res.get("gpu", ""),
+                    "head_sha": res.get("head_sha", ""),
+                    "wall_s": round(float(res.get("wall_s", 0.0)), 2),
+                    "rate_tok_s_gpu": rate,
+                    "peak_allocated_gib": (
+                        rr.get("peak_mem_allocated_gib")
+                        or rr.get("peak_allocated_gib")
+                        or lj.get("peak_allocated_gib")
+                    ),
+                    "step1_loss": rr.get("step1_loss") or lj.get("step1_loss"),
+                    "loss_mean": rr.get("loss_mean") or lj.get("loss_mean"),
+                    "grad_norm_step1": rr.get("grad_norm_step1") or lj.get("grad_norm_step1"),
+                    "batch_digests_sha256": digest,
+                    "reference_result": rr,
+                }
+            )
+        mean_r = statistics.mean(rates) if rates else math.nan
+        std_r = statistics.stdev(rates) if len(rates) > 1 else 0.0
+        cv_pct = (std_r / mean_r * 100.0) if (rates and mean_r > 0) else 0.0
+        summary = {
+            "row_id": row_id,
+            "point": point,
+            "side": side,
+            "workers": workers,
+            "image": HALO_IMAGE_TAG,
+            "runner_sha256": runner_hash,
+            "parallel_wall_s": round(wall_total, 2),
+            "sequential_sum_s": round(sum(r["wall_s"] for r in rows), 2),
+            "mean_tok_s_gpu": round(mean_r, 2),
+            "std_tok_s_gpu": round(std_r, 2),
+            "cv_pct": round(cv_pct, 3),
+            "min_tok_s_gpu": round(min(rates), 2) if rates else None,
+            "max_tok_s_gpu": round(max(rates), 2) if rates else None,
+            "unique_batch_digests": sorted(digests),
+            "unique_gpus": len(set(gpu_uuids)),
+            "runs": rows,
+        }
+        dest = out_root / f"{run_name}_variance.json"
+        dest.write_text(json.dumps(summary, indent=2) + "\n")
+        _emit(json.dumps(summary, indent=2))
+        _emit(f"Saved variance summary to {dest}")
+        return
+
+    if action == "test-fanout":
+        _emit("Warming shared Volume base-repo cache once via CPU16 before .spawn() fan-out...")
+        run_cpu16.remote(action="warm-cache", run_name=f"{run_name}_warm", **common)
+        t_start = time.monotonic()
+        shards = [
+            (
+                "cpu_inkling_sft",
+                "cpu16",
+                run_cpu16,
+                "pytest -m cpu -q tests/cpu/models/test_inkling*.py "
+                "tests/cpu/trainers/test_sft_cp_pad_token.py "
+                "tests/cpu/trainers/test_sft_cp_token_accuracy.py "
+                "tests/cpu/trainers/test_sft_loss_host_syncs.py "
+                "tests/cpu/trainers/test_sft_loss_metrics.py "
+                "tests/cpu/trainers/test_sft_loss_type.py "
+                "tests/cpu/trainers/test_sft_mtp_entry.py "
+                "tests/cpu/trainers/test_sft_mtp_metrics.py "
+                "tests/cpu/trainers/test_sft_router_aux_weight.py "
+                "tests/cpu/trainers/test_sft_rules.py "
+                "tests/cpu/trainers/test_sft_trainer_multi_document_rows.py "
+                "tests/cpu/trainers/test_sft_trl_loss_inputs.py "
+                "tests/cpu/kernels/test_clamped_glu_variants.py "
+                "tests/cpu/kernels/test_grouped_mm_backward.py",
+            ),
+            (
+                "cpu_conventions_15",
+                "cpu16",
+                run_cpu16,
+                "pytest -m cpu -q "
+                "tests/cpu/conventions/test_import_layering.py "
+                "tests/cpu/conventions/test_module_docstring_length.py "
+                "tests/cpu/conventions/test_env_var_catalogue.py "
+                "tests/cpu/conventions/test_env_helpers.py "
+                "tests/cpu/conventions/test_docs_link_check.py "
+                "tests/cpu/conventions/test_docs_restate_no_config_fields.py "
+                "tests/cpu/conventions/test_package_inits.py "
+                "tests/cpu/conventions/test_module_names.py "
+                "tests/cpu/conventions/test_logger_form.py "
+                "tests/cpu/conventions/test_messages_name_symbols.py "
+                "tests/cpu/conventions/test_mutable_module_state_names.py "
+                "tests/cpu/conventions/test_defaults_read_their_owner.py "
+                "tests/cpu/conventions/test_registry_order.py "
+                "tests/cpu/conventions/test_sft_metric_checks.py "
+                "tests/cpu/conventions/test_voice_scanner.py",
+            ),
+            ("gpu_residual_kernels", "b200x1", run_b200, "python tests/gpu/models/test_inkling2_block_residual.py"),
+            (
+                "gpu_flex_and_glu",
+                "b200x1",
+                run_b200,
+                "python tests/gpu/models/test_inkling2_relative_flex.py && python tests/gpu/kernels/test_fused_glu.py",
+            ),
+            (
+                "gpu_ep_etp_2gpu",
+                "b200x2",
+                run_b200x2,
+                "torchrun --nproc_per_node=2 tests/gpu/parallelism/ep/test_ep_family_vs_reference.py "
+                "--family inkling2_text && "
+                "torchrun --nproc_per_node=2 tests/gpu/parallelism/ep/test_ep_family_vs_reference.py "
+                "--family inkling2_text --expert-tp-size 2 && "
+                "torchrun --nproc_per_node=2 tests/gpu/parallelism/ep/test_lazy_load_inkling2_frozen.py && "
+                "torchrun --nproc_per_node=2 tests/gpu/parallelism/ep/test_lazy_load_inkling2_frozen.py "
+                "--family inkling2_loop",
+            ),
+        ]
+        handles = [
+            (
+                name,
+                hw,
+                shard_cmd,
+                fn.spawn(action="shell", run_name=f"{run_name}_{name}", **{**common, "cmd": shard_cmd}),
+            )
+            for name, hw, fn, shard_cmd in shards
+        ]
+        rows = []
+        any_failed = False
+        for name, hw, shard_cmd, h in handles:
+            try:
+                res = h.get()
+                wall_s = round(float(res.get("wall_s", 0.0)), 2)
+                st = str(res.get("status", "failed"))
+                if st != "ok":
+                    any_failed = True
+                rows.append(
+                    {
+                        "shard": name,
+                        "hardware": hw,
+                        "status": st,
+                        "returncode": res.get("returncode"),
+                        "head_sha": res.get("head_sha", ""),
+                        "gpu": res.get("gpu", ""),
+                        "wall_s": wall_s,
+                        "est_usd": round(wall_s / 3600.0 * _HOURLY_USD[hw], 4),
+                        "cmd": shard_cmd,
+                        "summary_lines": res.get("summary_lines", []),
+                    }
+                )
+            except Exception as exc:
+                any_failed = True
+                rows.append({"shard": name, "hardware": hw, "status": "error", "error": str(exc), "wall_s": 0.0})
+
+        wall_total = round(time.monotonic() - t_start, 2)
+        seq_sum = round(sum(r["wall_s"] for r in rows), 2)
+        summary = {
+            "status": "failed" if any_failed else "ok",
+            "image": HALO_IMAGE_TAG,
+            "runner_sha256": runner_hash,
+            "parallel_wall_s": wall_total,
+            "sequential_sum_s": seq_sum,
+            "speedup_vs_sequential": round(seq_sum / max(wall_total, 1e-6), 2),
+            "est_total_usd": round(sum(float(r.get("est_usd", 0.0)) for r in rows), 3),
+            "shards": rows,
+        }
+        dest = out_root / f"{run_name}_test_fanout.json"
+        dest.write_text(json.dumps(summary, indent=2) + "\n")
+        _emit(json.dumps(summary, indent=2))
+        _emit(f"Saved test fan-out summary to {dest}")
+        if any_failed:
+            raise SystemExit(1)
+        return
+
+    fn_map = {"cpu16": run_cpu16, "b200": run_b200, "b200x2": run_b200x2}
+    dest_dir = out_root / run_name
+    if dest_dir.exists() and not (resume or overwrite):
+        raise FileExistsError(f"Output directory {dest_dir} already exists; pass --overwrite or --resume.")
+
+    res = fn_map[hardware].remote(action=action, run_name=run_name, **common)
+    tar_bytes = res.pop("tar", b"")
+    if tar_bytes:
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+            tf.extractall(path=dest_dir, filter="data")
+        _emit(f"Saved remote artifacts to {dest_dir}")
+    res["runner_sha256"] = runner_hash
+    _emit(json.dumps({k: v for k, v in res.items() if k != "report"}, indent=2))
+    if res.get("status") not in ("ok", "preview_complete"):
+        raise SystemExit(1)

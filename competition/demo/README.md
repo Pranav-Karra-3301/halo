@@ -1,0 +1,22 @@
+---
+title: Opt-Inkling — Accelerating Inkling-2-Mini LoRA SFT on B200
+emoji: ⚡
+colorFrom: blue
+colorTo: indigo
+sdk: static
+app_file: index.html
+pinned: false
+short_description: Kernel, attention, and frozen-head CE optimizations for Inkling-2-Mini LoRA SFT in Halo
+---
+
+# Opt-Inkling — Accelerating Inkling-2-Mini LoRA SFT on NVIDIA B200
+
+Team lead: @Pranav-Karra-3301
+
+Interactive research writeup and benchmark explorer for the White Circle Halo Competition (`opt-inkling` + `modal` partner track, model `thinkingmachines/Inkling-2-Mini`, reference row `inkling2-mini-sft-lora-1gpu`).
+
+- **Verified 3-repeat official result (Wave 2, commit `2caff3b5`):** **`2.2461×` (`+124.61%`)** 9-point geometric mean (`3,519.0 → 7,903.9 tokens/s/GPU`), `9/9` fitting points outside noise, all 7 reference equivalence checks passing (`verdict.pass = true`), `4k×7` peak VRAM `171.5 → 90.3 GiB`, and `32k×1` fitting at `96.2 GiB` where unmodified Halo runs out of memory.
+- **Wave 3 1-repeat preview (commit `b7383ab2`, non-judged):** 4 paired comparable points (`2.532×` raw preview geomean; `1k×16` `3.237×` / `11,854.6 tok/s`, `4k×7` `2.891×` / `11,357.5 tok/s`, `16k×1` `2.847×` / `10,282.9 tok/s`) plus `32k×1` at `10,087.9 tok/s` (`96.7 GiB`). The official 3-repeat sweep on the hardened Wave 3.1 tree is paused awaiting Modal workspace `space-1` re-enablement.
+- **Interactive demo:** open `index.html` (zero external CDN dependencies; `data.js` generated directly from raw `result.json` and Modal study JSONs via `build_data.py`).
+- **Full prose writeup:** see `WRITEUP.md`.
+- **Portable Modal runner:** see `competition/modal_bench.py`.
