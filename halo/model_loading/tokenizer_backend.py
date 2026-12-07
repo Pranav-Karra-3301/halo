@@ -9,12 +9,29 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
 
-try:
-    import gigatoken
-except ImportError:
-    gigatoken = None
-
 logger = logging.getLogger(__name__)
+
+_UNLOADED = object()
+gigatoken: Any = _UNLOADED
+
+
+def _resolve_gigatoken() -> Any:
+    """Lazily import the optional ``gigatoken`` package, honoring test monkeypatches on :data:`gigatoken`."""
+    global gigatoken
+    if gigatoken is _UNLOADED:
+        try:
+            import gigatoken as _gt  # noqa: PLC0415
+        except ImportError:
+            gigatoken = None
+        else:
+            gigatoken = _gt
+    if gigatoken is None:
+        raise ImportError(
+            "tokenizer_backend='gigatoken' requires the gigatoken package. "
+            "Install the extra: uv pip install 'halo[gigatoken]'."
+        )
+    return gigatoken
+
 
 TokenizerBackend = Literal["hf", "gigatoken"]
 TOKENIZER_BACKENDS: tuple[str, ...] = get_args(TokenizerBackend)
@@ -44,17 +61,13 @@ class GigatokenTokenizerProxy:
     workers."""
 
     def __init__(self, tokenizer: PreTrainedTokenizer) -> None:
-        if gigatoken is None:
-            raise ImportError(
-                "tokenizer_backend='gigatoken' requires the gigatoken package. "
-                "Install the extra: uv pip install 'halo[gigatoken]'."
-            )
+        gt = _resolve_gigatoken()
         object.__setattr__(self, "_wrapped", tokenizer)
-        object.__setattr__(self, "_compat", gigatoken.Tokenizer(tokenizer).as_hf())
+        object.__setattr__(self, "_compat", gt.Tokenizer(tokenizer).as_hf())
 
     def __call__(self, text: Any = None, **kwargs: Any) -> Any:
         if self._compat is None:
-            object.__setattr__(self, "_compat", gigatoken.Tokenizer(self._wrapped).as_hf())
+            object.__setattr__(self, "_compat", _resolve_gigatoken().Tokenizer(self._wrapped).as_hf())
         return self._compat(text, **kwargs)
 
     @property  # type: ignore[misc]

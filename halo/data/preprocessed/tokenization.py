@@ -222,6 +222,7 @@ def tokenize_dataset(
     split_name: str = "train",
     *,
     eos_token_ids: frozenset[int] | None = None,
+    prefetched_gigatoken: Any | None = None,
 ) -> Dataset:
     """Input_ids and attention_mask, plus labels under ``train_on_completions_only``; resolves unset terminators.
     Refuses ``reasoning_effort_field`` under a template that renders no level, as run setup does, since a run training
@@ -237,7 +238,9 @@ def tokenize_dataset(
         and config.max_length > 0
         and supports_fast_text_dataset(dataset, tokenizer, config.text_field)
     ):
-        tokenized = tokenize_text_fast(dataset, tokenizer, config, split_name)
+        tokenized = tokenize_text_fast(
+            dataset, tokenizer, config, split_name, prefetched_gigatoken=prefetched_gigatoken
+        )
     else:
         tokenized = coordinated_map(
             dataset,

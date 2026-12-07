@@ -26,9 +26,13 @@ from halo.checkpoint.atomic import DISPLACED_SUFFIX, clear_staging_path
 from halo.data.collators.collator_rules import reject_unpackable_family
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS
 from halo.data.pipeline.coordinated_map import dataset_num_proc_override, ensure_cache_dir, scratch_dataset_maps
+from halo.data.preprocessed.gigatoken_bulk import build_gigatoken_from_tokenizer, warm_optional_gigatoken
 from halo.data.preprocessed.metadata import PreprocessingConfig
-from halo.data.preprocessed.preparation import preprocess_dataset
-from halo.data.preprocessed.text_tokenization import prefetch_gigatoken_tokenizer, use_prefetched_gigatoken
+from halo.data.preprocessed.preparation import preprocess_dataset, preprocess_parquet_files
+from halo.data.preprocessed.text_tokenization import (
+    supports_fast_text_tokenization,
+    tokenizer_content_digest,
+)
 from halo.data.render_columns import reject_missing_render_column
 from halo.data.sources.loading import load_dataset_from_source, split_train_test
 from halo.data.sources.paths import (
@@ -136,16 +140,59 @@ def _parquet_footer_digest(path: str, file_size: int) -> str:
     return hashlib.blake2b(tail, digest_size=16).hexdigest()
 
 
-def _load_local_parquet_in_memory(path: str) -> Dataset | None:
-    """Read a single local Parquet file under :data:`_IN_MEMORY_PARQUET_MAX_BYTES` straight into Arrow without Hive
-    directory partitioning or writing a cold ``HF_DATASETS_CACHE`` copy."""
+def _resolve_in_memory_parquet_path(path: str) -> tuple[str, os.stat_result] | None:
+    """Local single ``.parquet`` file path and stat when within :data:`_IN_MEMORY_PARQUET_MAX_BYTES`, else ``None``."""
     source_type, _bucket, key = parse_dataset_source(path)
     if source_type != "local" or data_file_builder(key) != "parquet":
         return None
     try:
         st = os.stat(key)
-        if st.st_size > _IN_MEMORY_PARQUET_MAX_BYTES:
+    except OSError:
+        return None
+    if st.st_size > _IN_MEMORY_PARQUET_MAX_BYTES:
+        return None
+    return key, st
+
+
+def _resolve_streaming_parquet_files(path: str) -> list[str] | None:
+    """Sorted local ``.parquet`` files for a large single file or raw shard directory (not a ``save_to_disk`` tree)."""
+    source_type, _bucket, key = parse_dataset_source(path)
+    if source_type != "local":
+        return None
+    if data_file_builder(key) == "parquet" and os.path.isfile(key):
+        try:
+            if os.path.getsize(key) > _IN_MEMORY_PARQUET_MAX_BYTES:
+                return [key]
+            pf = pq.ParquetFile(key, memory_map=True)
+            uncompressed = sum(pf.metadata.row_group(i).total_byte_size for i in range(pf.metadata.num_row_groups))
+            if uncompressed > _IN_MEMORY_PARQUET_MAX_UNCOMPRESSED_BYTES:
+                return [key]
+        except (OSError, pa.ArrowInvalid):
             return None
+        return None
+    if os.path.isdir(key):
+        if any(
+            os.path.exists(os.path.join(key, marker))
+            for marker in ("dataset_dict.json", "dataset_info.json", "state.json")
+        ):
+            return None
+        files = sorted(
+            os.path.join(key, name)
+            for name in os.listdir(key)
+            if name.endswith(".parquet") and os.path.isfile(os.path.join(key, name))
+        )
+        return files or None
+    return None
+
+
+def _load_local_parquet_in_memory(path: str) -> Dataset | None:
+    """Read a single local Parquet file under :data:`_IN_MEMORY_PARQUET_MAX_BYTES` straight into Arrow without Hive
+    directory partitioning or writing a cold ``HF_DATASETS_CACHE`` copy."""
+    resolved = _resolve_in_memory_parquet_path(path)
+    if resolved is None:
+        return None
+    key, st = resolved
+    try:
         parquet_file = pq.ParquetFile(key, memory_map=True)
         uncompressed_bytes = sum(
             parquet_file.metadata.row_group(i).total_byte_size for i in range(parquet_file.metadata.num_row_groups)
@@ -185,39 +232,60 @@ def _load_local_parquet_in_memory(path: str) -> Dataset | None:
         return None
 
 
-def _is_local_in_memory_parquet(path: str) -> bool:
-    source_type, _bucket, key = parse_dataset_source(path)
-    if source_type != "local" or data_file_builder(key) != "parquet":
-        return False
-    try:
-        return os.path.getsize(key) <= _IN_MEMORY_PARQUET_MAX_BYTES
-    except OSError:
-        return False
-
-
 def _load_inputs_concurrently(
     args: PrepareDatasetArguments, config: PreprocessingConfig
-) -> tuple[Any, DatasetDict, Any | None]:
-    """Overlap tokenizer load, local Parquet decompression, and optional gigatoken file parse on independent threads."""
-    if config.is_vlm or not _is_local_in_memory_parquet(args.input):
-        tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
-        return tokenizer_or_processor, load_input_dataset(args), None
+) -> tuple[Any, DatasetDict | None, Any | None, list[str] | None]:
+    """Overlap tokenizer load, local Parquet read, and optional gigatoken file parse on independent threads."""
+    is_text_mode = (not config.is_vlm) and getattr(config, "mode", None) == "text"
+    want_gt = is_text_mode and (getattr(config, "tokenizer_backend", "hf") == "gigatoken" or bulk_gigatoken_enabled())
 
-    want_gt = config.mode == "text" and (config.tokenizer_backend == "gigatoken" or bulk_gigatoken_enabled())
+    if (
+        is_text_mode
+        and getattr(args, "test_size", None) is None
+        and config.pack_sequences
+        and getattr(config, "append_eos", True)
+        and not getattr(config, "train_on_completions_only", False)
+    ):
+        stream_files = _resolve_streaming_parquet_files(args.input)
+        if stream_files is not None:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                warm_future = pool.submit(warm_optional_gigatoken) if want_gt else None
+                tokenizer = load_tokenizer(config)
+                if warm_future is not None:
+                    warm_future.result()
+            if supports_fast_text_tokenization(tokenizer) and tokenizer.eos_token_id is not None:
+                prefetched_gt = (
+                    build_gigatoken_from_tokenizer(tokenizer, tokenizer_content_digest(tokenizer)) if want_gt else None
+                )
+                return tokenizer, None, prefetched_gt, stream_files
+            return tokenizer, load_input_dataset(args), None, None
+
+    if not is_text_mode or _resolve_in_memory_parquet_path(args.input) is None:
+        tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
+        loaded = (
+            load_input_dataset(args, allow_in_memory_parquet=False)
+            if (not is_text_mode and _resolve_in_memory_parquet_path(args.input) is not None)
+            else load_input_dataset(args)
+        )
+        return tokenizer_or_processor, loaded, None, None
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=2 if want_gt else 1) as pool:
         dataset_future = pool.submit(load_input_dataset, args)
-        gt_future = pool.submit(prefetch_gigatoken_tokenizer, config.model_name_or_path) if want_gt else None
+        warm_future = pool.submit(warm_optional_gigatoken) if want_gt else None
         tokenizer = load_tokenizer(config)
+        prefetched_gt = None
+        if want_gt and warm_future is not None and warm_future.result() and supports_fast_text_tokenization(tokenizer):
+            # Build gigatoken directly from the live tokenizer (post-overrides) while Parquet decompression finishes.
+            prefetched_gt = build_gigatoken_from_tokenizer(tokenizer, tokenizer_content_digest(tokenizer))
         dataset = dataset_future.result()
-        prefetched_gt = gt_future.result() if gt_future is not None else None
-    return tokenizer, dataset, prefetched_gt
+    return tokenizer, dataset, prefetched_gt, None
 
 
-def load_input_dataset(args: PrepareDatasetArguments) -> DatasetDict:
+def load_input_dataset(args: PrepareDatasetArguments, *, allow_in_memory_parquet: bool = True) -> DatasetDict:
     """A DatasetDict with a ``train`` split, its test split cut by ``test_size`` when set."""
     logger.info(f"Loading dataset from {args.input}")
 
-    dataset = _load_local_parquet_in_memory(args.input)
+    dataset = _load_local_parquet_in_memory(args.input) if allow_in_memory_parquet else None
     if dataset is None:
         dataset = load_dataset_from_source(args.input)
 
@@ -366,15 +434,26 @@ def bake_scratch_path(destination: str) -> str:
 
 
 def bake(
-    dataset: DatasetDict, tokenizer_or_processor, config: PreprocessingConfig, output_dir: str, scratch: str
+    dataset: DatasetDict,
+    tokenizer_or_processor,
+    config: PreprocessingConfig,
+    output_dir: str,
+    scratch: str,
+    *,
+    prefetched_gigatoken: Any | None = None,
 ) -> None:
     """Every intermediate map writes ``scratch``, cleared of a killed bake's first and removed afterwards, since no
     later run re-reads them."""
     logger.info(f"Processing dataset into {output_dir}")
     shutil.rmtree(scratch, ignore_errors=True)
+    extra_kwargs = {"prefetched_gigatoken": prefetched_gigatoken} if prefetched_gigatoken is not None else {}
     with scratch_dataset_maps(scratch):
         metadata = preprocess_dataset(
-            dataset=dataset, tokenizer_or_processor=tokenizer_or_processor, config=config, output_dir=output_dir
+            dataset=dataset,
+            tokenizer_or_processor=tokenizer_or_processor,
+            config=config,
+            output_dir=output_dir,
+            **extra_kwargs,
         )["metadata"]
 
     logger.info("=" * 60)
@@ -388,6 +467,36 @@ def bake(
         logger.info(f"Has pixel_values: {metadata.has_pixel_values}")
     else:
         logger.info(f"Packed: {metadata.packed}")
+    logger.info("=" * 60)
+
+
+def _bake_streaming_parquet(
+    parquet_files: list[str],
+    tokenizer: PreTrainedTokenizer,
+    config: PreprocessingConfig,
+    output_dir: str,
+    scratch: str,
+    *,
+    prefetched_gigatoken: Any | None = None,
+) -> None:
+    """Stream large or multi-file local Parquet inputs straight into a packed artifact with bounded memory."""
+    logger.info("Streaming %d local Parquet file(s) into %s", len(parquet_files), output_dir)
+    shutil.rmtree(scratch, ignore_errors=True)
+    with scratch_dataset_maps(scratch):
+        metadata = preprocess_parquet_files(
+            parquet_files,
+            tokenizer,
+            config,
+            output_dir=output_dir,
+            prefetched_gigatoken=prefetched_gigatoken,
+        )["metadata"]
+    logger.info("=" * 60)
+    logger.info("Preprocessing Complete (Streaming Parquet)")
+    logger.info("=" * 60)
+    logger.info(f"Train examples: {metadata.total_train_examples}")
+    logger.info(f"Test examples: {metadata.total_test_examples}")
+    logger.info(f"Num shards: {metadata.num_shards}")
+    logger.info(f"Packed: {metadata.packed}")
     logger.info("=" * 60)
 
 
@@ -452,11 +561,28 @@ def run_dataset_preparation(args: PrepareDatasetArguments, config: Preprocessing
             staged = stage_local_output(destination, args.overwrite)
         else:
             staged = stage_remote_output(output_type, output_key, scratch, args)
-        tokenizer_or_processor, dataset, prefetched_gt = _load_inputs_concurrently(args, config)
-        require_declared_columns(dataset, config, args.input)
+        tokenizer_or_processor, dataset, prefetched_gt, stream_files = _load_inputs_concurrently(args, config)
+        if stream_files is None:
+            require_declared_columns(dataset, config, args.input)
         try:
-            with use_prefetched_gigatoken(prefetched_gt):
-                bake(dataset, tokenizer_or_processor, config, staged, scratch)
+            if stream_files is not None:
+                _bake_streaming_parquet(
+                    stream_files,
+                    tokenizer_or_processor,
+                    config,
+                    staged,
+                    scratch,
+                    prefetched_gigatoken=prefetched_gt,
+                )
+            else:
+                bake(
+                    dataset,
+                    tokenizer_or_processor,
+                    config,
+                    staged,
+                    scratch,
+                    prefetched_gigatoken=prefetched_gt,
+                )
             if output_type == "local":
                 publish_local_output(staged, destination)
         except BaseException:
