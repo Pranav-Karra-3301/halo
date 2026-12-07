@@ -92,8 +92,8 @@ def _softcap_ce_inplace_kernel(
 
         target_val += tl.sum(tl.where(offs_v == target, z, 0.0), axis=0)
 
-    lse = tl.log(l_sum) + m
-    tl.store(losses_ptr + row, lse - target_val)
+    lse_shifted = tl.log(l_sum)
+    tl.store(losses_ptr + row, lse_shifted + (m - target_val))
     tl.store(preds_ptr + row, best_idx.to(tl.int64))
 
     if (not COMPUTE_GRAD) and (not COMPUTE_ENTROPY):
@@ -114,15 +114,16 @@ def _softcap_ce_inplace_kernel(
         else:
             z = raw
             deriv = 1.0
-        p = tl.where(v_mask, tl.exp(z - m) * inv_l, 0.0)
+        z_shifted = z - m
+        p = tl.where(v_mask, tl.exp(z_shifted) * inv_l, 0.0)
         if COMPUTE_ENTROPY:
-            ent_dot += tl.sum(p * z, axis=0)
+            ent_dot += tl.sum(p * z_shifted, axis=0)
         if COMPUTE_GRAD:
             is_tgt = tl.where(offs_v == target, 1.0, 0.0)
             tl.store(row_ptr + offs_v, (p - is_tgt) * deriv * grad_scale, mask=v_mask)
 
     if COMPUTE_ENTROPY:
-        tl.store(entropies_ptr + row, lse - ent_dot)
+        tl.store(entropies_ptr + row, lse_shifted - ent_dot)
 
 
 def _chunk_rows(vocab_size: int, elem_bytes: int) -> int:
@@ -157,6 +158,7 @@ class _FrozenHeadChunkedCE(torch.autograd.Function):
             return zero_loss, preds, zero_ent
 
         targets_c = targets.contiguous()
+        # One compacting sync drops ignored prompt tokens before 200k-wide lm_head GEMMs (saving ~20% GEMM FLOPs).
         valid_idx = torch.nonzero(targets_c != ignore_index, as_tuple=False).squeeze(-1)
         n_valid = int(valid_idx.numel())
         if n_valid == 0:
@@ -183,33 +185,35 @@ class _FrozenHeadChunkedCE(torch.autograd.Function):
         chunk = _chunk_rows(vocab_size, hidden.element_size())
         block_v = 4096 if vocab_size >= 4096 else max(64, triton.next_power_of_2(vocab_size))
 
-        for start in range(0, n_valid, chunk):
-            end = min(start + chunk, n_valid)
-            logits = F.linear(h_work[start:end], weight, bias)
-            if not logits.is_contiguous():
-                logits = logits.contiguous()
-            c_rows = end - start
-            _softcap_ce_inplace_kernel[(c_rows,)](
-                logits,
-                t_work[start:end],
-                losses[start:end],
-                preds_work[start:end],
-                entropies[start:end],
-                c_rows,
-                vocab_size,
-                n_valid,
-                softcap_val,
-                ignore_index,
-                COMPUTE_GRAD=compute_grad,
-                COMPUTE_ENTROPY=compute_entropy,
-                HAS_SOFTCAP=has_softcap,
-                SCALE_BY_VALID=is_mean,
-                BLOCK_V=block_v,
-                num_warps=8,
-            )
-            if compute_grad:
-                torch.mm(logits, weight, out=dhidden_work[start:end])
-            del logits
+        # Run chunk GEMMs outside autocast so fp32 hidden+weight never hit a mixed-dtype torch.mm(out=...) error.
+        with torch.autocast(hidden.device.type, enabled=False):
+            for start in range(0, n_valid, chunk):
+                end = min(start + chunk, n_valid)
+                logits = F.linear(h_work[start:end], weight, bias)
+                if not logits.is_contiguous():
+                    logits = logits.contiguous()
+                c_rows = end - start
+                _softcap_ce_inplace_kernel[(c_rows,)](
+                    logits,
+                    t_work[start:end],
+                    losses[start:end],
+                    preds_work[start:end],
+                    entropies[start:end],
+                    c_rows,
+                    vocab_size,
+                    n_valid,
+                    softcap_val,
+                    ignore_index,
+                    COMPUTE_GRAD=compute_grad,
+                    COMPUTE_ENTROPY=compute_entropy,
+                    HAS_SOFTCAP=has_softcap,
+                    SCALE_BY_VALID=is_mean,
+                    BLOCK_V=block_v,
+                    num_warps=8,
+                )
+                if compute_grad:
+                    torch.mm(logits, weight, out=dhidden_work[start:end])
+                del logits
 
         total_loss = losses.sum()
         if is_mean:
@@ -295,11 +299,12 @@ def warm_frozen_head_loss_kernels(
     device: torch.device, dtype: torch.dtype, hidden_size: int, vocab_size: int, softcap: float | None
 ) -> None:
     """Compile the frozen-head chunked CE kernel at load so step 1 compiles nothing."""
-    if device.type != "cuda" or vocab_size < 4096:
+    if device.type != "cuda" or vocab_size <= 0:
         return
-    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t):
+    warm_vocab = 4096 if vocab_size >= 4096 else vocab_size
+    with torch.enable_grad():
         h = torch.zeros((4, hidden_size), device=device, dtype=dtype, requires_grad=True)
-        w = torch.zeros((4096, hidden_size), device=device, dtype=dtype)
+        w = torch.zeros((warm_vocab, hidden_size), device=device, dtype=dtype)
         t = torch.zeros((4,), device=device, dtype=torch.long)
         for ret_ent in (False, True):
             for reduction in ("mean", "sum"):

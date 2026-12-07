@@ -222,6 +222,10 @@ def check_bf16_against_fp64() -> None:
         log(f"  bf16 vs fp64, {name}: eager {errors['eager'][name]:.2e}, flex {errors['flex'][name]:.2e}")
     assert all(torch.isfinite(tensor).all() for tensor in reference.values()), "premise: a finite reference"
     gradients = [name for name in reference if name != "output"]
+    for name in gradients:
+        assert errors["flex"][name] <= max(errors["eager"][name] * 1.1, 1e-2), (
+            f"flex {name} gradient error {errors['flex'][name]:.2e} exceeded eager {errors['eager'][name]:.2e}"
+        )
     flex_error, eager_error = (sum(errors[label][name] for name in gradients) for label in ("flex", "eager"))
     assert flex_error <= eager_error, (
         f"flex gradients are further from fp64 than eager's: summed relative error {flex_error:.2e} against "
@@ -231,7 +235,8 @@ def check_bf16_against_fp64() -> None:
 
 def check_batched_bf16_and_near_far_parity() -> None:
     """Batched ``B=3`` bf16 sliding and full (Near+Far FA4, ``L=1408 > extent=1024``) forward and gradients match
-    rowwise ``B=1`` and stay within bf16 error against an fp32 eager oracle, and packed full rows stay isolated."""
+    rowwise ``B=1`` and an independent eager oracle, edge lengths ``E-1/E/E+1`` and ``head_dim=256`` stay finite,
+    and in-place mutated ``position_ids`` invalidate cached restart/mask metadata."""
     batch, heads, kv_heads, head_dim, extent, length = 3, 24, 8, 128, 1024, 1408
     generator = torch.Generator(device=DEV).manual_seed(9)
     q0 = torch.randn(batch, heads, length, head_dim, device=DEV, dtype=torch.bfloat16, generator=generator)
@@ -274,21 +279,71 @@ def check_batched_bf16_and_near_far_parity() -> None:
             rel = (got.float() - ref.float()).norm().item() / (ref.float().norm().item() + 1e-8)
             assert rel < 2e-2, f"batched vs rowwise {name} (window={window}) rel_l2={rel:.4f}"
 
-    # Packed full attention at L=1408 > extent=1024 keeps document 2 untouched when document 1 is perturbed.
+    # Independent fp32 eager oracle on row 0 across boundary lengths E-1, E, E+1 and L=1408 (Near+Far FA4).
+    for edge_len in (extent - 1, extent, extent + 1, length):
+        q_e, k_e, v_e, r_e, s_e = (
+            t[:1, :, :edge_len].float().clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0)
+        )
+        out_e = _eager_attention(q_e, k_e, v_e, r_e, s_e)
+        (out_e * go[:1, :edge_len].float()).sum().backward()
+        q_f, k_f, v_f, r_f, s_f = (t[:1, :, :edge_len].clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0))
+        out_f, _ = inkling2_relative_flex_attention(
+            layer, q_f, k_f, v_f, None, scaling=head_dim**-0.5, position_bias=r_f, sinks=s_f
+        )
+        (out_f * go[:1, :edge_len]).sum().backward()
+        for name, got, ref in (
+            ("out", out_f, out_e),
+            ("dq", q_f.grad, q_e.grad),
+            ("dk", k_f.grad, k_e.grad),
+            ("dv", v_f.grad, v_e.grad),
+            ("db", r_f.grad, r_e.grad),
+            ("ds", s_f.grad, s_e.grad),
+        ):
+            rel = (got.float() - ref.float()).norm().item() / (ref.float().norm().item() + 1e-8)
+            assert rel < 2e-2, f"eager oracle L={edge_len} {name} rel_l2={rel:.4f}"
+
+    # head_dim=256 routes safely to FlexAttention (not FA4 beta37's dlse-incompatible 256-wide backward).
+    q256 = torch.randn(1, 4, 1408, 256, device=DEV, dtype=torch.bfloat16, generator=generator, requires_grad=True)
+    k256 = torch.randn(1, 4, 1408, 256, device=DEV, dtype=torch.bfloat16, generator=generator, requires_grad=True)
+    v256 = torch.randn(1, 4, 1408, 256, device=DEV, dtype=torch.bfloat16, generator=generator, requires_grad=True)
+    r256 = torch.randn(1, 4, 1408, extent, device=DEV, dtype=torch.bfloat16, generator=generator, requires_grad=True)
+    s256 = torch.randn(1, 4, 1408, 1, device=DEV, dtype=torch.bfloat16, generator=generator, requires_grad=True)
+    out256, _ = inkling2_relative_flex_attention(
+        layer, q256, k256, v256, None, scaling=256**-0.5, position_bias=r256, sinks=s256
+    )
+    out256.sum().backward()
+    assert all(torch.isfinite(t.grad).all() for t in (q256, k256, v256, r256, s256))
+
+    # Reused position_ids buffer mutated in place from single-doc to packed must invalidate restart and mask caches.
     split = 700
-    packed_pos = torch.cat([torch.arange(split), torch.arange(length - split)]).to(DEV).unsqueeze(0)
+    reused_pos = torch.arange(length, device=DEV).unsqueeze(0)
+    with torch.no_grad():
+        inkling2_relative_flex_attention(
+            layer,
+            q0[:1],
+            k0[:1],
+            v0[:1],
+            None,
+            scaling=head_dim**-0.5,
+            position_bias=r0[:1],
+            sinks=s0[:1],
+            position_ids=reused_pos,
+        )
+    reused_pos[:, split:] = torch.arange(length - split, device=DEV)
     qa, ka, va, ra, sa = (t[:1].clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0))
     qb2, kb2, vb2, rb2, sb2 = (t[:1].clone() for t in (q0, k0, v0, r0, s0))
     kb2[:, :, :split] += 5.0
     vb2[:, :, :split] += 5.0
     qb2, kb2, vb2, rb2, sb2 = (t.requires_grad_(True) for t in (qb2, kb2, vb2, rb2, sb2))
     out_pa, _ = inkling2_relative_flex_attention(
-        layer, qa, ka, va, None, scaling=head_dim**-0.5, position_bias=ra, sinks=sa, position_ids=packed_pos
+        layer, qa, ka, va, None, scaling=head_dim**-0.5, position_bias=ra, sinks=sa, position_ids=reused_pos
     )
     out_pb, _ = inkling2_relative_flex_attention(
-        layer, qb2, kb2, vb2, None, scaling=head_dim**-0.5, position_bias=rb2, sinks=sb2, position_ids=packed_pos
+        layer, qb2, kb2, vb2, None, scaling=head_dim**-0.5, position_bias=rb2, sinks=sb2, position_ids=reused_pos
     )
     torch.testing.assert_close(out_pa[:, split:], out_pb[:, split:], rtol=1e-3, atol=1e-3)
+    out_pa[:, split:].sum().backward()
+    assert ka.grad[:, :, :split].abs().max().item() == 0.0 and va.grad[:, :, :split].abs().max().item() == 0.0
 
 
 @gpu_test_main(exact_world_size=1, prefix="inkling2_relative_flex", partial_state=False)

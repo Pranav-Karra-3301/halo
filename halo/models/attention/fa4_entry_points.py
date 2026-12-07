@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import logging
+import os
 from collections.abc import Callable
 
 from transformers import modeling_flash_attention_utils as flash_utils
@@ -14,6 +16,14 @@ logger = logging.getLogger(__name__)
 
 # Each entry point, the module attribute transformers caches it under, and whether it is the varlen one.
 _ENTRY_POINTS = (("flash_attn_varlen_func", "_flash_varlen_fn", True), ("flash_attn_func", "_flash_fn", False))
+
+# transformers reads this variable to run FlashAttention's deterministic backward kernel.
+FLASH_ATTENTION_DETERMINISTIC_ENV = "FLASH_ATTENTION_DETERMINISTIC"
+
+
+def flash_attention_deterministic() -> bool:
+    """By transformers' own read of the variable: only ``"1"`` turns it on."""
+    return os.environ.get(FLASH_ATTENTION_DETERMINISTIC_ENV, "0") == "1"
 
 
 def install_fa4_entry_point_wrapper(marker: str, wrap: Callable[[Callable, bool], Callable], description: str) -> bool:
@@ -37,3 +47,14 @@ def install_fa4_entry_point_wrapper(marker: str, wrap: Callable[[Callable, bool]
     if is_global_main_process():
         logger.info(f"Installed {description} on FA4's entry points")
     return True
+
+
+@functools.lru_cache(maxsize=1)
+def load_fa4_func() -> Callable | None:
+    """Return ``flash_attn.cute.flash_attn_func`` if installed (after configuring the FA4 JIT cache), else None."""
+    ensure_fa4_kernel_cache_env()
+    try:
+        import flash_attn.cute as cute  # noqa: PLC0415 — optional, Blackwell-only dependency
+    except ImportError:
+        return None
+    return cute.flash_attn_func

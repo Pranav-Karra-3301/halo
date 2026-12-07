@@ -23,9 +23,9 @@ from halo.kernels.attention_sink import (
 )
 from halo.kernels.frozen_head_loss import warm_frozen_head_loss_kernels
 from halo.kernels.inkling2_gates import warm_inkling2_gate_kernels
-from halo.kernels.jit_cache import ensure_fa4_kernel_cache_env
 from halo.kernels.l2_clip import warm_l2_clip_kernels
 from halo.kernels.short_convolution import warm_short_convolution_kernels
+from halo.models.attention.fa4_entry_points import flash_attention_deterministic, load_fa4_func
 from halo.models.introspection.config_access import text_config
 
 logger = logging.getLogger(__name__)
@@ -68,25 +68,19 @@ _TILE = 128
 # Dynamo specializes an axis of size 1, so every call is one row of more than one tile: a batch runs row by row, and a
 # shorter row is padded to this length.
 _MIN_ROW_LENGTH = _TILE + 1
-_FA4_HEAD_DIMS = (64, 128, 256)
-
-_fa4_checked = False
-_fa4_func = None
+# Pinned FA4 4.0.0b37's dedicated Blackwell 256-wide backward rejects dLSE, so only widths 64 and 128 use Near+Far FA4.
+_FA4_HEAD_DIMS = (64, 128)
 
 
-def _try_import_fa4():
-    """Return ``flash_attn.cute.flash_attn_func`` on Blackwell CUDA if installed, else None (cached once)."""
-    global _fa4_checked, _fa4_func
-    if not _fa4_checked:
-        _fa4_checked = True
-        ensure_fa4_kernel_cache_env()
-        try:
-            import flash_attn.cute as cute  # noqa: PLC0415 — optional, Blackwell-only dependency
-
-            _fa4_func = cute.flash_attn_func
-        except ImportError:
-            _fa4_func = None
-    return _fa4_func
+def _fa4_far_supported(device: torch.device, dtype: torch.dtype, head_dim: int) -> bool:
+    """True when the Blackwell FA4 far pass is safe: SM100+, 16-bit, head_dim in (64, 128), and non-deterministic."""
+    if device.type != "cuda" or dtype not in (torch.bfloat16, torch.float16) or head_dim not in _FA4_HEAD_DIMS:
+        return False
+    if torch.cuda.get_device_capability(device)[0] < 10:
+        return False
+    if torch.are_deterministic_algorithms_enabled():
+        return False
+    return not flash_attention_deterministic()
 
 
 def _flex_attention_batched(*args, **kwargs):
@@ -126,11 +120,14 @@ class _WarmupCall(NamedTuple):
     scaling: float
 
 
-def _has_restart_cached(position_ids: torch.Tensor) -> bool:
-    restarts = getattr(position_ids, _RESTARTS_ATTR, None)
-    if restarts is None:
-        restarts = bool((position_ids[..., 1:] == 0).any())
-        setattr(position_ids, _RESTARTS_ATTR, restarts)
+def positions_have_restart(position_ids: torch.Tensor) -> bool:
+    """Cached per-tensor restart check, invalidated automatically whenever ``position_ids`` is mutated in place."""
+    version = position_ids._version
+    cached = getattr(position_ids, _RESTARTS_ATTR, None)
+    if cached is not None and cached[0] == version:
+        return cached[1]
+    restarts = bool((position_ids[..., 1:] == 0).any())
+    setattr(position_ids, _RESTARTS_ATTR, (version, restarts))
     return restarts
 
 
@@ -162,14 +159,18 @@ def _row_block_masks(
 ) -> list[BlockMask]:
     """One mask per batch row, each over ``max(length, _MIN_ROW_LENGTH)`` tokens: a padding token past ``length``
     reaches itself alone. ``position_ids`` is ``[batch, seq]`` or one ``[1, seq]`` row every batch row shares."""
-    cache = getattr(position_ids, _BLOCK_MASKS_ATTR, None)
-    if cache is None:
-        cache = {}
-        setattr(position_ids, _BLOCK_MASKS_ATTR, cache)
+    pos_version = position_ids._version
+    pad_version = None if padding_mask is None else padding_mask._version
+    cached = getattr(position_ids, _BLOCK_MASKS_ATTR, None)
+    if cached is None or cached[0] != pos_version:
+        cache: dict = {}
+        setattr(position_ids, _BLOCK_MASKS_ATTR, (pos_version, cache))
+    else:
+        cache = cached[1]
     key = (window, batch, length)
     entry = cache.get(key)
-    if entry is not None and entry[0] is padding_mask:
-        return entry[1]
+    if entry is not None and entry[0] is padding_mask and entry[1] == pad_version:
+        return entry[2]
 
     first = _first_keys(position_ids, window, batch, length)
     if padding_mask is None:
@@ -185,17 +186,20 @@ def _row_block_masks(
         _row_block_mask(row_first.clone(), row_valid.clone())
         for row_first, row_valid in zip(first, valid, strict=True)
     ]
-    cache[key] = (padding_mask, block_masks)
+    cache[key] = (padding_mask, pad_version, block_masks)
     return block_masks
 
 
 def _shared_block_mask(position_ids: torch.Tensor, window: int | None, length: int) -> BlockMask:
     """One ``B=None`` block mask broadcast across every row of an unpadded batch sharing a ``[1, seq]``
     ``position_ids``."""
-    cache = getattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, None)
-    if cache is None:
-        cache = {}
-        setattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, cache)
+    pos_version = position_ids._version
+    cached = getattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, None)
+    if cached is None or cached[0] != pos_version:
+        cache: dict = {}
+        setattr(position_ids, _SHARED_BLOCK_MASKS_ATTR, (pos_version, cache))
+    else:
+        cache = cached[1]
     key = (window, length)
     mask = cache.get(key)
     if mask is not None:
@@ -404,17 +408,15 @@ def inkling2_relative_flex_attention(
     use_batched = query.is_cuda and batch > 1 and attention_mask is None and position_ids.shape[0] == 1
 
     fa4_fn = (
-        _try_import_fa4()
+        load_fa4_func()
         if (
             sliding_window is None
             and padding == 0
             and length > extent
-            and query.is_cuda
-            and query.dtype in (torch.bfloat16, torch.float16)
-            and head_dim in _FA4_HEAD_DIMS
+            and _fa4_far_supported(query.device, query.dtype, head_dim)
             and attention_mask is None
             and position_ids.shape[0] == 1
-            and not _has_restart_cached(position_ids)
+            and not positions_have_restart(position_ids)
         )
         else None
     )
@@ -531,7 +533,7 @@ def _warm_inkling2_layer_kernels(
             warm_l2_clip_kernels(device, dtype, call.head_dim, d_rel, call.heads, call.kv_heads)
         vocab = getattr(cfg, "unpadded_vocab_size", getattr(cfg, "vocab_size", 0))
         softcap = getattr(cfg, "final_logit_softcapping", None)
-        if isinstance(vocab, int) and vocab >= 4096:
+        if isinstance(vocab, int) and vocab > 0:
             warm_frozen_head_loss_kernels(device, dtype, hidden, vocab, softcap)
 
 
@@ -577,7 +579,10 @@ def warm_inkling2_relative_flex_kernels(
             # Warm tile-aligned B=1 and tile-aligned & ragged B=2 graphs (training & forward-only), covering both
             # sliding in-window FlexAttention and full Near+Far FA4 on unpacked rows.
             for win in sorted(call_windows.get(call, {None}), key=lambda v: -1 if v is None else v):
-                for warm_batch, warm_seq in ((1, 2 * span), (2, 2 * span), (2, 2 * span + 3)):
+                warm_shapes = ((1, 2 * span), (2, 2 * span), (2, 2 * span + 3))
+                if win is None and call.extent >= _MIN_ROW_LENGTH:
+                    warm_shapes = ((1, call.extent + 1), *warm_shapes)
+                for warm_batch, warm_seq in warm_shapes:
                     warm_pos = torch.arange(warm_seq, device=device).unsqueeze(0)
                     for records_grad in (True, False):
 

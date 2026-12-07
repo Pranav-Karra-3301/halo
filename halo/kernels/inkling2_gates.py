@@ -10,6 +10,8 @@ import triton
 import triton.language as tl
 from triton.language.extra.libdevice import tanh
 
+from halo.kernels.attention_residual import _as_2d_tokens as _as_2d
+
 
 @triton.jit(do_not_specialize=["n_elem"])
 def _sigmoid_mul_fwd_kernel(x_ptr, g_ptr, y_ptr, n_elem, BLOCK: tl.constexpr):
@@ -153,15 +155,6 @@ def _dual_rms_norm_cat_bwd_kernel(
         dy_b = tl.load(dy_ptr + dy_b_base + offs, mask=mask, other=0.0).to(tl.float32)
         tl.store(da_ptr + out_base + offs, rstd_a * (dy_a - c_a * a), mask=mask)
         tl.store(db_ptr + out_base + offs, rstd_b * (dy_b - c_b * b), mask=mask)
-
-
-def _as_2d(tensor: torch.Tensor, n_tokens: int, hidden: int) -> torch.Tensor:
-    if tensor.stride(-1) != 1:
-        tensor = tensor.contiguous()
-    try:
-        return tensor.view(n_tokens, hidden)
-    except RuntimeError:
-        return tensor.contiguous().view(n_tokens, hidden)
 
 
 class _FusedDualRMSNormCat(torch.autograd.Function):

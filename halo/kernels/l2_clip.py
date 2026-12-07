@@ -134,7 +134,7 @@ def _l2_clip_bwd_dx_kernel(
     dot = tl.sum(dy * v, axis=1)
     coeff = (factor / (denom * tl.maximum(norm, _CLIP_EPS))) * dot
     dv_clipped = factor[:, None] * dy - coeff[:, None] * v
-    dv = tl.where((threshold < denom)[:, None], dv_clipped, dy)
+    dv = tl.where((threshold <= denom)[:, None], dv_clipped, dy)
 
     if SAVE_DV:
         tl.store(dv_ptr + rows[:, None] * head_dim + offs_d[None, :], dv, mask=mask)

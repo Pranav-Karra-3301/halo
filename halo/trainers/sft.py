@@ -14,7 +14,6 @@ from liger_kernel.transformers.model.output_classes import LigerMoeCausalLMOutpu
 from torch.distributed.tensor import DTensor
 from transformers import Trainer
 from trl import SFTTrainer
-from trl.models.utils import _ForwardRedirection
 from trl.trainer.utils import entropy_from_logits
 
 from halo.distributed.context_parallel.sequence_chunks import cp_local_targets, cp_shift_against_full_labels
@@ -34,6 +33,7 @@ from halo.runtime.ranks import is_global_main_process
 from halo.trainers.construction.ctor_slots import get_ctor_arg, get_ctor_config, resolve_ctor_positions
 from halo.trainers.construction.trainer_rules import reject_cp_packed_collator, reject_multi_document_collator
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
+from halo.trainers.hidden_state_forward import HiddenStateForwardMixin
 from halo.trainers.metrics.world_metrics import WorldMetrics
 
 logger = logging.getLogger(__name__)
@@ -185,6 +185,9 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         self._configure_distributed_modes()
 
         self._loss_metrics = {"train": WorldMetrics(), "eval": WorldMetrics()}
+        self._sft_fused_head_cache: dict[int, _SftFusedHead | None] = {}
+        self._sft_fused_head_active_logged: set[int] = set()
+        self._sft_fused_head_miss_logged: set[tuple[int, str]] = set()
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Under CP, the wrapper's loss on this rank's chunk. Metrics are recorded for the once-per-log flush, where
@@ -275,63 +278,80 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             for name, p in params.items()
             if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
         )
-        logger.info(
-            "Frozen-head chunked cross-entropy active on %s "
-            "(set liger_kernel_config.fused_linear_cross_entropy=false to disable).",
-            type(base).__name__,
-        )
         return _SftFusedHead(base, backbone, head, fused_loss, backbone_params, takes_var_kwargs)
+
+    def _log_fused_head_miss_once(self, entry: _SftFusedHead, reason: str) -> None:
+        logged = getattr(self, "_sft_fused_head_miss_logged", None)
+        if logged is None:
+            logged = self._sft_fused_head_miss_logged = set()
+        key = (id(entry.base), reason)
+        if key not in logged:
+            logged.add(key)
+            if is_global_main_process():
+                logger.info(
+                    "Frozen-head chunked cross-entropy bypassed on %s (%s); falling back to standard forward.",
+                    type(entry.base).__name__,
+                    reason,
+                )
 
     def _resolve_eligible_fused_head(
         self, model, inputs: dict, labels: torch.Tensor | None, prediction_loss_only: bool | None
     ) -> _SftFusedHead | None:
-        if model is None or labels is None or self.LOSS_READS_LOGITS:
+        entry = self._resolve_sft_fused_head(model)
+        if entry is None:
             return None
+        reason: str | None = None
         config = self.parallelism_config
-        if getattr(config, "tp_size", 1) > 1 or getattr(config, "pp_size", 1) > 1:
-            return None
-        if getattr(self, "label_smoother", None) is not None or getattr(self, "compute_loss_func", None) is not None:
-            return None
-        if getattr(self, "aux_loss_enabled", False) or getattr(self.args, "loss_type", "nll") != "nll":
-            return None
-        if not self.model.training:
-            loss_only = getattr(self.args, "prediction_loss_only", False) or (
+        if labels is None or self.LOSS_READS_LOGITS:
+            reason = "no_labels_or_loss_reads_logits"
+        elif getattr(config, "tp_size", 1) > 1 or getattr(config, "pp_size", 1) > 1:
+            reason = "tp_or_pp_enabled"
+        elif getattr(self, "label_smoother", None) is not None or getattr(self, "compute_loss_func", None) is not None:
+            reason = "custom_loss_or_label_smoother"
+        elif getattr(self, "aux_loss_enabled", False) or getattr(self.args, "loss_type", "nll") != "nll":
+            reason = "aux_loss_or_non_nll"
+        elif inputs.get("return_dict") is False:
+            reason = "return_dict_false"
+        elif not self.model.training and not (
+            getattr(self.args, "prediction_loss_only", False)
+            or (
                 getattr(self, "compute_metrics", None) is None
                 and getattr(self, "preprocess_logits_for_metrics", None) is None
                 and prediction_loss_only is not False
             )
-            if not loss_only:
-                return None
-        if any(inputs.get(k) is not None for k in _FUSED_HEAD_DISQUALIFYING_INPUTS):
-            return None
-        if not isinstance(labels, torch.Tensor) or not labels.is_cuda or labels.ndim != 2 or labels.shape[1] < 2:
-            return None
-        input_ids, inputs_embeds = inputs.get("input_ids"), inputs.get("inputs_embeds")
-        if (input_ids is None) == (inputs_embeds is None):
-            return None
-        if (input_ids is not None and not input_ids.is_cuda) or (
-            inputs_embeds is not None and not inputs_embeds.is_cuda
         ):
+            reason = "eval_requires_logits"
+        elif any(inputs.get(k) is not None for k in _FUSED_HEAD_DISQUALIFYING_INPUTS):
+            reason = "disqualifying_forward_input"
+        elif not isinstance(labels, torch.Tensor) or not labels.is_cuda or labels.ndim != 2 or labels.shape[1] < 2:
+            reason = "invalid_or_non_cuda_labels"
+        else:
+            input_ids, inputs_embeds = inputs.get("input_ids"), inputs.get("inputs_embeds")
+            if (input_ids is None) == (inputs_embeds is None) or (
+                (input_ids is not None and not input_ids.is_cuda)
+                or (inputs_embeds is not None and not inputs_embeds.is_cuda)
+            ):
+                reason = "invalid_or_non_cuda_inputs"
+            elif getattr(self.args, "fp16", False):
+                reason = "fp16_enabled"
+            elif (
+                type(entry.head) is not torch.nn.Linear
+                or entry.head.weight.requires_grad
+                or isinstance(entry.head.weight, DTensor)
+                or hasattr(entry.head, "_hf_hook")
+                or entry.head._forward_hooks
+                or entry.head._forward_pre_hooks
+                or entry.head._backward_hooks
+                or entry.head._backward_pre_hooks
+            ):
+                reason = "head_sharded_trainable_or_hooked"
+            elif not entry.takes_var_kwargs:
+                backbone_keys = {k for k in inputs if k not in _FUSED_HEAD_NON_BACKBONE_KEYS}
+                if not (backbone_keys <= entry.backbone_params):
+                    reason = "extra_backbone_kwargs"
+        if reason is not None:
+            self._log_fused_head_miss_once(entry, reason)
             return None
-        if getattr(self.args, "fp16", False):
-            return None
-        entry = self._resolve_sft_fused_head(model)
-        if (
-            entry is None
-            or type(entry.head) is not torch.nn.Linear
-            or entry.head.weight.requires_grad
-            or isinstance(entry.head.weight, DTensor)
-            or hasattr(entry.head, "_hf_hook")
-            or entry.head._forward_hooks
-            or entry.head._forward_pre_hooks
-            or entry.head._backward_hooks
-            or entry.head._backward_pre_hooks
-        ):
-            return None
-        if not entry.takes_var_kwargs:
-            backbone_keys = {k for k in inputs if k not in _FUSED_HEAD_NON_BACKBONE_KEYS}
-            if not (backbone_keys <= entry.backbone_params):
-                return None
         return entry
 
     def _compute_fused_head_loss(
@@ -394,9 +414,18 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 output.entropy = mean_entropy
             return output
 
-        redirection = getattr(self, "_forward_redirection", None)
-        if redirection is None:
-            redirection = self._forward_redirection = _ForwardRedirection()
+        active_logged = getattr(self, "_sft_fused_head_active_logged", None)
+        if active_logged is None:
+            active_logged = self._sft_fused_head_active_logged = set()
+        if id(entry.base) not in active_logged:
+            active_logged.add(id(entry.base))
+            if is_global_main_process():
+                logger.info(
+                    "Frozen-head chunked cross-entropy active on %s "
+                    "(set liger_kernel_config.fused_linear_cross_entropy=false to disable).",
+                    type(entry.base).__name__,
+                )
+        redirection = HiddenStateForwardMixin._chunked_forward_redirection.fget(self)
         accelerator = getattr(self, "accelerator", None)
         unwrapped = accelerator.unwrap_model(model) if accelerator is not None else model
         outputs = redirection(model, unwrapped, _fused_forward, **backbone_inputs)

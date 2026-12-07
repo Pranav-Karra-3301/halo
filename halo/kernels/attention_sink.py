@@ -45,8 +45,8 @@ def _attention_sink_transpose_fwd_kernel(
     BLOCK_Q: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid_q = tl.program_id(0).to(tl.int64)
-    pid_bh = tl.program_id(1).to(tl.int64)
+    pid_bh = tl.program_id(0).to(tl.int64)
+    pid_q = tl.program_id(1).to(tl.int64)
     b = pid_bh // heads
     h = pid_bh - b * heads
 
@@ -114,8 +114,8 @@ def _attention_sink_transpose_bwd_kernel(
     BLOCK_Q: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid_q = tl.program_id(0).to(tl.int64)
-    pid_bh = tl.program_id(1).to(tl.int64)
+    pid_bh = tl.program_id(0).to(tl.int64)
+    pid_q = tl.program_id(1).to(tl.int64)
     b = pid_bh // heads
     h = pid_bh - b * heads
 
@@ -199,8 +199,8 @@ def _combine_near_far_sinks_fwd_kernel(
     BLOCK_Q: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid_q = tl.program_id(0).to(tl.int64)
-    pid_bh = tl.program_id(1).to(tl.int64)
+    pid_bh = tl.program_id(0).to(tl.int64)
+    pid_q = tl.program_id(1).to(tl.int64)
     b = pid_bh // heads
     h = pid_bh - b * heads
 
@@ -309,8 +309,8 @@ def _combine_near_far_sinks_bwd_kernel(
     BLOCK_Q: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid_q = tl.program_id(0).to(tl.int64)
-    pid_bh = tl.program_id(1).to(tl.int64)
+    pid_bh = tl.program_id(0).to(tl.int64)
+    pid_q = tl.program_id(1).to(tl.int64)
     b = pid_bh // heads
     h = pid_bh - b * heads
     far_len = seq_len - far_offset
@@ -391,7 +391,7 @@ class _FusedAttentionSinkTranspose(torch.autograd.Function):
         y = torch.empty((batch, seq_len, heads, head_dim), device=out.device, dtype=out.dtype)
         if batch * seq_len > 0:
             block_d = _sink_block_d(head_dim)
-            _attention_sink_transpose_fwd_kernel[(triton.cdiv(seq_len, _BLOCK_Q), batch * heads)](
+            _attention_sink_transpose_fwd_kernel[(batch * heads, triton.cdiv(seq_len, _BLOCK_Q))](
                 out,
                 lse,
                 sinks,
@@ -426,7 +426,7 @@ class _FusedAttentionSinkTranspose(torch.autograd.Function):
         dsinks = torch.empty((batch, heads, seq_len, 1), device=sinks.device, dtype=sinks.dtype)
         if batch * seq_len > 0:
             block_d = _sink_block_d(head_dim)
-            _attention_sink_transpose_bwd_kernel[(triton.cdiv(seq_len, _BLOCK_Q), batch * heads)](
+            _attention_sink_transpose_bwd_kernel[(batch * heads, triton.cdiv(seq_len, _BLOCK_Q))](
                 grad_y,
                 out,
                 lse,
@@ -479,7 +479,7 @@ class _FusedCombineNearFarSinks(torch.autograd.Function):
         y = torch.empty((batch, seq_len, heads, head_dim), device=out_near.device, dtype=out_near.dtype)
         if batch * seq_len > 0:
             block_d = _sink_block_d(head_dim)
-            _combine_near_far_sinks_fwd_kernel[(triton.cdiv(seq_len, _BLOCK_Q), batch * heads)](
+            _combine_near_far_sinks_fwd_kernel[(batch * heads, triton.cdiv(seq_len, _BLOCK_Q))](
                 out_near,
                 lse_near,
                 out_far,
@@ -528,7 +528,7 @@ class _FusedCombineNearFarSinks(torch.autograd.Function):
         dsinks = torch.empty((batch, heads, seq_len, 1), device=sinks.device, dtype=sinks.dtype)
         if batch * seq_len > 0:
             block_d = _sink_block_d(head_dim)
-            _combine_near_far_sinks_bwd_kernel[(triton.cdiv(seq_len, _BLOCK_Q), batch * heads)](
+            _combine_near_far_sinks_bwd_kernel[(batch * heads, triton.cdiv(seq_len, _BLOCK_Q))](
                 grad_y,
                 out_near,
                 lse_near,
@@ -617,7 +617,7 @@ def warm_attention_sink_kernels(device: torch.device, dtype: torch.dtype, head_d
     """Compile forward and backward sink-epilogue and Near+Far combine kernels at load so no step compiles mid-run."""
     if device.type != "cuda" or head_dim > 256:
         return
-    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t):
+    with torch.enable_grad():
         out = torch.zeros((1, 2, 4, head_dim), device=device, dtype=dtype, requires_grad=True)
         lse = torch.zeros((1, 2, 4), device=device, dtype=torch.float32, requires_grad=True)
         sinks = torch.zeros((1, 4, 2, 1), device=device, dtype=dtype, requires_grad=True).transpose(1, 2)

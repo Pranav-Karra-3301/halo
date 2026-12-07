@@ -23,10 +23,9 @@ from halo.kernels.inkling2_gates import (
 )
 from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
 from halo.kernels.short_convolution import fused_dynamic_short_conv_k4, fused_static_short_conv_k4
-from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX
+from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX, positions_have_restart
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
-from halo.models.segment_markers import positions_restart
 from halo.models.upstream.upstream_guard import takes_legacy_cache_names, verify_upstream_parameters
 
 # ``Inkling2TopKRouter``'s renormalization floor.
@@ -38,9 +37,8 @@ UPSTREAM_LOOP_GET_RELATIVE_DISTANCE = inkling2_loop_modeling.get_relative_distan
 UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual.forward
 
 # Set on the forward's ``position_ids``: per kernel size, the convolution taps that cross a document start, and
-# whether a row restarts.
+# cached positional log-scale factors (both invalidated automatically on in-place mutation via ``_version``).
 _CROSSING_TAPS_ATTR = "_inkling2_crossing_taps"
-_RESTARTS_ATTR = "_inkling2_restarts"
 _LOG_SCALE_TAU_ATTR = "_inkling2_log_scale_tau"
 
 
@@ -125,11 +123,14 @@ def _gated_output_projection_forward(self, attn_output: torch.Tensor, hidden_sta
 
 
 def _cached_log_scale_tau(position_ids: torch.Tensor, alpha: float, n_floor: float) -> torch.Tensor:
-    """Cache the fp32 positional log-scale vector on ``position_ids`` so all full-attention layers share one compute."""
-    cache = getattr(position_ids, _LOG_SCALE_TAU_ATTR, None)
-    if cache is None:
-        cache = {}
-        setattr(position_ids, _LOG_SCALE_TAU_ATTR, cache)
+    """Cache the fp32 positional log-scale vector on ``position_ids``, invalidated on in-place mutation."""
+    version = position_ids._version
+    cached = getattr(position_ids, _LOG_SCALE_TAU_ATTR, None)
+    if cached is None or cached[0] != version:
+        cache: dict = {}
+        setattr(position_ids, _LOG_SCALE_TAU_ATTR, (version, cache))
+    else:
+        cache = cached[1]
     key = (alpha, n_floor)
     tau = cache.get(key)
     if tau is None:
@@ -141,7 +142,12 @@ def _cached_log_scale_tau(position_ids: torch.Tensor, alpha: float, n_floor: flo
 
 def _l2_clip_forward(upstream):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        if hidden_states.is_cuda and hidden_states.ndim == 4 and hidden_states.shape[-1] <= 256:
+        if (
+            hidden_states.is_cuda
+            and _is_plain_tensor(hidden_states)
+            and hidden_states.ndim == 4
+            and hidden_states.shape[-1] <= 256
+        ):
             return fused_l2_clip(hidden_states, self.threshold)
         return upstream(self, hidden_states)
 
@@ -150,7 +156,13 @@ def _l2_clip_forward(upstream):
 
 def _scaled_l2_clip_forward(upstream):
     def forward(self, hidden_states: torch.Tensor, position_ids: torch.Tensor | None = None) -> torch.Tensor:
-        if hidden_states.is_cuda and hidden_states.ndim == 4 and hidden_states.shape[-1] <= 256:
+        if (
+            hidden_states.is_cuda
+            and _is_plain_tensor(hidden_states)
+            and _is_plain_tensor(self.scale)
+            and hidden_states.ndim == 4
+            and hidden_states.shape[-1] <= 256
+        ):
             return fused_l2_clip(hidden_states, self.threshold, scale=self.scale)
         return upstream(self, hidden_states, position_ids)
 
@@ -161,6 +173,8 @@ def _log_scaled_l2_clip_forward(upstream):
     def forward(self, hidden_states: torch.Tensor, position_ids: torch.Tensor) -> torch.Tensor:
         if (
             hidden_states.is_cuda
+            and _is_plain_tensor(hidden_states)
+            and _is_plain_tensor(self.scale)
             and hidden_states.ndim == 4
             and hidden_states.shape[-1] <= 256
             and position_ids is not None
@@ -218,10 +232,11 @@ def _relative_position_bias_forward(upstream):
         if (
             self.proj.ndim == 2
             and relative_states.is_cuda
+            and _is_plain_tensor(relative_states)
             and relative_states.ndim == 4
             and relative_states.shape[-1] <= 256
             and _has_no_hooks(norm)
-            and _is_plain_tensor(getattr(norm, "scale", None))
+            and (not hasattr(norm, "scale") or _is_plain_tensor(norm.scale))
         ):
             if isinstance(norm, _SCALED_L2_CLIP_CLASSES):
                 # Fuse L2Clip with the [B, L, H, d_rel] -> [B, H, L, d_rel] transpose so @ self.proj emits contiguous
@@ -275,10 +290,11 @@ def _query_projection_forward(self, hidden_states: torch.Tensor, position_ids: t
     norm = self.norm
     if (
         states.is_cuda
+        and _is_plain_tensor(states)
         and states.ndim == 4
         and self.head_dim <= 256
         and _has_no_hooks(norm)
-        and _is_plain_tensor(getattr(norm, "scale", None))
+        and (not hasattr(norm, "scale") or _is_plain_tensor(norm.scale))
     ):
         if isinstance(norm, _SCALED_L2_CLIP_CLASSES):
             return fused_l2_clip(states, norm.threshold, scale=norm.scale, transpose_out=True)
@@ -309,7 +325,7 @@ def _key_value_projection_forward(upstream):
         )
         states = states.view(*states.shape[:-1], -1, self.head_dim)
         norm = self.norm
-        if states.ndim == 4 and self.head_dim <= 256 and _has_no_hooks(norm):
+        if states.ndim == 4 and _is_plain_tensor(states) and self.head_dim <= 256 and _has_no_hooks(norm):
             if isinstance(norm, _L2_CLIP_CLASSES):
                 return fused_l2_clip(states, norm.threshold, transpose_out=True)
             if isinstance(norm, _UNWEIGHTED_RMS_NORM_CLASSES):
@@ -319,10 +335,11 @@ def _key_value_projection_forward(upstream):
     return forward
 
 
-def _decoder_layer_forward(upstream):
+def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
     """Sets what the layer's patched modules read for this call: whether the relative logits stay compact, and on each
     short convolution the ``position_ids`` of a full-sequence forward (None under a KV cache). On uncached CUDA calls,
     fuses the weighted RMSNorm + bf16 casts and mixed-precision residual adds while calling every submodule intact."""
+    max_pos_args = 3 if is_loop else 2
 
     @takes_legacy_cache_names
     @functools.wraps(upstream)
@@ -342,8 +359,6 @@ def _decoder_layer_forward(upstream):
         for convolution in convolutions:
             convolution.document_positions = positions
         try:
-            is_loop = hasattr(self, "q_message_gate")
-            max_pos_args = 3 if is_loop else 2
             hidden_states = args[0] if len(args) > 0 else kwargs.get("hidden_states")
             block_states = args[1] if len(args) > 1 else kwargs.get("block_states")
             if (
@@ -356,7 +371,6 @@ def _decoder_layer_forward(upstream):
             ):
                 return upstream(self, *args, **kwargs)
 
-            is_full = hasattr(self, "q_input_layernorm")
             messages = (args[2] if len(args) > 2 else kwargs.get("messages")) if is_loop else None
             attention_mask = kwargs.get("attention_mask")
             relative_distance = kwargs.get("relative_distance")
@@ -457,11 +471,14 @@ def _decoder_layer_forward(upstream):
 
 def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[int, torch.Tensor], ...]:
     """Per lag, the tokens of a one-row ``position_ids`` whose tap at that lag reaches into the previous document:
-    ``position < lag <= token index``. Empty on a row holding one document."""
-    cache = getattr(position_ids, _CROSSING_TAPS_ATTR, None)
-    if cache is None:
-        cache = {}
-        setattr(position_ids, _CROSSING_TAPS_ATTR, cache)
+    ``position < lag <= token index``. Empty on a row holding one document; invalidated on in-place mutation."""
+    version = position_ids._version
+    cached = getattr(position_ids, _CROSSING_TAPS_ATTR, None)
+    if cached is None or cached[0] != version:
+        cache: dict = {}
+        setattr(position_ids, _CROSSING_TAPS_ATTR, (version, cache))
+    else:
+        cache = cached[1]
     if kernel_size not in cache:
         positions = position_ids[0]
         index = torch.arange(positions.shape[0], device=positions.device)
@@ -474,20 +491,12 @@ def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[i
     return cache[kernel_size]
 
 
-def _has_restart(position_ids: torch.Tensor) -> bool:
-    restarts = getattr(position_ids, _RESTARTS_ATTR, None)
-    if restarts is None:
-        restarts = positions_restart(position_ids)
-        setattr(position_ids, _RESTARTS_ATTR, restarts)
-    return restarts
-
-
 def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tuple[int, torch.Tensor], ...]:
     positions = getattr(convolution, "document_positions", None)
     if positions is None or positions.dim() != 2:
         return ()
     if positions.shape[0] != 1:
-        if _has_restart(positions):
+        if positions_have_restart(positions):
             raise ValueError(
                 f"position_ids of shape {tuple(positions.shape)} restart inside a row: the short convolutions stop "
                 "their taps at document starts on one [1, N] row only; packed documents run as one [1, N] row."
@@ -536,15 +545,23 @@ def _short_convolution_forward(upstream):
                 **kwargs,
             )
         input_dtype = hidden_states.dtype
+        kernel_size = self.conv_kernel_size
         residual = hidden_states.float()
-        context = inkling2_modeling.apply_mask_to_padding_states(residual, conv_mask).transpose(1, 2)
-        weight = self.conv1d.weight.squeeze(1)
-        out = inkling2_modeling.causal_conv1d_fn(context, weight, self.conv1d.bias)
-        # Output t sums weight[:, K - 1 - lag] * x[t - lag]; remove the terms whose source token is another document's.
-        for lag, tokens in taps:
-            leaked = weight[:, self.conv_kernel_size - 1 - lag, None] * context[0][:, tokens - lag]
-            out = out.index_add(-1, tokens, -leaked.to(out.dtype).unsqueeze(0))
-        out = (out.transpose(1, 2) + residual) / math.sqrt(self.conv_kernel_size + 1)
+        context = inkling2_modeling.apply_mask_to_padding_states(residual, conv_mask)
+        # Pre-mask every tap crossing a document start in fp32 before accumulation (avoids post-conv bf16 cancellation).
+        positions = self.document_positions[0]
+        weight = self.conv1d.weight.squeeze(1).float()
+        out = torch.zeros_like(residual)
+        for lag in range(kernel_size):
+            w_lag = weight[:, kernel_size - 1 - lag]
+            if lag == 0:
+                out = out + context * w_lag
+            else:
+                valid = (positions[lag:] >= lag).to(out.dtype).unsqueeze(0).unsqueeze(-1)
+                out[:, lag:, :] = out[:, lag:, :] + (context[:, :-lag, :] * valid) * w_lag
+        if self.conv1d.bias is not None:
+            out = out + self.conv1d.bias.float()
+        out = (out + residual) / math.sqrt(kernel_size + 1)
         return out.to(input_dtype)
 
     return forward
@@ -606,6 +623,28 @@ def _dynamic_short_convolution_forward(upstream):
 
 
 _CONVOLUTION_PARAMETERS = ("self", "hidden_states", "dynamic_input", "cache", "conv_mask", "cache_offset", "kwargs")
+_DECODER_LAYER_PARAMETERS = (
+    "self",
+    "hidden_states",
+    "block_states",
+    "attention_mask",
+    "relative_distance",
+    "conv_mask",
+    "cache",
+    "kwargs",
+)
+_LOOP_DECODER_LAYER_PARAMETERS = (
+    "self",
+    "hidden_states",
+    "block_states",
+    "messages",
+    "attention_mask",
+    "relative_distance",
+    "conv_mask",
+    "cache",
+    "cache_offset",
+    "kwargs",
+)
 
 
 def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> None:
@@ -685,7 +724,14 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     )
     for name in decoder_layers:
         layer = cls(name)
-        patch_layer_forward(layer, _decoder_layer_forward(layer.forward))
+        is_loop = "Loop" in name
+        is_full = "Full" in name
+        verify_upstream_parameters(
+            layer.forward,
+            _LOOP_DECODER_LAYER_PARAMETERS if is_loop else _DECODER_LAYER_PARAMETERS,
+            f"_decoder_layer_forward({prefix}{name})",
+        )
+        patch_layer_forward(layer, _decoder_layer_forward(layer.forward, is_full=is_full, is_loop=is_loop))
 
 
 def apply_inkling2_patches() -> None:

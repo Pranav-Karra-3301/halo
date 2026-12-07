@@ -258,9 +258,25 @@ def check_attention_sink_and_frozen_head_ce() -> None:
 
     base_err = (h_base.grad.float() - h_fp32.grad).norm().item() / h_fp32.grad.norm().item()
     fused_err = (h_fused.grad.float() - h_fp32.grad).norm().item() / h_fp32.grad.norm().item()
+    valid_big = t_big != -100
+    p_ref = torch.softmax(l_fp32[valid_big], dim=-1)
+    ent_ref = -(p_ref * torch.log_softmax(l_fp32[valid_big], dim=-1)).sum(-1).mean()
     log(f"  200k-vocab scaled accum dHidden vs fp32: base={base_err:.2e}, fused={fused_err:.2e}")
     assert fused_err <= max(base_err * 1.15, 5e-3), f"fused 200k CE error {fused_err:.2e} exceeded base {base_err:.2e}"
-    assert torch.isfinite(ent_fu) and ent_fu.item() > 0.0
+    torch.testing.assert_close(ent_fu, ent_ref, rtol=2e-3, atol=2e-3)
+
+    # Large-offset uncapped fp32 logits must stay free of catastrophic cancellation (loss == entropy == ln 2),
+    # and direct fp32 calls inside bf16 autocast must not hit a mixed-dtype torch.mm(out=...) error.
+    h_large = torch.ones((1, 1), device=DEV, dtype=torch.float32, requires_grad=True)
+    w_large = torch.tensor([[16777216.0], [16777216.0]], device=DEV, dtype=torch.float32)
+    t_large = torch.zeros((1,), device=DEV, dtype=torch.long)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        loss_l, _, ent_l = frozen_head_chunked_ce(h_large, w_large, t_large, softcap=None, return_entropy=True)
+        loss_l.backward()
+    ln2 = torch.tensor(math.log(2.0), device=DEV, dtype=torch.float32)
+    torch.testing.assert_close(loss_l, ln2, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(ent_l, ln2, rtol=1e-5, atol=1e-5)
+    assert torch.isfinite(h_large.grad).all()
 
     h_ign = torch.randn(16, 2304, device=DEV, dtype=torch.bfloat16, requires_grad=True)
     loss_ign, _ = frozen_head_chunked_ce(
