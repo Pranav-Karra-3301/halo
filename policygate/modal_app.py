@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+os.environ.setdefault("MODAL_IMAGE_BUILDER_VERSION", "2025.06")
 import modal
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -112,7 +113,7 @@ def _optional_secrets() -> list[modal.Secret]:
 
 
 OPTIONAL_SECRETS = _optional_secrets()
-app = modal.App("policygate-v4")
+app = modal.App(os.environ.get("POLICYGATE_MODAL_APP", "policygate-v4"))
 
 
 def _make_telemetry(
