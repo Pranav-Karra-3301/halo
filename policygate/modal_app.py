@@ -941,7 +941,7 @@ def train_sft_v4_remote(
     return {
         "run_name": run_name,
         "variant": variant,
-        "data_stats": stats if variant == "calibrated" else stats[src_name],
+        "data_stats": stats if variant in ("calibrated", "calibrated_drp") else stats[src_name],
         "halo_jsonl": str(halo_jsonl),
         "n_rows": n_rows,
         "resolved_config": str(resolved_cfg),
