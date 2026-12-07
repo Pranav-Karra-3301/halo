@@ -1292,3 +1292,86 @@ def collect_single_shard(
         ]
         merged = merge_grpo_shards_remote.remote(tag, all_doms)
         print("MERGED ALL 8 SHARDS:", json.dumps(merged, indent=2))
+
+
+@app.function(
+    image=hopper_image,
+    gpu="H100",
+    volumes={"/mnt/halo": volume},
+    secrets=OPTIONAL_SECRETS,
+    timeout=45 * 60,
+)
+def collect_drp_shard_h100(
+    model_path: str,
+    shard_idx: int,
+    num_shards: int,
+    tag: str,
+    group_size: int = 8,
+    temperature: float = 0.85,
+    batch_size: int = 32,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Collect one sharded slice of Dynamic Rule-Perturbation RLVR (DRP-RLVR) on 1x H100."""
+    import torch
+
+    from policygate.v4.collect_drp_rlvr_v4 import collect_drp_shard
+
+    volume.reload()
+    os.chdir("/workspace")
+    out_dir = Path("/mnt/halo/data/grpo_shards") / tag
+    t0 = time.time()
+    stats = collect_drp_shard(
+        model_path=model_path,
+        shard_idx=shard_idx,
+        num_shards=num_shards,
+        out_dir=out_dir,
+        group_size=group_size,
+        temperature=temperature,
+        batch_size=batch_size,
+        seed=seed,
+    )
+    wall_s = time.time() - t0
+    peak_gb = torch.cuda.max_memory_allocated() / (1024**3) if torch.cuda.is_available() else 0.0
+    volume.commit()
+    return {
+        **stats,
+        "telemetry": _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, peak_vram_gb=peak_gb, label=f"drp_rlvr_shard{shard_idx}"),
+    }
+
+
+@app.local_entrypoint()
+def collect_drp_fanout(
+    model: str,
+    tag: str = "drp_r1",
+    num_shards: int = 4,
+    group_size: int = 8,
+    temperature: float = 0.85,
+    batch_size: int = 32,
+    seed: int = 42,
+    include_cal_hard_from_tag: str = "cal_ep2_r1",
+) -> None:
+    """Fan out Dynamic Rule-Perturbation RLVR across 4x H100 via `.starmap()`, plus merge calibration_ih_hard!"""
+    specs = [(model, idx, num_shards, tag, group_size, temperature, batch_size, seed) for idx in range(num_shards)]
+    t0 = time.time()
+    cal_fut = collect_grpo_shard_h100.spawn(model, "calibration_ih_hard", tag, group_size, temperature, batch_size, seed + 55)
+    shard_outputs = list(collect_drp_shard_h100.starmap(specs))
+    shard_outputs.append(cal_fut.get())
+    fanout_wall_s = time.time() - t0
+
+    shard_names = [f"drp_{i}" for i in range(num_shards)] + ["calibration_ih_hard"]
+    merged = merge_grpo_shards_remote.remote(tag, shard_names)
+    report = {
+        "tag": tag,
+        "model": model,
+        "num_shards": num_shards,
+        "group_size": group_size,
+        "temperature": temperature,
+        "merged": merged,
+        "per_shard": shard_outputs,
+        "modal_fanout_ledger": _summarize_fanout_ledger(shard_outputs, fanout_wall_s),
+    }
+    out_path = REPO_ROOT / "policygate/results" / f"grpo_collect_{tag}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n")
+    print(f"Saved DRP-RLVR rollout report -> {out_path}")
+    print(json.dumps({"merged": merged, "ledger": report["modal_fanout_ledger"]}, indent=2))
