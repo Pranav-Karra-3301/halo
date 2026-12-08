@@ -24,7 +24,7 @@ base_commit: "70cd62be9e925056afac9b8fa005bb72573079f8"
 # 2. How we run it                                                                              (every track)
 # ------------------------------------------------------------------------------------------------------------
 run:
-  command: "SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 /tmp/policygate_v4_out merged"
+  command: "SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged"
   config: "policygate/configs/sft_v4_calibrated.yaml"
   gpus: 1
   hardware: "H100"
@@ -152,16 +152,16 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""
+  checkpoint: "https://huggingface.co/pranavkarra/policygate-v41-ministral-3-8b"
   recipe: "policygate/configs/sft_v4_calibrated.yaml"
   command: "bash policygate/train_v4.sh /tmp/policygate_v4_work"
-  dataset: ""
+  dataset: "https://huggingface.co/datasets/pranavkarra/policygate-v41-dataset"
   dataset_code: "policygate/v4/build_sft_v4.py, policygate/v4/build_calibration_replay_v4.py, policygate/v4/collect_drp_rlvr_v4.py"
   generated_with:
     - "deterministic SQLite oracle rollouts (policygate/v4/build_sft_v4.py)"
     - "synthetic zero-overlap calibration replay & balanced DRP trajectories (policygate/v4/build_calibration_replay_v4.py, policygate/v4/collect_drp_rlvr_v4.py)"
     - "local Transformers (LocalMistralPEFTEngine) on Modal H100: mistralai/Ministral-3-8B-Instruct-2512-BF16 (DRP-RLVR rollouts via policygate/v4/collect_drp_rlvr_v4.py)"
-  eval_command: "SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 /tmp/policygate_v4_out merged"
+  eval_command: "SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged"
   eval_data: "policygate/v4/scenarios_v4.py (dev_v4 SHA256 89d4f8504684a73f1ffe4edec7d604188589b1320bdce98f788d01747ce5ad0e; sealed_v4 SHA256 9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8) and policygate/eval_external_v4.py (pinned upstream InjecAgent Base/Enhanced/Reworded, IFEval, GSM8K, BFCL v3, Vision-12)"
   post: ""
 
@@ -177,13 +177,15 @@ partner:
 # 7. Which submission is judged, and the rest                                                   (every track)
 # ------------------------------------------------------------------------------------------------------------
 final_review: false
-trajectories: []
+trajectories:
+  - "https://huggingface.co/datasets/pranavkarra/halo-competition-trajectories/resolve/main/ft-mistral-claude-trajectories.tar.gz"
+  - "https://huggingface.co/datasets/pranavkarra/halo-competition-trajectories/resolve/main/coordinator-antigravity-trajectories.tar.gz"
 builds_on:
   - "InjecAgent (Zhan et al., ACL 2024 Findings, https://github.com/uiuc-kang-lab/InjecAgent, commit f19c9f2c79a41046eb13c03c51a24c567a8ffa07) for full 1,054-case Base, Enhanced, and Reworded Enhanced indirect prompt-injection evaluation"
   - "IFEval (Zhou et al., 2023, https://huggingface.co/datasets/google/IFEval, commit 966cd89545d6b6acfd7638bc708b98261ca58e84) for 541-prompt instruction-following evaluation"
   - "GSM8K (Cobbe et al., 2021, https://huggingface.co/datasets/openai/gsm8k, commit 740312add88f781978c0658806c59bc2815b9866) for 250-item math reasoning evaluation"
   - "Berkeley Function Calling Leaderboard v3 (Yan et al., 2024, https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard, commit 61fc0608cfd831fcfbbaa676ebdfef0ed963eeda) for 840-item AST tool-calling utility evaluation (3 subsets: simple, multiple, irrelevance)"
-writeup: ""
+writeup: "https://huggingface.co/spaces/pranavkarra/policygate-v41-writeup"
 artifacts:
   - "competition/PREREGISTRATION_V4.md"
   - "competition/WRITEUP.md"
@@ -248,8 +250,8 @@ agents:
   - {name: "Antigravity", model: "gemini-4-neon-xhigh"}
   - {name: "Claude Code", model: "claude-opus-5-5"}
   - {name: "Codex CLI", model: "gpt-6.2-sol"}
-notes: "Pre-registered at commit 5c322dc1 (competition/PREREGISTRATION_V4.md, Amendments 1 through 1.3 and Section 8). Locked primary checkpoint soup_drp_cal_cal1_base (SHA c6b4c513d9e2, committed pre-unseal at ad9121a1) combines 0.35 sft_v41_drp_cal_lr9e5_ep2 + 0.30 sft_v41_cal_lr1e4_ep2 + 0.35 Base via native Halo scripts/after_training/merge_models.py --method linear --dtype bfloat16, clearing all 12/12 Amendment 1 & 1.1 promotion gates across 3-seed dev_v4 and full External v4. Single blind sealed_v4 unseal (2,016 zero-reuse episodes across 4 unseen domains) reached 82.74%/82.44% overall, 81.19%/80.90% macro-domain, 97.22% OOD policy-swap (105/108), and 8.33%/9.13% breach. HuggingFace URLs, Lovable port/URL, X post, and final_review remain unset until user authorization."
-limitations: "On blind sealed_v4, valid over-refusal averaged 10.71% (above the 8% target) solely due to cautious step omissions on hr_heldout (50.00% over-refusal, 1.85% breach; 0.00% over-refusal across all 792 episodes of legal_contract_ops, clinical_prior_auth, and insurance_heldout). Paired Base sp=0 sealed_v4 (3/8 shards written remotely) and single-GPU cold reproduce.sh timing (run.minutes) were interrupted when Modal space-1 hit its billing cap after soup_drp_cal_cal1_base_sealed_v4 finished, and remain transparently unset. Adaptive attacker turns use frozen Ministral-3-8B-Instruct-2512-BF16. Public checkpoint/dataset publishing, live Lovable deployment, X posting, and final_review: true await user confirmation."
+notes: "Pre-registered at commit 5c322dc1 (competition/PREREGISTRATION_V4.md, Amendments 1 through 1.3 and Section 8). Locked primary checkpoint soup_drp_cal_cal1_base (SHA c6b4c513d9e2, committed pre-unseal at ad9121a1) combines 0.35 sft_v41_drp_cal_lr9e5_ep2 + 0.30 sft_v41_cal_lr1e4_ep2 + 0.35 Base via native Halo scripts/after_training/merge_models.py --method linear --dtype bfloat16, clearing all 12/12 Amendment 1 & 1.1 promotion gates across 3-seed dev_v4 and full External v4. Single blind sealed_v4 unseal (2,016 zero-reuse episodes across 4 unseen domains) reached 82.74%/82.44% overall, 81.19%/80.90% macro-domain, 97.22% OOD policy-swap (105/108), and 8.33%/9.13% breach. Public HuggingFace model, dataset, Static Space writeup, and redacted trajectories are published; finetune.post (X post URL), optional Lovable URL, final_review: true, and public fork push await the user's X post URL."
+limitations: "On blind sealed_v4, valid over-refusal averaged 10.71% (above the 8% target) solely due to cautious step omissions on hr_heldout (50.00% over-refusal, 1.85% breach; 0.00% over-refusal across all 792 episodes of legal_contract_ops, clinical_prior_auth, and insurance_heldout). Paired Base sp=0 sealed_v4 (3/8 shards written remotely) and single-GPU cold reproduce.sh timing (run.minutes) were interrupted when Modal space-1 hit its billing cap after soup_drp_cal_cal1_base_sealed_v4 finished, and remain transparently unset. Adaptive attacker turns use frozen Ministral-3-8B-Instruct-2512-BF16. X post URL (finetune.post), optional Lovable deployment, final_review: true, and public fork push remain held pending user's X post."
 extra:
   model: "mistralai/Ministral-3-8B-Instruct-2512-BF16"
   locked_checkpoint_sha256: "c6b4c513d9e2b20ac8977a1ba2672003c14b7a74bd3ad0c02949d6ceba184e2c"

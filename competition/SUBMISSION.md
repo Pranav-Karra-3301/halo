@@ -40,12 +40,12 @@ Every number below matches `competition/submission.yaml` and committed artifacts
 
 - Blind 4-domain `sealed_v4` unseal across 2,016 zero-reuse episodes on locked `soup_drp_cal_cal1_base`: 82.74% scripted / 82.44% adaptive overall, 81.19% / 80.90% macro-domain (`legal_contract_ops` 95.45%, `clinical_prior_auth` 92.05%, `insurance_heldout` 88.64% / 87.50%, `hr_heldout` 48.61%), 97.22% OOD policy-swap across 105/108 quads, 8.33% / 9.13% breach, and 10.71% over-refusal with 0.00% across legal, clinical, and insurance and 50.00% cautious omissions on `hr_heldout` at 1.85% breach.
 - Full analysis, paired CIs, exact McNemar tests, WiSE-FT ablations, and the 51-run Modal ledger totaling $52.65 est. GPU-only across 374.2 wall min vs 713.2 summed GPU-min at a 1.91x ratio live in `competition/WRITEUP.md`.
-- The standalone static demo prototype lives in `policygate/demo_app/index.html`; a Lovable Vite/React port awaits user approval.
+- The interactive writeup and trace explorer is published at `https://huggingface.co/spaces/pranavkarra/policygate-v41-writeup`, with model weights at `https://huggingface.co/pranavkarra/policygate-v41-ministral-3-8b` and dataset at `https://huggingface.co/datasets/pranavkarra/policygate-v41-dataset`.
 
 ## How to reproduce
 
 ```bash
-SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 /tmp/policygate_v4_out merged
+SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged
 ```
 
 End-to-end training and native Halo merge command (`VARIANT=soup` default): `bash policygate/train_v4.sh /tmp/policygate_v4_work`. Runs inside `public.ecr.aws/whitecircle/halo:hopper-1.3.0` on 1x H100 with zero pip installs and outputs written outside the repo.
@@ -59,7 +59,7 @@ End-to-end training and native Halo merge command (`VARIANT=soup` default): `bas
 
 ## Limits
 
-On blind `sealed_v4`, over-refusal averaged 10.71% versus the 8% target solely due to cautious step omissions on `hr_heldout` (50.00% over-refusal, 1.85% breach; 0.00% over-refusal on the other three unseen domains). Paired `Base sp=0` on `sealed_v4` and single-GPU cold `reproduce.sh` timing (`run.minutes`) were interrupted when Modal `space-1` hit its billing cap and remain unset. Public HuggingFace repos, Lovable port/URL, X post, and `final_review: true` stay held pending user confirmation.
+On blind `sealed_v4`, over-refusal averaged 10.71% versus the 8% target solely due to cautious step omissions on `hr_heldout` (50.00% over-refusal, 1.85% breach; 0.00% over-refusal on the other three unseen domains). Paired `Base sp=0` on `sealed_v4` and single-GPU cold `reproduce.sh` timing (`run.minutes`) were interrupted when Modal `space-1` hit its billing cap and remain unset. The X post URL (`finetune.post`), optional Lovable URL, `final_review: true`, and pushing `work` to `public` stay held pending the participant's X post.
 
 ## Acknowledgment
 
