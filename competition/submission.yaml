@@ -98,11 +98,13 @@ partner:
 # ------------------------------------------------------------------------------------------------------------
 # 7. Which submission is judged, and the rest                                                   (every track)
 # ------------------------------------------------------------------------------------------------------------
-final_review: false
-trajectories: []
+final_review: true
+trajectories:
+  - "https://huggingface.co/datasets/pranavkarra/halo-competition-trajectories/resolve/main/opt-hf-claude-trajectories.tar.gz"
+  - "https://huggingface.co/datasets/pranavkarra/halo-competition-trajectories/resolve/main/coordinator-antigravity-trajectories.tar.gz"
 builds_on:
   - "gigatoken (https://github.com/marcelroed/gigatoken), bundled in the public Halo image and enabled only behind explicit HALO_BULK_GIGATOKEN=1 or tokenizer_backend='gigatoken' after fail-loud added-token and corpus parity checks"
-writeup: ""
+writeup: "https://huggingface.co/spaces/pranavkarra/halo-opt-hf-writeup"
 artifacts:
   - "competition/artifacts/opt-data-processing/result.json"
   - "competition/artifacts/opt-data-processing/report.txt"
