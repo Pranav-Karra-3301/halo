@@ -394,6 +394,9 @@
           then pins <code>NVIDIA_VISIBLE_DEVICES=all</code> on <code>row</code>/<code>point</code> containers so preempted
           runs can always resume.
         </div>
+        <div class="notice">
+          <strong>Platforms used &amp; Third-party materials:</strong> Modal (<code>modal</code> partner track) executed the official 3-repeat reference benchmark sweep on 1&times; NVIDIA B200 (<code>1.8478&times;</code>, <code>3,902.0 &rarr; 7,210.1 tok/s/GPU</code>), separate-container 6-shape replication, cold <code>run.command</code> verification, and standalone Modal runner tests (<code>7.153</code> B200 GPU-hours across 7 committed runs); this writeup is hosted as a HuggingFace Static Space. Built on unmodified Halo (<code>4a6c0a604202</code>), <code>meta-models/Muse-Glimmer-30B</code>, and <code>HuggingFaceH4/ultrachat_200k</code> (<code>train_sft</code>) prepared by Halo's reference benchmark kit. Team lead: <code>@Pranav-Karra-3301</code>.
+        </div>
       </div>
     </div>
   </section>
@@ -415,8 +418,8 @@
   let activeFilter = "all";
   let selectedKey = "4096x1";
 
-  // When served by FastAPI, verify live API endpoints and refresh ledger/parity dynamically.
-  if (location.protocol.startsWith("http")) {
+  // When served by FastAPI (e.g. Modal web endpoint or ?live=1), verify live API endpoints and refresh dynamically.
+  if (location.protocol.startsWith("http") && (location.hostname.endsWith(".modal.run") || location.search.includes("live=1"))) {
     Promise.all([
       fetch("/api/health").then(r => r.ok ? r.json() : null),
       fetch("/api/ledger").then(r => r.ok ? r.json() : null),

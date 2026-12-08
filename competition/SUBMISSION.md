@@ -52,6 +52,10 @@ Needs 1 B200 GPU. Measured cold end-to-end on Modal B200 (`GPU-6ef0bf86`) with e
 
 Targets single-GPU dense bf16/fp16 LoRA SFT with Muse Glimmer text-layer fusion. `HALO_ADAPTIVE_SINGLE_GPU_GC` defaults to off, runs only on single-GPU text-only jobs without an explicit `gradient_checkpointing_plan`, restores full checkpointing on multimodal inputs, and raises batch-1 peak memory up to 154.7 GiB at 16k. Multi-GPU FSDP, DDP, TP, CP, PP, and eval fall back to stock Halo for fused head CE and adaptive GC. Five shapes cross the 1.0 gradient-clip boundary on `ba40636d`; FP32 parity bisection and multi-step nonzero-`lora_B` checks remain open (`competition/artifacts/opt-meta/parity_30b_summary.json`). Post-Wave-2 hardening is staged on private branch `opt-meta-wave3` (`dca2b1b9`), verified 7/7 GPU + 10/10 CPU on B200 (`wave3_dca2b1b9_gpu_cpu_tests.log`), while `opt-meta` remains locked to `ba40636d`.
 
+## Platforms used
+
+Modal ran the official 3-repeat B200 sweep in 3.478 B200-hours, the 6-shape replication in 1.809 B200-hours, the cold `run.command` check in 413.3 s, and standalone runner tests inside `public.ecr.aws/whitecircle/halo:blackwell-1.3.0`, totaling 7.153 B200 GPU-hours across 7 committed runs in `competition/artifacts/opt-meta/modal_ledger.json`. The interactive writeup is hosted on HuggingFace Spaces at `https://huggingface.co/spaces/pranavkarra/halo-opt-meta-writeup`.
+
 ## Acknowledgment
 
 - Rules read and accepted by: @Pranav-Karra-3301, 2026-12-06
