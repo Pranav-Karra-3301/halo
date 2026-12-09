@@ -3,8 +3,10 @@ backbone CUDA Graph wiring, deferred gradient clipping, and LoRA dropout step-co
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import weakref
 
 import torch
 import torch.nn as nn
@@ -55,6 +57,8 @@ _UNIFORM_CAUSAL_MEMO_ATTR = "_halo_uniform_causal"
 _REDUNDANT_UNIFORM_CAUSAL_KEYS = ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k", "position_ids")
 # Prefix matches RESUME_SIDECAR_PREFIXES ("rng_state") so exports drop it while resume copies preserve it.
 LORA_DROPOUT_RNG_FILE = "rng_state_lora_dropout.pt"
+# Weak cache mapping model -> hidden_state_backbone so per-step LoRA checks never re-walk the module tree.
+_backbone_cache: weakref.WeakKeyDictionary[nn.Module, nn.Module | None] = weakref.WeakKeyDictionary()
 
 
 def _cpu_scalar_int(value) -> int | None:
@@ -469,13 +473,24 @@ def handle_multimodal_single_gpu_gc(trainer, model: nn.Module, inputs: dict) -> 
             runner.invalidate()
 
 
+def _cached_hidden_state_backbone(model: nn.Module) -> nn.Module | None:
+    try:
+        if model in _backbone_cache:
+            return _backbone_cache[model]
+    except TypeError:
+        return hidden_state_backbone(model)
+    backbone = hidden_state_backbone(model)
+    with contextlib.suppress(TypeError):
+        _backbone_cache[model] = backbone
+    return backbone
+
+
 def advance_sft_lora_step_if_needed(model: nn.Module, inputs: dict, labels: torch.Tensor | None) -> None:
     """Advance the LoRA dropout step counter once per training forward for models whose backbone does not advance it
     itself (covers non-Qwen3 models, ``HALO_QWEN3_KERNELS=0``, Liger, SDPA, padded, and CP fallbacks)."""
     if not (fused_lora_linear_enabled() and model is not None and model.training and torch.is_grad_enabled()):
         return
-    base = base_transformers_model(model)
-    backbone = hidden_state_backbone(base)
+    backbone = _cached_hidden_state_backbone(model)
     if backbone is not None and getattr(backbone.forward, NO_SYNTH_POS_SYNC_ATTR, False):
         return
     for candidate in (labels, inputs.get("input_ids"), inputs.get("inputs_embeds")):

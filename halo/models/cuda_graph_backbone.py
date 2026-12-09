@@ -48,9 +48,11 @@ def exceeds_vram_capture_cap(dynamic_bytes: int, total_device_bytes: int) -> boo
 class _CapturedBackbone:
     key: tuple
     trainable_params: tuple[nn.Parameter, ...]
+    frozen_params: tuple[nn.Parameter, ...]
     param_ptrs: tuple[int, ...]
     peft_modules: tuple[PeftLoraLinear, ...]
-    peft_states: tuple[tuple[bool, bool, tuple[str, ...]], ...]
+    peft_states: tuple[tuple, ...]
+    peft_fast_attrs: bool
     static_input_ids: torch.Tensor
     static_hidden: torch.Tensor
     static_grad_hidden: torch.Tensor
@@ -181,20 +183,37 @@ class BackboneCudaGraphRunner:
 
     def _peft_adapter_snapshot(
         self, backbone: nn.Module
-    ) -> tuple[tuple[PeftLoraLinear, ...], tuple[tuple[bool, bool, tuple[str, ...]], ...]]:
+    ) -> tuple[tuple[PeftLoraLinear, ...], tuple[tuple, ...], bool]:
         mods = tuple(m for m in backbone.modules() if type(m) is PeftLoraLinear)
-        states = tuple((bool(m.disable_adapters), bool(m.merged), tuple(m.active_adapters)) for m in mods)
-        return mods, states
+        fast = all(
+            hasattr(m, "_disable_adapters") and hasattr(m, "merged_adapters") and hasattr(m, "_active_adapter")
+            for m in mods
+        )
+        if fast:
+            states: tuple[tuple, ...] = tuple(
+                (
+                    m._disable_adapters,
+                    list(m.merged_adapters),
+                    list(m._active_adapter) if isinstance(m._active_adapter, list) else m._active_adapter,
+                )
+                for m in mods
+            )
+        else:
+            states = tuple((bool(m.disable_adapters), bool(m.merged), tuple(m.active_adapters)) for m in mods)
+        return mods, states, fast
 
     def _params_match(self, backbone: nn.Module, captured: _CapturedBackbone) -> bool:
-        live_trainable = tuple(p for p in backbone.parameters() if p.requires_grad)
-        if len(live_trainable) != len(captured.trainable_params):
-            return False
-        if any(
-            lp is not cp or lp.data_ptr() != ptr
-            for lp, cp, ptr in zip(live_trainable, captured.trainable_params, captured.param_ptrs, strict=True)
-        ):
-            return False
+        for p, ptr in zip(captured.trainable_params, captured.param_ptrs, strict=True):
+            if not p.requires_grad or p.data_ptr() != ptr:
+                return False
+        for p in captured.frozen_params:
+            if p.requires_grad:
+                return False
+        if captured.peft_fast_attrs:
+            for m, (dis, mg, act) in zip(captured.peft_modules, captured.peft_states, strict=True):
+                if m._disable_adapters != dis or m.merged_adapters != mg or m._active_adapter != act:
+                    return False
+            return True
         return all(
             (bool(m.disable_adapters), bool(m.merged), tuple(m.active_adapters)) == st
             for m, st in zip(captured.peft_modules, captured.peft_states, strict=True)
@@ -208,7 +227,9 @@ class BackboneCudaGraphRunner:
         autocast_factory: Callable[[], AbstractContextManager],
     ) -> _CapturedBackbone | None:
         device = input_ids.device
-        trainable = tuple(p for p in backbone.parameters() if p.requires_grad)
+        all_params = tuple(backbone.parameters())
+        trainable = tuple(p for p in all_params if p.requires_grad)
+        frozen = tuple(p for p in all_params if not p.requires_grad)
         if not trainable or any(
             type(p) not in _PLAIN_TENSOR_TYPES or not p.is_cuda or not p.is_contiguous() for p in trainable
         ):
@@ -277,13 +298,15 @@ class BackboneCudaGraphRunner:
                     )
 
             torch.cuda.current_stream(device).wait_stream(capture_stream)
-            peft_modules, peft_states = self._peft_adapter_snapshot(backbone)
+            peft_modules, peft_states, peft_fast_attrs = self._peft_adapter_snapshot(backbone)
             captured = _CapturedBackbone(
                 key=key,
                 trainable_params=trainable,
+                frozen_params=frozen,
                 param_ptrs=tuple(p.data_ptr() for p in trainable),
                 peft_modules=peft_modules,
                 peft_states=peft_states,
+                peft_fast_attrs=peft_fast_attrs,
                 static_input_ids=static_input_ids,
                 static_hidden=static_hidden.detach(),
                 static_grad_hidden=static_grad_hidden,

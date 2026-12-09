@@ -353,9 +353,11 @@ def test_cuda_graph_variable_shapes_never_thrash(monkeypatch):
         return _CapturedBackbone(
             key=key,
             trainable_params=trainable,
+            frozen_params=(),
             param_ptrs=tuple(p.data_ptr() for p in trainable),
             peft_modules=(),
             peft_states=(),
+            peft_fast_attrs=True,
             static_input_ids=ids,
             static_hidden=torch.zeros((1, ids.shape[1], 8)),
             static_grad_hidden=torch.zeros((1, ids.shape[1], 8)),
