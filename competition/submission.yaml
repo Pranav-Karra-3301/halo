@@ -23,7 +23,7 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "opt-hf"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
@@ -31,15 +31,15 @@ track: ""
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Fused Qwen3 Triton kernels, packed LoRA projections, chunked head CE, adaptive 1-GPU prefix GC, and static-plan AdamWBF16 for Qwen3-4B LoRA SFT"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Default-on, auto-guarded single-GPU bf16 LoRA SFT optimization stack for Qwen/Qwen3-4B-Instruct-2507 in Halo with zero required environment variables and zero kit modifications. Adds fused Triton kernels for Qwen3 RMSNorm, inter-layer residual-add + RMSNorm chaining, and single-launch packed QKV split + QK-RMSNorm + RoPE + contiguous V-extract (halo/kernels/qwen3.py, halo/models/families/qwen3.py), including coexistence with Liger-replaced RMSNorm/SwiGLUMLP modules; packs frozen shared-input QKV and gate+up base weights and fuses LoRA with cuBLAS addmm_, SWAR bit-packed dropout masks, and fused packed SwiGLU+down LoRA (halo/kernels/lora_linear.py, halo/models/lora_fast_linear.py); adds zero-host-sync frozen-head chunked Triton cross-entropy with exact accuracy, Shannon entropy, and CPU-precomputed completion-only active-row compaction (halo/kernels/head_cross_entropy.py, halo/trainers/sft.py); strips redundant one-document varlen kwargs on uniform single-document batches for dense FlashAttention-4 without host syncs (halo/trainers/sft.py, halo/models/attention/backend_setup.py); adds default-on single-GPU adaptive prefix gradient-checkpointing relaxation (halo/models/gradient_checkpointing_plan.py, halo/callbacks/gradient_checkpointing_plan.py); adds single-GPU deferred grad-norm clipping and pinned/static-plan fused AdamWBF16 stepping (halo/optimizers/adamw_bf16.py, halo/optimizers/stochastic_rounding.py); and adds a dropout-guarded single-GPU backbone CUDA Graph runner for zero-dropout runs (halo/models/cuda_graph_backbone.py)."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
@@ -54,10 +54,10 @@ base_commit: ""
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "python scripts/benchmarks/reference/compare.py measure qwen3-4b-sft-lora-1gpu --point 4096x1"       # ONE command that reproduces your result
+  config: "scripts/benchmarks/reference/configs/qwen3-4b-sft-lora-1gpu.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  hardware: "B200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
   minutes: null     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
@@ -89,12 +89,12 @@ optimization:
   # A reference row gives it (README, "Measuring an optimization").
   # You are compared with submissions of the same category. Mistral Small 4 and Nemotron have no online RL in Halo
   # yet: for them async-rl means offline RL (offline GRPO) and weight-sync means weight loading only.
-  category: ""
+  category: "sft-step-time"
   # We recommend FineWeb to test on. Name the dataset and subset you measured on, and if it is not FineWeb,
   # explain why in `dataset_reason`.
-  dataset: ""
-  subset: ""
-  dataset_reason: ""
+  dataset: "HuggingFaceH4/ultrachat_200k"
+  subset: "train_sft"
+  dataset_reason: "The reference row qwen3-4b-sft-lora-1gpu trains on the canonical HuggingFaceH4/ultrachat_200k train_sft dataset pinned in scripts/benchmarks/reference/rows.yaml, which FineWeb's raw text cannot replace."
   post: ""          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
                     # optimization, with a link to your writeup. Recommended for your final submission.
 
@@ -149,17 +149,28 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+builds_on:
+  - "whitecircle/halo competition branch at 4a6c0a60420262c1da8de11b32277a0d1bc1581b (AdamWBF16, halo.kernels.fused_glu, halo.models.gradient_checkpointing_plan)"
+  - "Triton"
+  - "PyTorch, HuggingFace Transformers, PEFT, TRL, Accelerate, FlashAttention 4, Modal"
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts:
+  - "competition/artifacts/opt-hf-sft/preview2_4pt_result.json"
+  - "competition/artifacts/opt-hf-sft/preview2_4pt_report.txt"
+  - "competition/artifacts/opt-hf-sft/preview2_4pt_cost.json"
+  - "competition/artifacts/opt-hf-sft/preview1_1k_result.json"
+  - "competition/artifacts/opt-hf-sft/preview1_1k_cost.json"
+agents:
+  - {name: "Antigravity CLI", model: "gemini-4-neon-xhigh"}
+notes: "Preview-only private staging branch (opt-hf-sft) at code commit 92ed477fda77; result.* intentionally left empty until an official 3-repeat full-12-point compare.py run is executed. See competition/artifacts/opt-hf-sft/preview2_4pt_report.txt and preview2_4pt_result.json for the 1-repeat 4-corner B200 preview across 1024x1, 4096x1, 4096x16, and 32768x2."
+limitations: "Targets single-GPU dense bf16/fp16 LoRA SFT on Qwen3 dense decoder architectures. Multi-GPU FSDP/DDP/TP/CP/PP and eval paths fall back to stock Halo. Backbone CUDA Graph capture automatically skips modules with active training dropout (such as lora_dropout=0.05 on qwen3-4b-sft-lora-1gpu) to avoid PyTorch CUDAGeneratorImpl taint on capture failure. Adaptive 1-GPU prefix GC relaxes checkpointing to fit within 88% of device VRAM, raising peak memory relative to fully checkpointed baseline (while staying well within 178.4 GiB on B200). Official 3-repeat 12-point sweep has not been run yet."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra:
+  model: "Qwen/Qwen3-4B-Instruct-2507"
+  reference_row: "qwen3-4b-sft-lora-1gpu"

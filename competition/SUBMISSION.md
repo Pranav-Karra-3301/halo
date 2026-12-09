@@ -1,45 +1,45 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: opt-hf
+- Model: Qwen/Qwen3-4B-Instruct-2507
+- Category (optimization tracks): sft-step-time
+- Reference row (optimization tracks): qwen3-4b-sft-lora-1gpu
+- Best-use tracks: none (preview branch)
+- Team lead: @Pranav-Karra-3301
+- Branch of the public fork that holds the final code: TBD (staged privately on `opt-hf-sft`, `final_review: false`)
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+Single-GPU bf16 LoRA SFT on `Qwen/Qwen3-4B-Instruct-2507` runs many small per-layer elementwise kernels, separate base and LoRA GEMMs, full-vocabulary fp32 logits (`[B, S, 151936]`), per-step mask and varlen overhead, and full-layer activation recomputation even on 178 GiB Blackwell GPUs. This branch adds a default-on, auto-guarded single-GPU optimization stack requiring zero environment variables and zero kit modifications:
+
+- **Fused Qwen3 Triton kernels** (`halo/kernels/qwen3.py`, `halo/models/families/qwen3.py`, `halo/model_loading/model_preparation.py`): fuses `Qwen3RMSNorm`, inter-layer `residual + mlp_out -> next input_layernorm` chaining, and single-launch packed QKV split + QK-RMSNorm + RoPE + contiguous V-extract, while coexisting cleanly with Liger-replaced `LigerRMSNorm` and `LigerSwiGLUMLP` instances.
+- **Packed frozen base projections + fast LoRA** (`halo/kernels/lora_linear.py`, `halo/models/lora_fast_linear.py`): packs frozen shared-input `q/k/v` and `gate/up` base weights into contiguous row-slice GEMMs, fuses LoRA with cuBLAS `addmm_` and SWAR 1-bit packed dropout masks, and fuses packed SwiGLU + `down_proj` LoRA without saving the intermediate activation tensor.
+- **Frozen-head chunked Triton cross-entropy & CPU batch precomputation** (`halo/kernels/head_cross_entropy.py`, `halo/trainers/sft.py`, `halo/models/attention/backend_setup.py`): computes chunked cross-entropy, accuracy, and exact Shannon entropy directly from hidden states with CPU-precomputed completion-only active-row compaction, eliminates per-step FlashAttention mask host syncs, and strips redundant one-document varlen kwargs on uniform single-document rows to use dense FlashAttention-4 cleanly.
+- **Adaptive single-GPU prefix GC, static-plan AdamWBF16, and dropout-guarded CUDA Graph backbone** (`halo/models/gradient_checkpointing_plan.py`, `halo/callbacks/gradient_checkpointing_plan.py`, `halo/optimizers/adamw_bf16.py`, `halo/optimizers/stochastic_rounding.py`, `halo/models/cuda_graph_backbone.py`): measures step 2 once and relaxes trailing decoder layers within an 88% VRAM budget, defers single-GPU grad-norm clipping into a pinned/static-plan fused `AdamWBF16` step, and provides a dropout-guarded backbone CUDA Graph runner for zero-dropout workloads.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Pending official 3-repeat full-12-point `compare.py run` sweep. Per competition rules, `result.*` in `competition/submission.yaml` is intentionally left empty on this preview-only branch (`final_review: false`). Raw 1-repeat preview artifacts on 1× NVIDIA B200 (`competition/relaxed_repeats.py preview run`) are saved under `competition/artifacts/opt-hf-sft/` (`preview2_4pt_report.txt` and `preview2_4pt_result.json`).
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+python scripts/benchmarks/reference/compare.py measure qwen3-4b-sft-lora-1gpu --point 4096x1
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+Requires 1× NVIDIA B200 GPU inside the public Halo Blackwell image (`public.ecr.aws/whitecircle/halo:blackwell-1.3.0`). Cold end-to-end runtime (`run.minutes`) will be measured if promoted to an official submission.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+- `whitecircle/halo` competition branch at `4a6c0a60420262c1da8de11b32277a0d1bc1581b` (`AdamWBF16`, `halo.kernels.fused_glu`, `halo.models.gradient_checkpointing_plan`)
+- Triton, PyTorch, HuggingFace Transformers, PEFT, TRL, Accelerate, FlashAttention 4, Modal
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+Targets single-GPU dense bf16/fp16 LoRA SFT on Qwen3 dense decoder models; multi-GPU FSDP/DDP/TP/CP/PP and eval paths fall back to stock Halo. `BackboneCudaGraphRunner` automatically skips capture when active training dropout is present (`lora_dropout=0.05` on `qwen3-4b-sft-lora-1gpu`) to avoid PyTorch `CUDAGeneratorImpl` capture-failure taint. Adaptive 1-GPU prefix GC trades idle VRAM for lower recomputation (increasing peak memory relative to fully checkpointed baseline while staying within 88% of device VRAM). Only 1-repeat B200 previews have been run so far; an official 3-repeat 12-point sweep is required before setting `final_review: true`.
 
 ## Acknowledgment
 
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
-
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @Pranav-Karra-3301, 2026-12-06
