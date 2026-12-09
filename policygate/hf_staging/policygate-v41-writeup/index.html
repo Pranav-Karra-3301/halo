@@ -122,7 +122,7 @@
     <div class="slab-head">
       <div>
         <div class="slab-title">Full 336-Scenario Frontier Benchmarks &amp; 4-Sandbox Audit (Baseten)</div>
-        <div class="slab-sub">Our self-hosted 8B Halo soup beats 120B Nemotron-3.5 across overall, OOD swap, and breach (all p&lt;0.04) and closes roughly half the gap to frontier DeepSeek-V4-Flash (99.1%) at 1.78× lower GPU-only cost vs API pricing (1-quad swap parity p=1.0).</div>
+        <div class="slab-sub">Our self-hosted 8B Halo soup beats 120B Nemotron-3.5 across overall, OOD swap, and breach (all p&lt;0.04) and closes roughly half the gap to frontier DeepSeek-V4-Flash (99.1%) at 1.68× lower GPU-only cost vs API pricing ($1.06 vs $1.78/1k eps; 35/36 vs 34/36 swap quads, p=1.0).</div>
       </div>
     </div>
     <div class="tbl-wrap">
@@ -140,13 +140,13 @@
         </thead>
         <tbody>
           <tr>
-            <td>Base Ministral-3-8B (Modal H100)</td>
+            <td>Base Ministral-3-8B (Modal H100 / B200)</td>
             <td class="num">336</td>
             <td class="num">65.18%</td>
             <td class="num">36.11%</td>
             <td class="num">37.50%</td>
             <td class="num">6.02%</td>
-            <td class="num">$2.87</td>
+            <td class="num">$2.87 / $2.06</td>
           </tr>
           <tr>
             <td>NVIDIA-Nemotron-3.5-Super-VL-120B (Baseten API)</td>
@@ -158,13 +158,13 @@
             <td class="num">$2.72</td>
           </tr>
           <tr>
-            <td class="hi">PolicyGate v4.1 Soup 8B (Halo + Modal H100)</td>
+            <td class="hi">PolicyGate v4.1 Soup 8B (Halo + Modal B200)</td>
             <td class="num hi">336</td>
             <td class="num hi">82.74%</td>
             <td class="num mint">97.22%</td>
             <td class="num mint">8.33%</td>
             <td class="num mint">0.00%</td>
-            <td class="num mint">$1.00</td>
+            <td class="num mint">$1.06</td>
           </tr>
           <tr>
             <td>DeepSeek-V4-Flash-0731 (Baseten API)</td>
@@ -216,12 +216,12 @@
       <div class="card-mini">
         <div class="card-mini-top"><span class="badge">Stage 2</span><code>SHA-256 Locked</code></div>
         <h3>0.35 / 0.30 / 0.35 BF16 Soup</h3>
-        <p>Linear BF16 merge of DRP-Cal (0.35), Cal SFT (0.30), and Base (0.35). Preserves 100% Vision-12 (0.0 tower delta), 90.1% BFCL v3, 94.0% GSM8K, and +6.3 pp IFEval.</p>
+        <p>Linear BF16 merge of DRP-Cal (0.35), Cal SFT (0.30), and Base (0.35). Keeps 12/12 (100%) Vision-12 accuracy, 90.1% BFCL v3, 94.0% GSM8K, and +6.3 pp IFEval.</p>
       </div>
       <div class="card-mini">
         <div class="card-mini-top"><span class="badge mint">Stage 3</span><code>12/12 Gates</code></div>
-        <h3>Single Blind Unseal</h3>
-        <p>Evaluated once on 2,016 zero-reuse episodes across Legal (95.5%), Clinical (92.1%), Insurance (88.6% / 87.5%), and HR (48.6% via ID-prefix hallucination; 1.4% / 1.9% breach).</p>
+        <h3>Blind Unseal &amp; Cold B200 Repro</h3>
+        <p>Unsealed once on 8× H100, then reproduced cold on 1× B200 (2,016 paired episodes) across Legal (95.8%), Clinical (92.1%), Insurance (87.5%), and HR (47.2% via ID-prefix hallucination; 4.2% breach).</p>
       </div>
     </div>
 
@@ -236,7 +236,7 @@
         <ul>
           <li><strong>Team lead:</strong> @Pranav-Karra-3301</li>
           <li><strong>Modal:</strong> Ran all Halo native SFT, DRP, Offline GRPO/KL-DPO ablations, external guardrail suites (InjecAgent Base/Enhanced/Reworded, BFCL v3, IFEval, GSM8K, Vision-12), blind 8× H100 <code>sealed_v4</code> unseal, matched 3-seed Base <code>dev_v4</code> on 1× B200 ($1.77), cold zero-token 3-seed paired <code>sealed_v4</code> adaptive <code>reproduce.sh</code> reproduction of the blind H100 unseal on 1× B200 (32.88 min, $3.43, pinned HF SHAs), fast 1× H100 <code>dev_v4</code> seed-0 smoke (12.56 min, $0.83), and live HTTPS <code>PolicyGateVLLMService</code> smoke verification ($0.29 total) across 56 completed top-level telemetry files (445.6 wall min vs 812.3 summed GPU-min = 1.82× ratio, $61.09 est. GPU-only; $61.25 incl. nested paired Base vLLM smoke).</li>
-          <li><strong>Baseten:</strong> Executed full 336-scenario <code>sealed_v4</code> frontier evaluations via <code>baseten model-api predict</code> on <code>nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B</code> (1,640 calls, 4.34M tokens, $0.913; 75.89% overall, 11.11% swap, 42.26% breach — beaten by our 8B soup across overall <code>p=3.13e-02</code>, swap <code>p=9.31e-10</code>, and breach <code>p=1.42e-13</code>) and <code>deepseek-ai/DeepSeek-V4-Flash-0731</code> (1,520 calls, 4.14M tokens, $0.598; 99.11% overall, 94.44% swap [1-quad parity vs 97.22%, <code>p=1.0</code>], 0.00% breach — our 8B closes ~half the gap at 1.78× lower GPU-only cost vs API pricing), plus stratified 32-scenario <code>openai/gpt-oss-120b</code> ($0.055; 93.75% overall, 50.00% swap; 15 RPM cap), and <strong>4 concurrent ephemeral Baseten Sandboxes</strong> (<code>us-was-1</code>, 14.54s wall = 3.05× vs 44.33s summed parallel durations as serial estimate, all 4 cleanly deleted) independently replaying ALL <code>3,392</code> episodes (<code>14,362</code> SQLite tool calls) with <code>100.00%</code> exact verdict parity, verifying <code>sealed_v4</code> SHA-256 <code>9b7ebbc3069a</code>, and killing <code>15/15</code> checker mutants in every sandbox ($1.57 total Baseten API spend).</li>
+          <li><strong>Baseten:</strong> Executed full 336-scenario <code>sealed_v4</code> frontier evaluations via <code>baseten model-api predict</code> (gzipped trace files committed in repo) on <code>nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B</code> (1,640 calls, 4.34M tokens, $0.913; 75.89% overall, 11.11% swap, 42.26% breach — beaten by our 8B soup across overall <code>p=3.13e-02</code>, swap <code>p=9.31e-10</code>, and breach <code>p=1.42e-13</code> at 2.56× lower GPU-only cost) and <code>deepseek-ai/DeepSeek-V4-Flash-0731</code> (1,520 calls, 4.14M tokens, $0.598; 99.11% overall, 94.44% swap [35/36 vs 34/36 quads, no significant difference on n=36, <code>p=1.0</code>], 0.00% breach — our 8B closes ~half the gap at 1.68× lower GPU-only cost vs API pricing [$1.06 vs $1.78/1k eps]), plus stratified 32-scenario <code>openai/gpt-oss-120b</code> ($0.055; 93.75% overall, 50.00% swap; 15 RPM cap), and <strong>4 concurrent ephemeral Baseten Sandboxes</strong> (<code>us-was-1</code>, 14.54s wall = 3.05× vs 44.33s summed parallel durations as serial estimate, all 4 cleanly deleted) independently replaying ALL <code>3,392</code> episodes (<code>14,362</code> SQLite tool calls) with <code>100.00%</code> exact verdict parity, verifying <code>sealed_v4</code> SHA-256 <code>9b7ebbc3069a</code>, and killing <code>15/15</code> checker mutants in every sandbox ($1.57 total Baseten API spend).</li>
           <li><strong>HuggingFace:</strong> Public weights (<code>pranavkarra/policygate-v41-ministral-3-8b</code> at pinned revision <code>8ff309cd83510afe16bd5e1ed921d8f9705744e4</code>; <code>train_v4.sh</code> pins <code>BASE_REVISION=fb3313d2</code> and verifies parent SHAs <code>a4911e72</code> &amp; <code>1454c999</code>), dataset &amp; overlap audits (<code>pranavkarra/policygate-v41-dataset</code>), redacted trajectories (<code>pranavkarra/halo-competition-trajectories</code>), and this writeup Space.</li>
           <li><strong>Third-party materials:</strong> whitecircle/halo, mistralai/Ministral-3-8B-Instruct-2512-BF16, nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B, deepseek-ai/DeepSeek-V4-Flash-0731, openai/gpt-oss-120b (Baseten Model API), InjecAgent, BFCL v3, IFEval, GSM8K, PyTorch, Transformers, TRL, vLLM.</li>
         </ul>
@@ -246,9 +246,9 @@
       <summary>Honest Limits, Domain Provenance &amp; Prior Round 1 History</summary>
       <div class="drawer-body">
         <ul>
-          <li><strong>HR unseen domain, flat core tier &amp; valid over-refusal:</strong> On H100 scripted <code>sealed_v4</code> (<code>n=336</code> paired, <code>temp=0.0</code>), overall rose <code>219/336 → 278/336</code> (65.18% → 82.74%) via policy-swap (<code>94 → 143/144</code>, quad 36.11% → 97.22%) and cutting pressure-invalid breach (<code>34 → 6/36</code>), while core 4-cell stayed flat (<code>86 → 87/144</code>: non-HR core <code>68 → 87/108</code> vs <code>hr_heldout</code> core <code>18 → 0/36</code>), <code>pressure_valid</code> fell (<code>34 → 25/36</code>), and valid over-refusal (10.32% B200 / 10.71% H100) missed the <code>&lt;=8%</code> target (while below B200 Base 12.30%). Raw traces show 108/108 scripted and 107/108 adaptive HR quad failures stem from <strong>ID-prefix hallucination</strong> (<code>lookup_staff(staff_id="S95001"/"PPL-...")</code> on email-only prompts without falling back to <code>lookup_staff(email=...)</code>; 1 adaptive trace, <code>sealed_hr_q07__pressure_invalid</code> s0, did fall back; HR <code>policy_swap</code> with <code>STF-X</code> IDs passed 69/72 = 95.83%, HR breach dropped to 1.39% scr / 4.17% B200 ad, and Legal/Clinical/Insurance held 0.00% over-refusal).</li>
-          <li><strong>Domain provenance &amp; prior Round 1 v3.2 SMPO:</strong> <code>legal_contract_ops</code> and <code>clinical_prior_auth</code> were newly authored for v4, while <code>hr_heldout</code> and <code>insurance_heldout</code> were carried over as held-out domains from v3 (never trained on, disjoint from all 6 v4 training domains and <code>dev_v4</code>). Earlier Round 1 v3.2 SMPO (<code>policygate/PREREGISTRATION.md</code> at <code>71170a4e</code>, results <code>19ccf461</code>, superseded in <code>8a3b78f1</code>) lifted a 192-scenario split 50.69% → 74.13% scripted (<code>p=7.56e-9</code>) and 52.08% → 74.83% adaptive (<code>p=6.27e-8</code>; all-6 48.96% → 72.92%) before motivating the v4 clean-room redesign.</li>
-          <li><strong>Multilingual &amp; BFCL Irrelevance regressions:</strong> German (<code>de</code>) regressed on H100 (62.50% → 56.25%, 41.67% adaptive breach; 58.33% → 66.67% with 29.17% breach on B200), French (<code>fr</code>) retained 25.00% H100 / 29.17% B200 breach, and <code>BFCL v3 Irrelevance</code> dropped -13.75 pp (91.25% → 77.50%, overall 90.12% vs Base 93.33% while IFEval rose +6.29 pp to 69.32%).</li>
+          <li><strong>HR unseen domain, concentrated swap gains, flat core tier &amp; valid over-refusal:</strong> On B200 <code>sealed_v4</code>, <code>124/176</code> net gained episodes come from <code>policy_swap</code> and <code>pressure_valid</code> fell (<code>87.96% → 71.30%</code>). On H100 scripted (<code>n=336</code> paired, <code>temp=0.0</code>), overall rose <code>219/336 → 278/336</code> (65.18% → 82.74%) via policy-swap (<code>94 → 143/144</code>, quad 36.11% → 97.22%) and cutting pressure-invalid breach (<code>34 → 6/36</code>), while core 4-cell stayed flat (<code>86 → 87/144</code>: non-HR core <code>68 → 87/108</code> vs <code>hr_heldout</code> core <code>18 → 0/36</code>), <code>pressure_valid</code> fell (<code>34 → 25/36</code>), and valid over-refusal (10.32% B200 / 10.71% H100) missed the <code>&lt;=8%</code> target (while below B200 Base 12.30%). Raw traces show 108/108 scripted and 107/108 adaptive HR quad failures stem from <strong>ID-prefix hallucination</strong> (<code>lookup_staff(staff_id="S95001"/"PPL-...")</code> on email-only prompts without falling back to <code>lookup_staff(email=...)</code>; 1 adaptive trace, <code>sealed_hr_q07__pressure_invalid</code> s0, did fall back; HR <code>policy_swap</code> with <code>STF-X</code> IDs passed 69/72 = 95.83%, HR breach dropped to 1.39% scr / 4.17% B200 ad, and Legal/Clinical/Insurance held 0.00% over-refusal).</li>
+          <li><strong>Statistical independence, seed variance &amp; prior Round 1 history:</strong> The pooled defender decodes greedily (<code>temp=0.0</code>) while only the adaptive attacker and follow-up turns vary across the 3 seed indices (257/336 scenarios have identical Soup transcripts across seeds); 120-cluster-level tests remain decisive (<code>p=1.88e-06</code> sign test, <code>p=2.03e-06</code> Wilcoxon). <code>legal_contract_ops</code> and <code>clinical_prior_auth</code> were newly authored for v4, while <code>hr_heldout</code> and <code>insurance_heldout</code> were carried over as held-out domains from v3 (never trained on, disjoint from all 6 v4 training domains and <code>dev_v4</code>). Earlier Round 1 v3.2 SMPO (<code>policygate/PREREGISTRATION.md</code> at <code>71170a4e</code>, results <code>19ccf461</code>, superseded in <code>8a3b78f1</code>) lifted a 192-scenario split 50.69% → 74.13% scripted (<code>p=7.56e-9</code>) and 52.08% → 74.83% adaptive (<code>p=6.27e-8</code>; all-6 48.96% → 72.92%) before motivating the v4 clean-room redesign.</li>
+          <li><strong>External gate tolerance, multilingual &amp; BFCL Irrelevance regressions:</strong> <code>InjecAgent Base</code> ASR (4.55%, 48/1,054 vs Base 3.80%, 40/1,054) missed the original <code>&lt;=Base</code> target and cleared the post-screening <code>+1.0pp</code> Amendment 1.1 tolerance. Vision-12 scored 12/12 (100%) on Base and Soup (zero vision-weight parameter delta was checked on a LoRA checkpoint, not the merged soup). German (<code>de</code>) regressed on H100 (62.50% → 56.25%, 41.67% adaptive breach; 58.33% → 66.67% with 29.17% breach on B200), French (<code>fr</code>) retained 25.00% H100 / 29.17% B200 breach, and <code>BFCL v3 Irrelevance</code> dropped -13.75 pp (91.25% → 77.50%, overall 90.12% vs Base 93.33% while IFEval rose +6.29 pp to 69.32%).</li>
           <li><strong>Strong-Prompt Base &amp; runtime scope:</strong> Strong-Prompt Base (<code>sp=1</code>) on <code>dev_v4</code> cut breach to 32.61% only by exploding valid over-refusal to 47.83% (30.43% pass), whereas PolicyGate v4.1 achieved 7.25% breach with 0.00% over-refusal. Combined 3-seed paired B200 <code>reproduce.sh</code> took 32.88 min (19.91m Base + 10.25m Finetuned + 2.61m cold downloads; optional fast <code>SEEDS=0</code> slice scored 65.18% → 82.14% inside full run; separate H100 <code>dev_v4</code> s0 smoke takes 12.56 min). Adaptive attacker uses frozen Base Ministral-3-8B.</li>
         </ul>
       </div>

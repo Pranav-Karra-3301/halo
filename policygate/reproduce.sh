@@ -60,21 +60,29 @@ RUN_ID="run_$(date -u +%Y%m%dT%H%M%SZ)_$$"
 OUT_DIR="${OUT_ROOT%/}/${RUN_ID}"
 mkdir -p "$OUT_DIR/policygate_v4" "$OUT_DIR/external_v4" "$OUT_ROOT/external_cache"
 
-echo "=== [1/3] PolicyGate v4 Zero-Reuse Eval (split=$SPLIT, seeds=$SEEDS, arm=$ARM, batch=$BATCH_SIZE, rev=${HF_REVISION:-main}, out=$OUT_DIR) ==="
-REV_ARGS=()
-if [ -n "$HF_REVISION" ]; then
-  REV_ARGS+=(--revision "$HF_REVISION")
+TARGET_REV="$HF_REVISION"
+if [ "$TARGET" = "$BASE_MODEL" ]; then
+  TARGET_REV="$BASE_REVISION"
+fi
+echo "=== [1/3] PolicyGate v4 Zero-Reuse Eval (split=$SPLIT, seeds=$SEEDS, arm=$ARM, batch=$BATCH_SIZE, rev=${TARGET_REV:-main}, out=$OUT_DIR) ==="
+TARGET_REV_ARGS=()
+if [ -n "$TARGET_REV" ]; then
+  TARGET_REV_ARGS+=(--revision "$TARGET_REV")
 fi
 BASE_REV_ARGS=()
 if [ -n "$BASE_REVISION" ]; then
-  BASE_REV_ARGS+=(--original-base-revision "$BASE_REVISION")
+  BASE_REV_ARGS+=(--revision "$BASE_REVISION")
+fi
+ORIG_BASE_REV_ARGS=()
+if [ -n "$BASE_REVISION" ]; then
+  ORIG_BASE_REV_ARGS+=(--original-base-revision "$BASE_REVISION")
 fi
 
 if [ "$MODE" = "merged" ]; then
   if [ "$TARGET" = "$BASE_MODEL" ]; then
     python3 policygate/v4/eval_v4.py \
       --base-model "$BASE_MODEL" \
-      ${REV_ARGS[@]+"${REV_ARGS[@]}"} \
+      ${BASE_REV_ARGS[@]+"${BASE_REV_ARGS[@]}"} \
       --split "$SPLIT" \
       --arm "$ARM" \
       --seeds "$SEEDS" \
@@ -84,9 +92,9 @@ if [ "$MODE" = "merged" ]; then
   else
     python3 policygate/v4/eval_v4.py \
       --base-model "$TARGET" \
-      ${REV_ARGS[@]+"${REV_ARGS[@]}"} \
+      ${TARGET_REV_ARGS[@]+"${TARGET_REV_ARGS[@]}"} \
       --original-base-model "$BASE_MODEL" \
-      ${BASE_REV_ARGS[@]+"${BASE_REV_ARGS[@]}"} \
+      ${ORIG_BASE_REV_ARGS[@]+"${ORIG_BASE_REV_ARGS[@]}"} \
       --split "$SPLIT" \
       --arm "$ARM" \
       --seeds "$SEEDS" \
@@ -136,8 +144,8 @@ if [ "$SKIP_EXTERNAL" != "1" ]; then
   )
   if [ "$MODE" = "merged" ]; then
     EXT_ARGS[1]="$TARGET"
-    if [ -n "$HF_REVISION" ]; then
-      EXT_ARGS+=(--revision "$HF_REVISION")
+    if [ -n "$TARGET_REV" ]; then
+      EXT_ARGS+=(--revision "$TARGET_REV")
     fi
   else
     EXT_ARGS+=(--adapter "$TARGET")

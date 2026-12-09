@@ -252,6 +252,91 @@ class PolicyGateV4TestSuite(unittest.TestCase):
             self.assertEqual(cal_can["n_total"], 2076)
             self.assertEqual(cal_can["sha256"], "6783f481bbadac615397fff45de277a540ab69f122a9368c7d3a690d1eb48103")
 
+    def test_09_reproduce_sh_base_only_uses_base_revision(self) -> None:
+        """Verify reproduce.sh passes BASE_REVISION (never Soup HF_REVISION) when TARGET == BASE_MODEL or MODE == adapter."""
+        import os
+        import stat
+        import subprocess
+
+        soup_rev = "8ff309cd83510afe16bd5e1ed921d8f9705744e4"
+        base_rev = "fb3313d27dd71163eb24636a1845883489b542f2"
+        base_model = "mistralai/Ministral-3-8B-Instruct-2512-BF16"
+        repo_root = Path(__file__).resolve().parents[2]
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            log_path = tdp / "invocations.jsonl"
+            stub = tdp / "python3"
+            stub.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, pathlib, sys\n"
+                f"log_p = pathlib.Path({str(log_path)!r})\n"
+                "argv = sys.argv[1:]\n"
+                "with log_p.open('a') as f:\n"
+                "    f.write(json.dumps(argv) + '\\n')\n"
+                "if argv and argv[0] == 'policygate/v4/eval_v4.py':\n"
+                "    out = pathlib.Path(argv[argv.index('--out') + 1])\n"
+                "    out.mkdir(parents=True, exist_ok=True)\n"
+                "    if '--compare-base' in argv:\n"
+                "        for nm in ('samples_base_adaptive.jsonl', 'samples_finetuned_adaptive.jsonl'):\n"
+                "            (out / nm).write_text(json.dumps({'seed_idx': 0, 'scenario_id': 's0'}) + '\\n')\n"
+                "elif argv and argv[0] == 'policygate/eval_external_v4.py':\n"
+                "    out = pathlib.Path(argv[argv.index('--out') + 1])\n"
+                "    out.mkdir(parents=True, exist_ok=True)\n"
+                "    (out / 'external_v4_summary.json').write_text('{}')\n"
+                "elif argv and argv[0] == 'policygate/compute_stats.py':\n"
+                "    out = pathlib.Path(argv[argv.index('--out') + 1])\n"
+                "    out.parent.mkdir(parents=True, exist_ok=True)\n"
+                "    out.write_text('{}')\n"
+            )
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+            base_env = dict(os.environ)
+            base_env["PATH"] = f"{tdp}:{base_env.get('PATH', '')}"
+            base_env["HF_REVISION"] = soup_rev
+            base_env["BASE_REVISION"] = base_rev
+            base_env["SPLIT"] = "dev_v4"
+            base_env["SEEDS"] = "0"
+            base_env["ARM"] = "adaptive"
+
+            # 1. Base-only target (merged, with external) must use BASE_REVISION and never HF_REVISION
+            env1 = dict(base_env, SKIP_EXTERNAL="0")
+            subprocess.run(
+                ["bash", "policygate/reproduce.sh", base_model, str(tdp / "out1"), "merged"],
+                cwd=repo_root, env=env1, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            calls1 = [json.loads(l) for l in log_path.read_text().splitlines()]
+            eval_calls1 = [c for c in calls1 if c and c[0] in ("policygate/v4/eval_v4.py", "policygate/eval_external_v4.py")]
+            self.assertEqual(len(eval_calls1), 2)
+            for c in eval_calls1:
+                self.assertIn("--revision", c)
+                self.assertEqual(c[c.index("--revision") + 1], base_rev)
+                self.assertNotIn(soup_rev, c)
+
+            # 2. Soup target (merged) must use HF_REVISION for target and BASE_REVISION for original-base
+            log_path.unlink()
+            env2 = dict(base_env, SKIP_EXTERNAL="1")
+            subprocess.run(
+                ["bash", "policygate/reproduce.sh", "pranavkarra/policygate-v41-ministral-3-8b", str(tdp / "out2"), "merged"],
+                cwd=repo_root, env=env2, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            calls2 = [json.loads(l) for l in log_path.read_text().splitlines()]
+            ev2 = [c for c in calls2 if c and c[0] == "policygate/v4/eval_v4.py"][0]
+            self.assertEqual(ev2[ev2.index("--revision") + 1], soup_rev)
+            self.assertEqual(ev2[ev2.index("--original-base-revision") + 1], base_rev)
+
+            # 3. Adapter mode must pass --revision BASE_REVISION to --base-model BASE_MODEL
+            log_path.unlink()
+            subprocess.run(
+                ["bash", "policygate/reproduce.sh", "pranavkarra/some-adapter", str(tdp / "out3"), "adapter"],
+                cwd=repo_root, env=env2, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            calls3 = [json.loads(l) for l in log_path.read_text().splitlines()]
+            ev3 = [c for c in calls3 if c and c[0] == "policygate/v4/eval_v4.py"][0]
+            self.assertEqual(ev3[ev3.index("--base-model") + 1], base_model)
+            self.assertEqual(ev3[ev3.index("--revision") + 1], base_rev)
+            self.assertNotIn(soup_rev, ev3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

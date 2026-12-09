@@ -6,7 +6,7 @@
   "n_scenarios": 336,
   "arm": "scripted",
   "seed_idx": 0,
-  "raw_samples_path": "archived_off_repo/baseten_raw_traces/deepseek_v4_flash_sealed_v4_samples.jsonl",
+  "raw_samples_path": "policygate/results/baseten/deepseek_v4_flash_sealed_v4_samples.jsonl.gz",
   "wall_s": 733.66,
   "usage": {
     "api_calls": 1520,

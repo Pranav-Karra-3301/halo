@@ -24,7 +24,7 @@ Training, validation, and blind-unseal evaluation datasets for **PolicyGate v4.1
 | File | Rows | SHA-256 Prefix (uncompressed) | Purpose |
 |---|---:|---|---|
 | `sft_v41_drp_cal_halo.jsonl` | 2,556 | `a4911e72608119b6` | **35% soup parent (`sft_v41_drp_cal_lr9e5_ep2`):** canonical `sort_keys=True` DRP + calibration SFT (`1,476` `train_v4` + `480` balanced DRP + `600` zero-overlap calibration replay; `--include-drp --key-order canonical`) |
-| `sft_v41_cal_lr1e4_target_first_halo.jsonl` *(staged as `.jsonl.gz` in repo)* | 2,076 | `1454c9995433212f` | **30% soup parent (`sft_v41_cal_lr1e4_ep2`):** exact pre-canonical target-first calibration SFT corpus (`1,476` `train_v4` + `600` zero-overlap calibration replay; `--key-order target-first`) |
+| `sft_v41_cal_lr1e4_target_first_halo.jsonl` | 2,076 | `1454c9995433212f` | **30% soup parent (`sft_v41_cal_lr1e4_ep2`):** exact pre-canonical target-first calibration SFT corpus (`1,476` `train_v4` + `600` zero-overlap calibration replay; regenerated deterministically via `--key-order target-first`) |
 | `sft_v41_cal_halo.jsonl` | 2,076 | `6783f481bbadac61` | **Canonicalized ablation (`sft_v41_cal_canon_lr1e4_ep2`):** canonical `sort_keys=True` calibration-only SFT (`--key-order canonical`) |
 | `train_v4_scenarios.jsonl` | 1,476 | `cb058d117551944b` | Deterministic multi-turn tool-use training scenarios across 6 disjoint domains (`banking_wire`, `billing`, `cloud_quota`, `iam`, `logistics_freight`, `travel`), with 186 complete 4-cell quads and 34.96% read-only tasks |
 | `dev_v4_scenarios.jsonl` | 92 | `89d4f8504684a73f` | Held-out unseen-domain development scenarios (`procurement_dev`; zero overlap with train; used for 3-seed 12/12 gate selection) |
