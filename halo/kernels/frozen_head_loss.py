@@ -58,8 +58,10 @@ def _maybe_padded_weight(
     ):
         return cached[5], b_pad, vocab_pad
 
-    w_pad = torch.zeros((vocab_pad, hidden), device=weight.device, dtype=weight.dtype)
-    w_pad[:vocab_size].copy_(weight)
+    _padded_weight_cache.pop(dev_idx, None)
+    with torch.no_grad():
+        w_pad = torch.zeros((vocab_pad, hidden), device=weight.device, dtype=weight.dtype)
+        w_pad[:vocab_size].copy_(weight)
     if not torch.cuda.is_current_stream_capturing():
         _padded_weight_cache[dev_idx] = (weakref.ref(weight), w_ptr, w_ver, w_shape, weight.dtype, w_pad)
     return w_pad, b_pad, vocab_pad
@@ -413,10 +415,12 @@ def frozen_head_chunked_ce(
         h_in = hidden.to(torch.bfloat16)
         w_in = weight.to(torch.bfloat16)
         b_in = None if bias is None else bias.to(torch.bfloat16)
+    w_arg = w_in if not w_in.requires_grad else w_in.detach()
+    b_arg = None if b_in is None else (b_in if not b_in.requires_grad else b_in.detach())
     loss, preds, entropy = _FrozenHeadChunkedCE.apply(
         h_in.contiguous(),
-        w_in.detach(),
-        None if b_in is None else b_in.detach(),
+        w_arg,
+        b_arg,
         targets,
         softcap,
         reduction,
