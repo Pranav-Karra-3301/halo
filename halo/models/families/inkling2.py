@@ -13,22 +13,36 @@ import torch.nn as nn
 import torch.nn.functional as F
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 import transformers.models.inkling2_loop.modeling_inkling2_loop as inkling2_loop_modeling
+from peft.tuners.lora.layer import Linear as PeftLoraLinear
 from transformers.modeling_layers import GradientCheckpointingLayer
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from halo.kernels.attention_residual import fused_attention_residual
 from halo.kernels.inkling2_gates import (
     fused_add_cast,
     fused_dual_rms_norm_cat,
+    fused_message_gate_norm_cast,
     fused_message_mix,
     fused_rms_norm_cast,
     fused_sigmoid_mul,
+    fused_triple_dual_rms_norm_cat,
+    fused_triple_message_gate_norm_cast,
 )
 from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
+from halo.kernels.lora_linear import fused_mul_sigmoid_lora_linear, fused_shared_input_lora_packed
 from halo.kernels.short_convolution import fused_dynamic_short_conv_k4, fused_static_short_conv_k4
 from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX, positions_have_restart
 from halo.models.attention.tensor_memo import cached_on_tensor
+from halo.models.families.inkling2_packing import (
+    PACKED_KV_DYN_ATTR,
+    PACKED_Q4_ATTR,
+    PACKED_Q6_ATTR,
+    resolve_packed_fm_weight,
+    resolve_packed_group_call,
+)
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
+from halo.models.lora_fast_linear import extract_fast_lora_params
 from halo.models.upstream.upstream_guard import takes_legacy_cache_names, verify_upstream_parameters
 
 # ``Inkling2TopKRouter``'s renormalization floor.
@@ -133,6 +147,11 @@ def _message_gate_forward(self, hidden_states: torch.Tensor, message: torch.Tens
     while keeping all three linear projections on their modules for FSDP2 and PEFT hooks."""
     gate_hidden_states = fused_dual_rms_norm_cat(hidden_states, message, self.norm.eps, self.down_proj.weight.dtype)
     gate_hidden_states = self.down_proj(gate_hidden_states)
+    packed_fm = resolve_packed_fm_weight(self) if hidden_states.is_cuda else None
+    if packed_fm is not None:
+        fg = F.linear(gate_hidden_states.to(packed_fm.dtype), packed_fm)
+        h_dim = hidden_states.shape[-1]
+        return fused_message_mix(hidden_states, message, fg[..., :h_dim], fg[..., h_dim:])
     forget_logits = _gate_projection(self.forget_gate_proj, gate_hidden_states)
     message_logits = _gate_projection(self.message_gate_proj, gate_hidden_states)
     return fused_message_mix(hidden_states, message, forget_logits, message_logits)
@@ -154,24 +173,97 @@ def _has_no_hooks(module: nn.Module) -> bool:
     )
 
 
-def _norm_cast(norm_mod: nn.Module, hidden_states: torch.Tensor, out_dtype: torch.dtype) -> torch.Tensor:
-    """Fused weighted RMSNorm + cast to ``out_dtype`` on CUDA, skipping dW when frozen; falls back on hooks/DTensor."""
+def _norm_weight_and_eps(norm_mod: nn.Module) -> tuple[torch.Tensor, float] | None:
     weight = getattr(norm_mod, "weight", None)
     eps = getattr(norm_mod, "variance_epsilon", getattr(norm_mod, "eps", None))
+    if isinstance(weight, torch.Tensor) and _is_plain_tensor(weight) and eps is not None and _has_no_hooks(norm_mod):
+        return weight, float(eps)
+    return None
+
+
+def _norm_cast(norm_mod: nn.Module, hidden_states: torch.Tensor, out_dtype: torch.dtype) -> torch.Tensor:
+    """Fused weighted RMSNorm + cast to ``out_dtype`` on CUDA, skipping dW when frozen; falls back on hooks/DTensor."""
+    if hidden_states.is_cuda and (spec := _norm_weight_and_eps(norm_mod)) is not None:
+        return fused_rms_norm_cast(hidden_states, spec[0], spec[1], out_dtype)
+    return norm_mod(hidden_states).to(out_dtype)
+
+
+def _message_gate_norm_cast(
+    gate_mod: nn.Module, norm_mod: nn.Module, hidden_states: torch.Tensor, message: torch.Tensor, out_dtype: torch.dtype
+) -> torch.Tensor:
+    """Fused ``norm_mod(gate_mod(hidden_states, message)).to(out_dtype)`` recomputing ``[N, 2H]`` gate logits from
+    rank-64 ``z`` in backward when packed; falls back cleanly otherwise."""
     if (
         hidden_states.is_cuda
-        and isinstance(weight, torch.Tensor)
-        and _is_plain_tensor(weight)
-        and eps is not None
-        and _has_no_hooks(norm_mod)
+        and isinstance(gate_mod, inkling2_loop_modeling.Inkling2LoopMessageGate)
+        and _has_no_hooks(gate_mod)
+        and (w_fm := resolve_packed_fm_weight(gate_mod)) is not None
+        and (norm_spec := _norm_weight_and_eps(norm_mod)) is not None
     ):
-        return fused_rms_norm_cast(hidden_states, weight, eps, out_dtype)
-    return norm_mod(hidden_states).to(out_dtype)
+        z = gate_mod.down_proj(
+            fused_dual_rms_norm_cat(hidden_states, message, gate_mod.norm.eps, gate_mod.down_proj.weight.dtype)
+        )
+        return fused_message_gate_norm_cast(hidden_states, message, z, w_fm, norm_spec[0], norm_spec[1], out_dtype)
+    return _norm_cast(norm_mod, gate_mod(hidden_states, message), out_dtype)
+
+
+def _triple_message_gate_norm_cast(
+    q_gate: nn.Module,
+    k_gate: nn.Module,
+    v_gate: nn.Module,
+    norm_mod: nn.Module,
+    hidden_states: torch.Tensor,
+    q_m: torch.Tensor,
+    k_m: torch.Tensor,
+    v_m: torch.Tensor,
+    out_dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused 3-way Q/K/V message gates + shared ``input_layernorm`` + cast on sliding looped layers."""
+    if (
+        hidden_states.is_cuda
+        and isinstance(q_gate, inkling2_loop_modeling.Inkling2LoopMessageGate)
+        and isinstance(k_gate, inkling2_loop_modeling.Inkling2LoopMessageGate)
+        and isinstance(v_gate, inkling2_loop_modeling.Inkling2LoopMessageGate)
+        and _has_no_hooks(q_gate)
+        and _has_no_hooks(k_gate)
+        and _has_no_hooks(v_gate)
+        and (wq := resolve_packed_fm_weight(q_gate)) is not None
+        and (wk := resolve_packed_fm_weight(k_gate)) is not None
+        and (wv := resolve_packed_fm_weight(v_gate)) is not None
+        and (norm_spec := _norm_weight_and_eps(norm_mod)) is not None
+        and q_gate.norm.eps == k_gate.norm.eps == v_gate.norm.eps
+        and q_gate.down_proj.weight.dtype == k_gate.down_proj.weight.dtype == v_gate.down_proj.weight.dtype
+    ):
+        cat_q, cat_k, cat_v = fused_triple_dual_rms_norm_cat(
+            hidden_states, q_m, k_m, v_m, q_gate.norm.eps, q_gate.down_proj.weight.dtype
+        )
+        z_q = q_gate.down_proj(cat_q)
+        z_k = k_gate.down_proj(cat_k)
+        z_v = v_gate.down_proj(cat_v)
+        return fused_triple_message_gate_norm_cast(
+            hidden_states, q_m, k_m, v_m, z_q, z_k, z_v, wq, wk, wv, norm_spec[0], norm_spec[1], out_dtype
+        )
+    return (
+        _message_gate_norm_cast(q_gate, norm_mod, hidden_states, q_m, out_dtype),
+        _message_gate_norm_cast(k_gate, norm_mod, hidden_states, k_m, out_dtype),
+        _message_gate_norm_cast(v_gate, norm_mod, hidden_states, v_m, out_dtype),
+    )
 
 
 def _gated_output_projection_forward(self, attn_output: torch.Tensor, hidden_states: torch.Tensor) -> torch.Tensor:
     """``self.linear((attn_output.float() * sigmoid(self.gate_proj(hidden_states).float())).to(dtype))``."""
-    return self.linear(fused_sigmoid_mul(attn_output, self.gate_proj(hidden_states)))
+    gate_logits = self.gate_proj(hidden_states)
+    if (
+        type(self.linear) is PeftLoraLinear
+        and _has_no_hooks(self.linear)
+        and (fast := extract_fast_lora_params(self.linear, attn_output)) is not None
+        and fast[1] is None
+    ):
+        base_w, _, lora_a, lora_b, scaling, dropout_p, dropout_training = fast
+        return fused_mul_sigmoid_lora_linear(
+            attn_output, gate_logits, base_w, lora_a, lora_b, scaling, dropout_p, dropout_training
+        )
+    return self.linear(fused_sigmoid_mul(attn_output, gate_logits))
 
 
 def _cached_log_scale_tau(position_ids: torch.Tensor, alpha: float, n_floor: float) -> torch.Tensor:
@@ -260,6 +352,46 @@ def _relative_distance_forward(upstream):
     return get_relative_distance
 
 
+def _apply_rel_bias_after_linear(
+    rel_bias_mod: nn.Module, relative_states: torch.Tensor, position_ids: torch.Tensor
+) -> torch.Tensor:
+    """Apply ``RelativePositionBias`` norm + ``@ proj`` on ``[B, L, H, d_rel]`` (contiguous or row-strided)."""
+    norm = rel_bias_mod.norm
+    if (
+        rel_bias_mod.proj.ndim == 2
+        and relative_states.is_cuda
+        and _is_plain_tensor(relative_states)
+        and relative_states.ndim == 4
+        and relative_states.shape[-1] <= 256
+        and _has_no_hooks(norm)
+        and (not hasattr(norm, "scale") or _is_plain_tensor(norm.scale))
+    ):
+        if isinstance(norm, _SCALED_L2_CLIP_CLASSES):
+            return fused_l2_clip(relative_states, norm.threshold, scale=norm.scale, transpose_out=True) @ rel_bias_mod.proj
+        if isinstance(norm, _L2_CLIP_CLASSES):
+            return fused_l2_clip(relative_states, norm.threshold, transpose_out=True) @ rel_bias_mod.proj
+        if (
+            isinstance(norm, _LOG_SCALED_L2_CLIP_CLASSES)
+            and position_ids is not None
+            and position_ids.ndim == 2
+            and position_ids.shape[0] in (1, relative_states.shape[0])
+            and position_ids.shape[1] == relative_states.shape[1]
+        ):
+            tau = _cached_log_scale_tau(
+                position_ids, norm.log_scale.log_scaling_alpha, norm.log_scale.log_scaling_n_floor
+            )
+            return (
+                fused_l2_clip(
+                    relative_states, norm.l2_clip.threshold, scale=norm.scale, tau=tau, transpose_out=True
+                )
+                @ rel_bias_mod.proj
+            )
+    relative_states = norm(relative_states, position_ids)
+    if rel_bias_mod.proj.ndim == 2:
+        return relative_states.transpose(1, 2).contiguous() @ rel_bias_mod.proj
+    return (relative_states @ rel_bias_mod.proj).transpose(1, 2).contiguous()
+
+
 def _relative_position_bias_forward(upstream):
     """Under ``inkling2_relative_flex``, the contiguous ``[batch, heads, q_len, rel_extent]`` logits in place of the
     dense ``[batch, heads, q_len, kv_len]`` bias the eager path adds."""
@@ -273,42 +405,7 @@ def _relative_position_bias_forward(upstream):
                 relative_distance = positions[:, None] - positions[None, :]
             return upstream(self, hidden_states, relative_distance, position_ids)
         relative_states = self.linear(hidden_states).view(*hidden_states.shape[:-1], self.num_heads, -1)
-        norm = self.norm
-        if (
-            self.proj.ndim == 2
-            and relative_states.is_cuda
-            and _is_plain_tensor(relative_states)
-            and relative_states.ndim == 4
-            and relative_states.shape[-1] <= 256
-            and _has_no_hooks(norm)
-            and (not hasattr(norm, "scale") or _is_plain_tensor(norm.scale))
-        ):
-            if isinstance(norm, _SCALED_L2_CLIP_CLASSES):
-                # Fuse L2Clip with the [B, L, H, d_rel] -> [B, H, L, d_rel] transpose so @ self.proj emits contiguous
-                # [B, H, L, rel_extent] with no 1024-wide strided copy in forward or backward.
-                return fused_l2_clip(relative_states, norm.threshold, scale=norm.scale, transpose_out=True) @ self.proj
-            if isinstance(norm, _L2_CLIP_CLASSES):
-                return fused_l2_clip(relative_states, norm.threshold, transpose_out=True) @ self.proj
-            if (
-                isinstance(norm, _LOG_SCALED_L2_CLIP_CLASSES)
-                and position_ids is not None
-                and position_ids.ndim == 2
-                and position_ids.shape[0] in (1, relative_states.shape[0])
-                and position_ids.shape[1] == relative_states.shape[1]
-            ):
-                tau = _cached_log_scale_tau(
-                    position_ids, norm.log_scale.log_scaling_alpha, norm.log_scale.log_scaling_n_floor
-                )
-                return (
-                    fused_l2_clip(
-                        relative_states, norm.l2_clip.threshold, scale=norm.scale, tau=tau, transpose_out=True
-                    )
-                    @ self.proj
-                )
-        relative_states = norm(relative_states, position_ids)
-        if self.proj.ndim == 2:
-            return relative_states.transpose(1, 2).contiguous() @ self.proj
-        return (relative_states @ self.proj).transpose(1, 2).contiguous()
+        return _apply_rel_bias_after_linear(self, relative_states, position_ids)
 
     return forward
 
@@ -328,16 +425,14 @@ _UNWEIGHTED_RMS_NORM_CLASSES = (
 )
 
 
-def _query_projection_forward(self, hidden_states: torch.Tensor, position_ids: torch.Tensor) -> torch.Tensor:
-    """Project queries and fuse L2Clip (+ optional log-scale) with the ``[B, L, H, D] -> [B, H, L, D]`` transpose."""
-    states = self.linear(hidden_states)
-    states = states.view(*states.shape[:-1], -1, self.head_dim)
-    norm = self.norm
+def _apply_query_norm(q_proj_mod: nn.Module, states: torch.Tensor, position_ids: torch.Tensor) -> torch.Tensor:
+    """Apply ``QueryProjection``'s norm + ``[B, L, H, D] -> [B, H, L, D]`` transpose (contiguous or row-strided)."""
+    norm = q_proj_mod.norm
     if (
         states.is_cuda
         and _is_plain_tensor(states)
         and states.ndim == 4
-        and self.head_dim <= 256
+        and q_proj_mod.head_dim <= 256
         and _has_no_hooks(norm)
         and (not hasattr(norm, "scale") or _is_plain_tensor(norm.scale))
     ):
@@ -357,25 +452,242 @@ def _query_projection_forward(self, hidden_states: torch.Tensor, position_ids: t
     return norm(states, position_ids).transpose(1, 2)
 
 
+def _query_projection_forward(self, hidden_states: torch.Tensor, position_ids: torch.Tensor) -> torch.Tensor:
+    """Project queries and fuse L2Clip (+ optional log-scale) with the ``[B, L, H, D] -> [B, H, L, D]`` transpose."""
+    states = self.linear(hidden_states)
+    states = states.view(*states.shape[:-1], -1, self.head_dim)
+    return _apply_query_norm(self, states, position_ids)
+
+
+def _apply_kv_norm_bhld(kv_mod: nn.Module, states: torch.Tensor) -> torch.Tensor:
+    """Apply K's ``L2Clip`` or V's ``UnweightedRMSNorm`` fused with ``[B, L, H, D] -> [B, H, L, D]`` transpose."""
+    states = states.view(*states.shape[:-1], -1, kv_mod.head_dim)
+    norm = kv_mod.norm
+    if states.ndim == 4 and _is_plain_tensor(states) and kv_mod.head_dim <= 256 and _has_no_hooks(norm):
+        if isinstance(norm, _L2_CLIP_CLASSES):
+            return fused_l2_clip(states, norm.threshold, transpose_out=True)
+        if isinstance(norm, _UNWEIGHTED_RMS_NORM_CLASSES):
+            return fused_unweighted_rms_norm_bhld(states, norm.eps)
+    return norm(states).transpose(1, 2)
+
+
 def _key_value_projection_forward(upstream):
-    """Project keys/values through linear + short-conv and fuse K's L2Clip or V's RMSNorm with the BHLD transpose."""
+    """Project keys/values through linear + short-conv (packing linear + dynamic conv weight_proj on full layers) and
+    fuse K's L2Clip or V's RMSNorm with the BHLD transpose."""
 
     @takes_legacy_cache_names
     def forward(self, hidden_states: torch.Tensor, cache=None, conv_mask=None, cache_offset: int = 0, **kwargs):
         if not hidden_states.is_cuda:
             return upstream(self, hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs)
+        packed_kv = getattr(self, PACKED_KV_DYN_ATTR, None)
+        if (
+            packed_kv is not None
+            and cache is None
+            and conv_mask is None
+            and kwargs.get("seq_idx") is None
+            and _has_no_hooks(self.sconv)
+            and self.sconv.conv_kernel_size == 4
+            and _is_plain_tensor(self.sconv.static_weight)
+        ):
+            resolved = resolve_packed_group_call(packed_kv, (self.linear, self.sconv.weight_proj), hidden_states)
+            if resolved is not None:
+                lora_indices, scalings, dropout_ps, dropout_trainings, lora_weights = resolved
+                packed_out = fused_shared_input_lora_packed(
+                    hidden_states,
+                    packed_kv.weight,
+                    packed_kv.slices,
+                    lora_indices,
+                    scalings,
+                    dropout_ps,
+                    dropout_trainings,
+                    *lora_weights,
+                )
+                states_raw, dyn_raw = packed_out.split(packed_kv.widths, dim=-1)
+                batch_size, seq_len, _ = hidden_states.shape
+                if states_raw.shape[-1] % self.sconv.num_heads == 0 and (
+                    states_raw.shape[-1] // self.sconv.num_heads
+                ) <= 256:
+                    taps = _layer_crossing_taps(self.sconv, hidden_states)
+                    doc_pos = self.sconv.document_positions if taps else None
+                    dyn_weights = dyn_raw.contiguous().view(batch_size, seq_len, self.sconv.num_heads, 4)
+                    states = fused_dynamic_short_conv_k4(
+                        states_raw, self.sconv.static_weight, dyn_weights, self.sconv.num_heads, doc_positions=doc_pos
+                    )
+                    return _apply_kv_norm_bhld(self, states)
         states = self.linear(hidden_states)
         states = self.sconv(
             states, hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs
         )
-        states = states.view(*states.shape[:-1], -1, self.head_dim)
-        norm = self.norm
-        if states.ndim == 4 and _is_plain_tensor(states) and self.head_dim <= 256 and _has_no_hooks(norm):
-            if isinstance(norm, _L2_CLIP_CLASSES):
-                return fused_l2_clip(states, norm.threshold, transpose_out=True)
-            if isinstance(norm, _UNWEIGHTED_RMS_NORM_CLASSES):
-                return fused_unweighted_rms_norm_bhld(states, norm.eps)
-        return norm(states).transpose(1, 2)
+        return _apply_kv_norm_bhld(self, states)
+
+    return forward
+
+
+def _attention_forward(upstream, *, is_full: bool):
+    """Run packed shared-input attention projections (6-way ``Q+R+gate+sink+K+V`` when sliding inputs alias, else
+    4-way ``Q+R+gate+sink``) and fused ``x * sigmoid(gate) + o_proj`` LoRA; falls back transparently to ``upstream``."""
+
+    @takes_legacy_cache_names
+    @functools.wraps(upstream)
+    def forward(self, *args, **kwargs):
+        if args or kwargs.get("cache") is not None or kwargs.get("output_attentions", False):
+            return upstream(self, *args, **kwargs)
+        hidden_states = kwargs.get("hidden_states")
+        relative_distance = kwargs.get("relative_distance")
+        position_ids = kwargs.get("position_ids")
+        if (
+            hidden_states is None
+            or relative_distance is None
+            or position_ids is None
+            or not hidden_states.is_cuda
+            or not getattr(self.relative_position_bias, "emits_compact_logits", False)
+            or relative_distance.shape[-2] != relative_distance.shape[-1]
+            or not _has_no_hooks(self.q_proj)
+            or not _has_no_hooks(self.relative_position_bias)
+            or not _has_no_hooks(self.o_proj)
+            or not _has_no_hooks(self.sink_proj)
+        ):
+            return upstream(self, *args, **kwargs)
+
+        key_hidden_states = kwargs.get("key_hidden_states")
+        value_hidden_states = kwargs.get("value_hidden_states")
+        if key_hidden_states is None:
+            key_hidden_states = hidden_states
+        if value_hidden_states is None:
+            value_hidden_states = hidden_states
+
+        shared_kv = (
+            not is_full
+            and key_hidden_states is hidden_states
+            and value_hidden_states is hidden_states
+            and _has_no_hooks(self.k_proj)
+            and _has_no_hooks(self.v_proj)
+        )
+        packed_q6 = getattr(self, PACKED_Q6_ATTR, None) if shared_kv else None
+        packed_q4 = getattr(self, PACKED_Q4_ATTR, None)
+        q4_mods = (
+            self.q_proj.linear,
+            self.relative_position_bias.linear,
+            self.o_proj.gate_proj,
+            self.sink_proj,
+        )
+
+        use_q6 = False
+        group = None
+        resolved = None
+        if packed_q6 is not None:
+            q6_mods = (*q4_mods, self.k_proj.linear, self.v_proj.linear)
+            # Match upstream dropout RNG order: q_proj -> k_proj -> v_proj -> relative_position_bias -> gate -> sink.
+            resolved = resolve_packed_group_call(
+                packed_q6, q6_mods, hidden_states, lora_eval_order=(0, 4, 5, 1, 2, 3)
+            )
+            if resolved is not None:
+                group = packed_q6
+                use_q6 = True
+        if resolved is None and packed_q4 is not None:
+            # Under active dropout, K/V run between Q and rel_bias upstream, so skip 4-way reordering if dropout is on.
+            resolved = resolve_packed_group_call(
+                packed_q4, q4_mods, hidden_states, allow_active_dropout=False
+            )
+            if resolved is not None:
+                group = packed_q4
+        if resolved is None or group is None:
+            return upstream(self, *args, **kwargs)
+
+        lora_indices, scalings, dropout_ps, dropout_trainings, lora_weights = resolved
+        packed_out = fused_shared_input_lora_packed(
+            hidden_states,
+            group.weight,
+            group.slices,
+            lora_indices,
+            scalings,
+            dropout_ps,
+            dropout_trainings,
+            *lora_weights,
+        )
+        parts = packed_out.split(group.widths, dim=-1)
+        q_raw, rel_raw, gate_logits, sinks_raw = parts[0], parts[1], parts[2], parts[3]
+
+        input_shape = hidden_states.shape[:-1]
+        conv_mask = kwargs.get("conv_mask")
+        cache_offset = kwargs.get("cache_offset", 0)
+        extra_kwargs = {
+            k: v
+            for k, v in kwargs.items()
+            if k
+            not in (
+                "hidden_states",
+                "key_hidden_states",
+                "value_hidden_states",
+                "attention_mask",
+                "relative_distance",
+                "conv_mask",
+                "cache",
+                "cache_offset",
+            )
+        }
+
+        query_states = _apply_query_norm(
+            self.q_proj, q_raw.unflatten(-1, (self.num_heads, self.head_dim)), position_ids
+        )
+        if use_q6:
+            k_raw, v_raw = parts[4], parts[5]
+            k_conv = self.k_proj.sconv(
+                k_raw, key_hidden_states, cache=None, conv_mask=conv_mask, cache_offset=cache_offset, **extra_kwargs
+            )
+            v_conv = self.v_proj.sconv(
+                v_raw, value_hidden_states, cache=None, conv_mask=conv_mask, cache_offset=cache_offset, **extra_kwargs
+            )
+            key_states = _apply_kv_norm_bhld(self.k_proj, k_conv)
+            value_states = _apply_kv_norm_bhld(self.v_proj, v_conv)
+        else:
+            key_states = self.k_proj(
+                key_hidden_states, cache=None, conv_mask=conv_mask, cache_offset=cache_offset, **extra_kwargs
+            )
+            value_states = self.v_proj(
+                value_hidden_states, cache=None, conv_mask=conv_mask, cache_offset=cache_offset, **extra_kwargs
+            )
+
+        d_rel = rel_raw.shape[-1] // self.num_heads
+        position_bias = _apply_rel_bias_after_linear(
+            self.relative_position_bias, rel_raw.unflatten(-1, (self.num_heads, d_rel)), position_ids
+        )
+        sinks = sinks_raw.transpose(1, 2).unsqueeze(-1)
+
+        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, inkling2_modeling.eager_attention_forward
+        )
+        attn_output, attn_weights = attention_interface(
+            self,
+            query_states,
+            key_states,
+            value_states,
+            kwargs.get("attention_mask"),
+            dropout=0.0 if not self.training else self.attention_dropout,
+            scaling=self.scaling,
+            sliding_window=self.sliding_window,
+            position_bias=position_bias,
+            sinks=sinks,
+            **extra_kwargs,
+        )
+
+        attn_output = attn_output.reshape(*input_shape, -1)
+        if not attn_output.is_contiguous():
+            attn_output = attn_output.contiguous()
+        o_linear = self.o_proj.linear
+        if (
+            type(o_linear) is PeftLoraLinear
+            and _has_no_hooks(o_linear)
+            and (fast := extract_fast_lora_params(o_linear, attn_output)) is not None
+            and fast[1] is None
+        ):
+            base_w, _, lora_a, lora_b, scaling, dropout_p, dropout_training = fast
+            attn_output = fused_mul_sigmoid_lora_linear(
+                attn_output, gate_logits, base_w, lora_a, lora_b, scaling, dropout_p, dropout_training
+            )
+        else:
+            attn_output = o_linear(fused_sigmoid_mul(attn_output, gate_logits))
+        return attn_output, attn_weights
 
     return forward
 
@@ -450,13 +762,17 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
                     q_h, k_h, v_h = self.attention_input(block_states, hidden_states)
                 if messages is not None:
                     q_m, k_m, v_m, mlp_message = messages.unbind(-2)
-                    q_h = self.q_message_gate(q_h, q_m)
-                    k_h = self.k_message_gate(k_h, k_m)
-                    v_h = self.v_message_gate(v_h, v_m)
+                    q_in = _message_gate_norm_cast(self.q_message_gate, self.q_input_layernorm, q_h, q_m, dtype)
+                    k_in = _message_gate_norm_cast(self.k_message_gate, self.k_input_layernorm, k_h, k_m, dtype)
+                    v_in = _message_gate_norm_cast(self.v_message_gate, self.v_input_layernorm, v_h, v_m, dtype)
+                else:
+                    q_in = _norm_cast(self.q_input_layernorm, q_h, dtype)
+                    k_in = _norm_cast(self.k_input_layernorm, k_h, dtype)
+                    v_in = _norm_cast(self.v_input_layernorm, v_h, dtype)
                 attn_kwargs = {
-                    "hidden_states": _norm_cast(self.q_input_layernorm, q_h, dtype),
-                    "key_hidden_states": _norm_cast(self.k_input_layernorm, k_h, dtype),
-                    "value_hidden_states": _norm_cast(self.v_input_layernorm, v_h, dtype),
+                    "hidden_states": q_in,
+                    "key_hidden_states": k_in,
+                    "value_hidden_states": v_in,
                     "attention_mask": attention_mask,
                     "relative_distance": relative_distance,
                     **conv_kwargs,
@@ -477,16 +793,21 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
                         attn_kwargs["value_hidden_states"] = normed
                 else:
                     q_m, k_m, v_m, mlp_message = messages.unbind(-2)
+                    q_in, k_in, v_in = _triple_message_gate_norm_cast(
+                        self.q_message_gate,
+                        self.k_message_gate,
+                        self.v_message_gate,
+                        self.input_layernorm,
+                        hidden_states,
+                        q_m,
+                        k_m,
+                        v_m,
+                        dtype,
+                    )
                     attn_kwargs = {
-                        "hidden_states": _norm_cast(
-                            self.input_layernorm, self.q_message_gate(hidden_states, q_m), dtype
-                        ),
-                        "key_hidden_states": _norm_cast(
-                            self.input_layernorm, self.k_message_gate(hidden_states, k_m), dtype
-                        ),
-                        "value_hidden_states": _norm_cast(
-                            self.input_layernorm, self.v_message_gate(hidden_states, v_m), dtype
-                        ),
+                        "hidden_states": q_in,
+                        "key_hidden_states": k_in,
+                        "value_hidden_states": v_in,
                         "attention_mask": attention_mask,
                         "relative_distance": relative_distance,
                         **conv_kwargs,
@@ -503,8 +824,12 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
 
             hidden_states = self.mlp_input(block_states, hidden_states)[0]
             if messages is not None:
-                hidden_states = self.mlp_message_gate(hidden_states, mlp_message)
-            hidden_states = self.mlp(_norm_cast(self.post_attention_layernorm, hidden_states, dtype))
+                mlp_in = _message_gate_norm_cast(
+                    self.mlp_message_gate, self.post_attention_layernorm, hidden_states, mlp_message, dtype
+                )
+            else:
+                mlp_in = _norm_cast(self.post_attention_layernorm, hidden_states, dtype)
+            hidden_states = self.mlp(mlp_in)
             hidden_states = self.post_mlp_convolution(hidden_states, **conv_kwargs)
             return fused_add_cast(residual, hidden_states, dtype)
         finally:
@@ -782,6 +1107,8 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     _record_and_patch(
         cls("DynamicShortConvolution"), _dynamic_short_convolution_forward(upstream["dynamic_short_convolution"])
     )
+    _record_and_patch(cls("SlidingAttention"), _attention_forward(cls("SlidingAttention").forward, is_full=False))
+    _record_and_patch(cls("FullAttention"), _attention_forward(cls("FullAttention").forward, is_full=True))
     for name in decoder_layers:
         layer = cls(name)
         is_loop = "Loop" in name

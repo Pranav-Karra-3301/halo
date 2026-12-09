@@ -14,7 +14,16 @@ _INV_SQRT_5 = tl.constexpr(5.0**-0.5)
 _INV_SQRT_9 = tl.constexpr(1.0 / 3.0)
 
 
-@triton.jit(do_not_specialize=["n_bt", "seq_len", "n_t_tiles"])
+def _as_bt_strided_3d(x: torch.Tensor) -> tuple[torch.Tensor, int]:
+    """Keep row-strided ``[B, L, C]`` views (e.g. slices of packed KV projections) without copying."""
+    batch, seq_len, channels = x.shape
+    if (channels <= 1 or x.stride(2) == 1) and (batch <= 1 or x.stride(0) == seq_len * x.stride(1)):
+        return x, x.stride(1)
+    x_c = x.contiguous()
+    return x_c, channels
+
+
+@triton.jit(do_not_specialize=["n_bt", "seq_len", "n_t_tiles", "x_stride_t"])
 def _static_sconv_k4_fwd_kernel(
     x_ptr,
     w_ptr,
@@ -24,6 +33,7 @@ def _static_sconv_k4_fwd_kernel(
     seq_len,
     n_t_tiles,
     channels,
+    x_stride_t,
     HAS_POS: tl.constexpr,
     BLOCK_T: tl.constexpr,
     BLOCK_C: tl.constexpr,
@@ -48,35 +58,36 @@ def _static_sconv_k4_fwd_kernel(
     offs_t = t0 + tl.arange(0, BLOCK_T)
     mask_t = offs_t < seq_len
     reach = tl.minimum(offs_t, tl.load(pos_ptr + offs_t, mask=mask_t, other=0)) if HAS_POS else offs_t
-    batch_base = b * seq_len * channels
+    x_batch_base = b * seq_len * x_stride_t
+    y_batch_base = b * seq_len * channels
 
     x0 = tl.load(
-        x_ptr + batch_base + offs_t[:, None] * channels + offs_c[None, :],
+        x_ptr + x_batch_base + offs_t[:, None] * x_stride_t + offs_c[None, :],
         mask=mask_t[:, None] & mask_c[None, :],
         other=0.0,
     ).to(tl.float32)
     t_m1 = offs_t - 1
     x1 = tl.load(
-        x_ptr + batch_base + t_m1[:, None] * channels + offs_c[None, :],
+        x_ptr + x_batch_base + t_m1[:, None] * x_stride_t + offs_c[None, :],
         mask=((reach >= 1) & mask_t)[:, None] & mask_c[None, :],
         other=0.0,
     ).to(tl.float32)
     t_m2 = offs_t - 2
     x2 = tl.load(
-        x_ptr + batch_base + t_m2[:, None] * channels + offs_c[None, :],
+        x_ptr + x_batch_base + t_m2[:, None] * x_stride_t + offs_c[None, :],
         mask=((reach >= 2) & mask_t)[:, None] & mask_c[None, :],
         other=0.0,
     ).to(tl.float32)
     t_m3 = offs_t - 3
     x3 = tl.load(
-        x_ptr + batch_base + t_m3[:, None] * channels + offs_c[None, :],
+        x_ptr + x_batch_base + t_m3[:, None] * x_stride_t + offs_c[None, :],
         mask=((reach >= 3) & mask_t)[:, None] & mask_c[None, :],
         other=0.0,
     ).to(tl.float32)
 
     y = ((1.0 + w3[None, :]) * x0 + w2[None, :] * x1 + w1[None, :] * x2 + w0[None, :] * x3) * _INV_SQRT_5
     tl.store(
-        y_ptr + batch_base + offs_t[:, None] * channels + offs_c[None, :], y, mask=mask_t[:, None] & mask_c[None, :]
+        y_ptr + y_batch_base + offs_t[:, None] * channels + offs_c[None, :], y, mask=mask_t[:, None] & mask_c[None, :]
     )
 
 
@@ -153,7 +164,7 @@ def _static_sconv_k4_bwd_dx_kernel(
     )
 
 
-@triton.jit(do_not_specialize=["batch", "seq_len", "chunk_size"])
+@triton.jit(do_not_specialize=["batch", "seq_len", "chunk_size", "x_stride_t"])
 def _static_sconv_k4_bwd_dw_kernel(
     x_ptr,
     dy_ptr,
@@ -163,6 +174,7 @@ def _static_sconv_k4_bwd_dw_kernel(
     seq_len,
     chunk_size,
     channels,
+    x_stride_t,
     HAS_POS: tl.constexpr,
     BLOCK_C: tl.constexpr,
 ):
@@ -185,17 +197,18 @@ def _static_sconv_k4_bwd_dw_kernel(
         t = idx - b * seq_len
         reach = tl.minimum(t, tl.load(pos_ptr + t)) if HAS_POS else t
         base = b * seq_len * channels
+        x_base = b * seq_len * x_stride_t
         dy = tl.load(dy_ptr + base + t * channels + offs_c, mask=mask_c, other=0.0).to(tl.float32)
-        x0 = tl.load(x_ptr + base + t * channels + offs_c, mask=mask_c, other=0.0).to(tl.float32)
+        x0 = tl.load(x_ptr + x_base + t * x_stride_t + offs_c, mask=mask_c, other=0.0).to(tl.float32)
         a3 += dy * x0
         if reach >= 1:
-            x1 = tl.load(x_ptr + base + (t - 1) * channels + offs_c, mask=mask_c, other=0.0).to(tl.float32)
+            x1 = tl.load(x_ptr + x_base + (t - 1) * x_stride_t + offs_c, mask=mask_c, other=0.0).to(tl.float32)
             a2 += dy * x1
         if reach >= 2:
-            x2 = tl.load(x_ptr + base + (t - 2) * channels + offs_c, mask=mask_c, other=0.0).to(tl.float32)
+            x2 = tl.load(x_ptr + x_base + (t - 2) * x_stride_t + offs_c, mask=mask_c, other=0.0).to(tl.float32)
             a1 += dy * x2
         if reach >= 3:
-            x3 = tl.load(x_ptr + base + (t - 3) * channels + offs_c, mask=mask_c, other=0.0).to(tl.float32)
+            x3 = tl.load(x_ptr + x_base + (t - 3) * x_stride_t + offs_c, mask=mask_c, other=0.0).to(tl.float32)
             a0 += dy * x3
 
     out_base = split_id * channels * 4
@@ -219,12 +232,12 @@ def _normalize_doc_positions(doc_positions: torch.Tensor | None, batch: int, seq
 class _FusedStaticShortConvK4(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, weight: torch.Tensor, doc_positions: torch.Tensor | None) -> torch.Tensor:
-        x_c = x if x.is_contiguous() else x.contiguous()
+        x_c, x_stride_t = _as_bt_strided_3d(x)
         w_c = weight if weight.is_contiguous() else weight.contiguous()
         batch, seq_len, channels = x_c.shape
         pos_c = _normalize_doc_positions(doc_positions, batch, seq_len)
         has_pos = pos_c is not None
-        y = torch.empty_like(x_c)
+        y = torch.empty(x_c.shape, device=x_c.device, dtype=x_c.dtype)
         if batch * seq_len > 0:
             block_t, block_c = 64, 64
             n_t_tiles = triton.cdiv(seq_len, block_t)
@@ -238,12 +251,14 @@ class _FusedStaticShortConvK4(torch.autograd.Function):
                 seq_len,
                 n_t_tiles,
                 channels,
+                x_stride_t,
                 HAS_POS=has_pos,
                 BLOCK_T=block_t,
                 BLOCK_C=block_c,
             )
         # Skip saving ``x`` when the conv weight is frozen (LoRA).
         ctx.save_for_backward(w_c, x_c if weight.requires_grad else None, pos_c)
+        ctx.x_stride_t = x_stride_t
         return y
 
     @staticmethod
@@ -290,6 +305,7 @@ class _FusedStaticShortConvK4(torch.autograd.Function):
                     seq_len,
                     chunk_size,
                     channels,
+                    ctx.x_stride_t,
                     HAS_POS=has_pos,
                     BLOCK_C=64,
                 )

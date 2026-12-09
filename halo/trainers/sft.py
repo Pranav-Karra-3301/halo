@@ -12,12 +12,18 @@ from typing import ClassVar
 
 import datasets
 import torch
+from accelerate.data_loader import DataLoaderShard
+from accelerate.utils import send_to_device
 from liger_kernel.transformers.model.output_classes import LigerMoeCausalLMOutputWithPast
 from torch.distributed.tensor import DTensor
 from transformers import Trainer
 from trl import SFTTrainer
 from trl.trainer.utils import entropy_from_logits
 
+from halo.callbacks.gradient_checkpointing_plan import (
+    GradientCheckpointingPlanCallback,
+    build_single_gpu_adaptive_checkpointing_callback,
+)
 from halo.distributed.context_parallel.sequence_chunks import cp_local_targets, cp_shift_against_full_labels
 from halo.distributed.expert_parallel.deepep.capacity import bump_forward_generation
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
@@ -25,9 +31,12 @@ from halo.model_loading.liger.cross_entropy import FusedHeadLossUnavailable, fus
 from halo.model_loading.liger.dispatch import LIGER_APPLIED_CONFIG_ATTR, fused_loss_applied
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
+from halo.models.backbone_graph import BackboneGraphRunner
+from halo.models.families.inkling2_packing import install_packed_inkling2_projections
 from halo.models.introspection.config_access import get_config_field
 from halo.models.introspection.module_tree import hidden_state_backbone
 from halo.models.introspection.unwrapping import base_transformers_model
+from halo.models.lora_fast_linear import install_fused_lora_linear
 from halo.models.moe.balancing import expert_load_token_weights
 from halo.models.moe.config_fields import require_router_aux_loss_coef
 from halo.models.mtp.acceptance import MTP_ACCEPTANCE_GREEDY, MTP_ACCEPTANCE_TV, MTP_SCORED_POSITIONS, MTP_TOP1
@@ -52,6 +61,92 @@ _FUSED_HEAD_DISQUALIFYING_INPUTS = (
     "output_attentions",
 )
 _FUSED_HEAD_NON_BACKBONE_KEYS = frozenset({"labels", "num_items_in_batch", "return_loss"})
+_MULTIMODAL_INPUT_KEYS = ("pixel_values", "pixel_values_videos", "mm_encoder_outputs", "image_grid_thw", "video_grid_thw")
+_VALID_TOKEN_IDX_ATTR = "_halo_valid_token_idx"
+_BATCH_STATIC_META_ATTR = "_halo_batch_static_meta"
+
+
+def _extract_cpu_batch_meta(inputs) -> tuple[bool | None, bool, torch.Tensor | None, int]:
+    """Extract all-attended flag, sequential-position flag, and shifted valid-target indices on CPU before H2D
+    transfer so the GPU step avoids per-step ``torch.nonzero`` and mask-check host syncs."""
+    if not isinstance(inputs, dict):
+        return None, False, None, 0
+    all_attended: bool | None = None
+    mask = inputs.get("attention_mask")
+    if mask is None:
+        all_attended = True
+    elif isinstance(mask, torch.Tensor) and mask.device.type == "cpu" and mask.ndim == 2:
+        all_attended = bool(mask.all())
+
+    sequential_positions = False
+    pos = inputs.get("position_ids")
+    input_ids = inputs.get("input_ids")
+    if pos is None:
+        sequential_positions = isinstance(input_ids, torch.Tensor) and input_ids.ndim == 2
+    elif isinstance(pos, torch.Tensor) and pos.device.type == "cpu" and pos.ndim == 2:
+        expected = torch.arange(pos.shape[1], dtype=pos.dtype).unsqueeze(0)
+        sequential_positions = bool((pos == expected).all())
+
+    valid_idx_cpu: torch.Tensor | None = None
+    shifted_len = 0
+    cpu_labels = inputs.get("labels")
+    if (
+        isinstance(cpu_labels, torch.Tensor)
+        and cpu_labels.device.type == "cpu"
+        and cpu_labels.ndim == 2
+        and cpu_labels.shape[1] >= 2
+    ):
+        shifted = cpu_labels[:, 1:].reshape(-1)
+        shifted_len = int(shifted.numel())
+        valid_idx_cpu = torch.nonzero(shifted != LABEL_IGNORE_INDEX, as_tuple=False).reshape(-1)
+    return all_attended, sequential_positions, valid_idx_cpu, shifted_len
+
+
+def _attach_cuda_batch_meta(
+    prepared,
+    all_attended: bool | None,
+    sequential_positions: bool,
+    valid_idx_cpu: torch.Tensor | None,
+    shifted_len: int,
+) -> None:
+    if not isinstance(prepared, dict):
+        return
+    cuda_ids = prepared.get("input_ids")
+    if all_attended is not None and isinstance(cuda_ids, torch.Tensor) and cuda_ids.is_cuda and not cuda_ids.is_inference():
+        setattr(cuda_ids, _BATCH_STATIC_META_ATTR, (cuda_ids._version, all_attended, sequential_positions))
+    if valid_idx_cpu is not None:
+        cuda_labels = prepared.get("labels")
+        if isinstance(cuda_labels, torch.Tensor) and cuda_labels.is_cuda and not cuda_labels.is_inference():
+            valid_idx_cuda = valid_idx_cpu.to(device=cuda_labels.device, non_blocking=True)
+            setattr(
+                cuda_labels,
+                _VALID_TOKEN_IDX_ATTR,
+                (cuda_labels._version, valid_idx_cuda, int(valid_idx_cpu.numel()), shifted_len),
+            )
+
+
+class _CpuMetaDataLoader:
+    """Wrap an Accelerate ``DataLoaderShard`` on single-GPU CUDA so CPU-side mask, position, and label compaction
+    metadata is extracted before ``send_to_device`` without altering batch dict keys."""
+
+    def __init__(self, loader: DataLoaderShard):
+        self._loader = loader
+        self._target_device = loader.device
+        self._non_blocking = bool(getattr(loader, "_non_blocking", False))
+        loader.device = None
+
+    def __iter__(self):
+        for batch in self._loader:
+            all_attended, seq_pos, valid_idx_cpu, shifted_len = _extract_cpu_batch_meta(batch)
+            cuda_batch = send_to_device(batch, self._target_device, non_blocking=self._non_blocking)
+            _attach_cuda_batch_meta(cuda_batch, all_attended, seq_pos, valid_idx_cpu, shifted_len)
+            yield cuda_batch
+
+    def __len__(self):
+        return len(self._loader)
+
+    def __getattr__(self, name: str):
+        return getattr(self._loader, name)
 
 
 class _SynthesizedLigerConfig(dict):
@@ -248,6 +343,86 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         self._sft_fused_head_active_logged: set[int] = set()
         self._sft_fused_head_miss_logged: set[tuple[int, str]] = set()
         self._sft_flce_explicitly_disabled = explicit_flce_off
+        self._adaptive_gc_callback = None
+        self._backbone_graph_runner: BackboneGraphRunner | None = None
+
+        pc = self.parallelism_config
+        has_accelerator = getattr(self, "accelerator", None) is not None
+        fsdp_or_ddp = (
+            getattr(self, "_fsdp_wrapped", False)
+            or getattr(self, "_accelerate_manages_fsdp", False)
+            or getattr(self, "_accelerate_manages_ddp", False)
+        )
+        single_gpu_plain = (
+            has_accelerator
+            and getattr(pc, "world_size", None) == 1
+            and not fsdp_or_ddp
+            and not getattr(pc, "is_tp_mode", False)
+            and not getattr(pc, "is_cp_mode", False)
+            and not getattr(pc, "is_pp_mode", False)
+        )
+        if has_accelerator and not fsdp_or_ddp and not getattr(pc, "is_tp_mode", False):
+            install_fused_lora_linear(self.model)
+            install_packed_inkling2_projections(self.model)
+        if single_gpu_plain:
+            self._install_single_gpu_dataloader_meta()
+            self._install_adaptive_single_gpu_gc()
+            self._backbone_graph_runner = BackboneGraphRunner()
+
+    def _install_single_gpu_dataloader_meta(self) -> None:
+        """Intercept single-GPU Accelerate ``prepare_data_loader`` so CPU-side attention-mask, position, and
+        completion-label compaction metadata is stamped before H2D transfer."""
+        if getattr(self.accelerator, "_halo_cpu_meta_dl", False):
+            return
+        orig_prepare_dl = self.accelerator.prepare_data_loader
+
+        def prepare_data_loader(data_loader, device_placement=None, slice_fn_for_dispatch=None):
+            prepared = orig_prepare_dl(
+                data_loader, device_placement=device_placement, slice_fn_for_dispatch=slice_fn_for_dispatch
+            )
+            if (
+                isinstance(prepared, DataLoaderShard)
+                and isinstance(getattr(prepared, "device", None), torch.device)
+                and prepared.device.type == "cuda"
+            ):
+                return _CpuMetaDataLoader(prepared)
+            return prepared
+
+        self.accelerator.prepare_data_loader = prepare_data_loader
+        self.accelerator._halo_cpu_meta_dl = True
+
+    def _prepare_inputs(self, inputs):
+        all_attended, seq_pos, valid_idx_cpu, shifted_len = _extract_cpu_batch_meta(inputs)
+        prepared = super()._prepare_inputs(inputs)
+        _attach_cuda_batch_meta(prepared, all_attended, seq_pos, valid_idx_cpu, shifted_len)
+        return prepared
+
+    def _install_adaptive_single_gpu_gc(self) -> None:
+        if any(isinstance(cb, GradientCheckpointingPlanCallback) for cb in self.callback_handler.callbacks):
+            return
+        cb = build_single_gpu_adaptive_checkpointing_callback(
+            self.args, self.model, self.parallelism_config, type(self)
+        )
+        if cb is not None:
+            self._adaptive_gc_callback = cb
+            self.add_callback(cb)
+
+    def training_step(self, model, inputs, num_items_in_batch=None):
+        try:
+            return super().training_step(model, inputs, num_items_in_batch)
+        except torch.OutOfMemoryError:
+            adaptive_gc = getattr(self, "_adaptive_gc_callback", None)
+            if (
+                adaptive_gc is not None
+                and self.args.gradient_accumulation_steps == 1
+                and adaptive_gc.backoff_after_oom(model)
+            ):
+                if self._backbone_graph_runner is not None:
+                    self._backbone_graph_runner.disable()
+                model.zero_grad(set_to_none=True)
+                torch.cuda.empty_cache()
+                return super().training_step(model, inputs, num_items_in_batch)
+            raise
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Under CP, the wrapper's loss on this rank's chunk. Metrics are recorded for the once-per-log flush, where
@@ -261,6 +436,11 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             self._pad_to_cp_multiple(inputs)
         # Set aside: HF pops the labels under a label smoother or a compute_loss_func.
         labels = inputs.get("labels")
+        adaptive_gc = getattr(self, "_adaptive_gc_callback", None)
+        if adaptive_gc is not None and any(inputs.get(k) is not None for k in _MULTIMODAL_INPUT_KEYS):
+            adaptive_gc.mark_multimodal(model)
+            if self._backbone_graph_runner is not None:
+                self._backbone_graph_runner.invalidate()
         if cp_shard is not None:
             # No num_items_in_batch: per-token loss scaling is wrong under CP.
             loss, outputs = Trainer.compute_loss(self, model, inputs, return_outputs=True)
@@ -438,29 +618,76 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         backbone_inputs = {k: v for k, v in inputs.items() if k not in _FUSED_HEAD_NON_BACKBONE_KEYS}
         backbone_inputs["use_cache"] = False
         use_num_items = num_items_in_batch is not None and getattr(self, "model_accepts_loss_kwargs", False)
+        adaptive_gc = getattr(self, "_adaptive_gc_callback", None)
+        gc_settled = adaptive_gc is None or adaptive_gc.checkpointed_calls is not None
+        graph_runner = getattr(self, "_backbone_graph_runner", None) if model.training else None
+
+        input_ids = inputs.get("input_ids")
+        static_meta = getattr(input_ids, _BATCH_STATIC_META_ATTR, None) if isinstance(input_ids, torch.Tensor) else None
+        all_attended = False
+        sequential_positions = False
+        if static_meta is not None and static_meta[0] == input_ids._version:
+            all_attended = bool(static_meta[1])
+            sequential_positions = bool(static_meta[2])
+
+        valid_idx_memo = getattr(labels, _VALID_TOKEN_IDX_ATTR, None)
+        valid_idx_cuda: torch.Tensor | None = None
+        n_valid_known: int | None = None
+        expected_shifted = labels.shape[0] * (labels.shape[1] - 1)
+        if (
+            valid_idx_memo is not None
+            and valid_idx_memo[0] == labels._version
+            and valid_idx_memo[3] == expected_shifted
+        ):
+            valid_idx_cuda = valid_idx_memo[1]
+            n_valid_known = int(valid_idx_memo[2])
 
         def _fused_forward(**call_kwargs) -> LigerMoeCausalLMOutputWithPast:
             bump_forward_generation()
-            backbone_out = entry.backbone(**call_kwargs)
+            if graph_runner is not None:
+                backbone_out = graph_runner.run(
+                    entry.backbone,
+                    model,
+                    call_kwargs,
+                    all_attended=all_attended,
+                    sequential_positions=sequential_positions,
+                    gc_settled=gc_settled,
+                )
+            else:
+                backbone_out = entry.backbone(**call_kwargs)
             hidden = backbone_out.last_hidden_state
             shift_hidden = hidden[:, :-1, :].reshape(-1, hidden.shape[-1])
             shift_labels = labels[:, 1:].reshape(-1)
+            fused_kwargs: dict[str, object] = {
+                "frozen_head": True,
+                "reduction": "sum" if use_num_items else "mean",
+                "use_chunked_ce": True,
+                "return_entropy": True,
+            }
+            if valid_idx_cuda is not None:
+                fused_kwargs["valid_idx"] = valid_idx_cuda
             loss, predicted_tokens, mean_entropy = entry.fused_loss(
                 shift_hidden,
                 shift_labels,
-                frozen_head=True,
-                reduction="sum" if use_num_items else "mean",
-                use_chunked_ce=True,
-                return_entropy=True,
+                **fused_kwargs,
             )
             with torch.no_grad():
                 valid_mask = shift_labels != LABEL_IGNORE_INDEX
-                valid_count = valid_mask.sum()
-                token_accuracy = ((predicted_tokens == shift_labels) & valid_mask).sum().float() / valid_count.clamp(
-                    min=1
-                )
+                if n_valid_known is not None:
+                    token_accuracy = (
+                        ((predicted_tokens == shift_labels) & valid_mask).sum().float() / float(max(n_valid_known, 1))
+                    )
+                    has_valid = n_valid_known > 0
+                else:
+                    valid_count = valid_mask.sum()
+                    token_accuracy = ((predicted_tokens == shift_labels) & valid_mask).sum().float() / valid_count.clamp(
+                        min=1
+                    )
+                    has_valid = None
             if mean_entropy is not None:
-                if id(entry.base) not in self._sft_fused_head_active_logged and valid_count.item() > 0:
+                if id(entry.base) not in self._sft_fused_head_active_logged and (
+                    has_valid if has_valid is not None else valid_count.item() > 0
+                ):
                     self._sft_fused_head_active_logged.add(id(entry.base))
                     if is_global_main_process():
                         logger.info(

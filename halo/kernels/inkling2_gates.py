@@ -6,11 +6,14 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.nn.functional as F
 import triton
 import triton.language as tl
 from triton.language.extra.libdevice import tanh
 
 from halo.kernels.attention_residual import as_2d_tokens as _as_2d
+
+_SINGLE_PASS_MAX_HIDDEN = 4096
 
 
 @triton.jit(do_not_specialize=["n_elem"])
@@ -584,6 +587,992 @@ class _FusedAddCast(torch.autograd.Function):
         )
 
 
+@triton.jit(do_not_specialize=["n_tokens"])
+def _message_mix_rms_norm_cast_fwd_kernel(
+    h_ptr,
+    m_ptr,
+    fg_ptr,
+    w_ptr,
+    y_ptr,
+    rstd_ptr,
+    n_tokens,
+    hidden,
+    stride_hn,
+    stride_mn,
+    stride_fgn,
+    eps,
+    SINGLE_PASS: tl.constexpr,
+    BLOCK_H: tl.constexpr,
+):
+    """Fused ``rms_norm((1 - tanh(f)) * h + tanh(g) * m) * w`` cast to ``y_ptr.dtype`` over packed ``fg [N, 2H]``."""
+    n = tl.program_id(0).to(tl.int64)
+    if n >= n_tokens:
+        return
+    h_base = n * stride_hn
+    m_base = n * stride_mn
+    f_base = n * stride_fgn
+    g_base = f_base + hidden
+    y_base = n * hidden
+
+    if SINGLE_PASS:
+        offs = tl.arange(0, BLOCK_H)
+        mask = offs < hidden
+        h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+        fg_t = tanh(tl.load(fg_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+        y = (1.0 - fg_t) * h
+        m = tl.load(m_ptr + m_base + offs, mask=mask, other=0.0).to(tl.float32)
+        mg_t = tanh(tl.load(fg_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+        y = y + mg_t * m
+        rstd = tl.rsqrt(tl.sum(y * y, axis=0) / hidden + eps)
+        tl.store(rstd_ptr + n, rstd)
+        w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+        tl.store(y_ptr + y_base + offs, y * rstd * w, mask=mask)
+    else:
+        sq = 0.0
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            m = tl.load(m_ptr + m_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fg_t = tanh(tl.load(fg_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            mg_t = tanh(tl.load(fg_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            y = (1.0 - fg_t) * h + mg_t * m
+            sq += tl.sum(y * y, axis=0)
+        rstd = tl.rsqrt(sq / hidden + eps)
+        tl.store(rstd_ptr + n, rstd)
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            m = tl.load(m_ptr + m_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fg_t = tanh(tl.load(fg_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            mg_t = tanh(tl.load(fg_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            y = (1.0 - fg_t) * h + mg_t * m
+            tl.store(y_ptr + y_base + offs, y * rstd * w, mask=mask)
+
+
+@triton.jit(do_not_specialize=["n_tokens"])
+def _message_mix_rms_norm_cast_bwd_kernel(
+    h_ptr,
+    m_ptr,
+    fg_ptr,
+    w_ptr,
+    rstd_ptr,
+    dy_ptr,
+    dh_ptr,
+    dm_ptr,
+    dfg_ptr,
+    ymix_ptr,
+    n_tokens,
+    hidden,
+    stride_hn,
+    stride_mn,
+    stride_fgn,
+    stride_dyn,
+    SINGLE_PASS: tl.constexpr,
+    WRITE_YMIX: tl.constexpr,
+    BLOCK_H: tl.constexpr,
+):
+    n = tl.program_id(0).to(tl.int64)
+    if n >= n_tokens:
+        return
+    rstd = tl.load(rstd_ptr + n)
+    h_base = n * stride_hn
+    m_base = n * stride_mn
+    f_base = n * stride_fgn
+    g_base = f_base + hidden
+    dy_base = n * stride_dyn
+    out_base = n * hidden
+    df_base = n * (2 * hidden)
+    dg_base = df_base + hidden
+
+    if SINGLE_PASS:
+        offs = tl.arange(0, BLOCK_H)
+        mask = offs < hidden
+        h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+        m = tl.load(m_ptr + m_base + offs, mask=mask, other=0.0).to(tl.float32)
+        fg_t = tanh(tl.load(fg_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+        mg_t = tanh(tl.load(fg_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+        w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+        dy = tl.load(dy_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+        y = (1.0 - fg_t) * h + mg_t * m
+        if WRITE_YMIX:
+            tl.store(ymix_ptr + out_base + offs, y, mask=mask)
+        dy_w = dy * w
+        c = (tl.sum(dy_w * y, axis=0) * rstd * rstd) / hidden
+        dy_mix = rstd * (dy_w - c * y)
+        tl.store(dh_ptr + out_base + offs, dy_mix * (1.0 - fg_t), mask=mask)
+        tl.store(dm_ptr + out_base + offs, dy_mix * mg_t, mask=mask)
+        tl.store(dfg_ptr + df_base + offs, -dy_mix * h * (1.0 - fg_t * fg_t), mask=mask)
+        tl.store(dfg_ptr + dg_base + offs, dy_mix * m * (1.0 - mg_t * mg_t), mask=mask)
+    else:
+        dot = 0.0
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            m = tl.load(m_ptr + m_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fg_t = tanh(tl.load(fg_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            mg_t = tanh(tl.load(fg_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            dy = tl.load(dy_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+            y = (1.0 - fg_t) * h + mg_t * m
+            if WRITE_YMIX:
+                tl.store(ymix_ptr + out_base + offs, y, mask=mask)
+            dot += tl.sum(dy * w * y, axis=0)
+        c = (dot * rstd * rstd) / hidden
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            m = tl.load(m_ptr + m_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fg_t = tanh(tl.load(fg_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            mg_t = tanh(tl.load(fg_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+            dy = tl.load(dy_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+            y = (1.0 - fg_t) * h + mg_t * m
+            dy_mix = rstd * (dy * w - c * y)
+            tl.store(dh_ptr + out_base + offs, dy_mix * (1.0 - fg_t), mask=mask)
+            tl.store(dm_ptr + out_base + offs, dy_mix * mg_t, mask=mask)
+            tl.store(dfg_ptr + df_base + offs, -dy_mix * h * (1.0 - fg_t * fg_t), mask=mask)
+            tl.store(dfg_ptr + dg_base + offs, dy_mix * m * (1.0 - mg_t * mg_t), mask=mask)
+
+
+class _FusedMessageGateNormCast(torch.autograd.Function):
+    """Fuses packed ``(forget_gate_proj, message_gate_proj)`` + message mix + weighted RMSNorm + cast, recomputing
+    the ``[N, 2H]`` gate logits from compact rank-``r`` ``z`` in backward so neither ``fg`` nor fp32 ``mixed`` is
+    saved."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        h: torch.Tensor,
+        m: torch.Tensor,
+        z: torch.Tensor,
+        w_fm: torch.Tensor,
+        norm_w: torch.Tensor,
+        eps: float,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        prefix = h.shape[:-1]
+        hidden = h.shape[-1]
+        n_tokens = h.numel() // hidden
+        h_2d = _as_2d(h, n_tokens, hidden)
+        m_2d = _as_2d(m, n_tokens, hidden)
+        z_2d = _as_2d(z, n_tokens, z.shape[-1])
+        nw_c = norm_w if norm_w.is_contiguous() else norm_w.contiguous()
+
+        ac_enabled = torch.is_autocast_enabled("cuda")
+        ac_dtype = torch.get_autocast_dtype("cuda") if ac_enabled else w_fm.dtype
+        with torch.amp.autocast("cuda", enabled=ac_enabled, dtype=ac_dtype):
+            fg = F.linear(z_2d.to(w_fm.dtype), w_fm)
+
+        y = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=out_dtype)
+        rstd = torch.empty((n_tokens,), device=h_2d.device, dtype=torch.float32)
+        if n_tokens > 0:
+            single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 1024
+            _message_mix_rms_norm_cast_fwd_kernel[(n_tokens,)](
+                h_2d,
+                m_2d,
+                fg,
+                nw_c,
+                y,
+                rstd,
+                n_tokens,
+                hidden,
+                h_2d.stride(0),
+                m_2d.stride(0),
+                fg.stride(0),
+                float(eps),
+                SINGLE_PASS=single_pass,
+                BLOCK_H=block_h,
+                num_warps=8,
+            )
+        fg_dtype = fg.dtype
+        del fg
+
+        ctx.save_for_backward(h_2d, m_2d, z_2d, w_fm, nw_c, rstd)
+        ctx.meta = (prefix, ac_enabled, ac_dtype, fg_dtype)
+        return y.view(*prefix, hidden)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        h_2d, m_2d, z_2d, w_fm, nw_c, rstd = ctx.saved_tensors
+        prefix, ac_enabled, ac_dtype, fg_dtype = ctx.meta
+        n_tokens, hidden = h_2d.shape
+        dy_2d = _as_2d(grad_out, n_tokens, hidden)
+
+        need_h, need_m, need_z, need_wfm, need_nw = ctx.needs_input_grad[:5]
+        dh = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=h_2d.dtype)
+        dm = torch.empty((n_tokens, hidden), device=m_2d.device, dtype=m_2d.dtype)
+        dfg = torch.empty((n_tokens, 2 * hidden), device=h_2d.device, dtype=fg_dtype)
+        ymix = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=torch.float32) if need_nw else dh
+
+        if n_tokens > 0:
+            with torch.amp.autocast("cuda", enabled=ac_enabled, dtype=ac_dtype):
+                fg = F.linear(z_2d.to(w_fm.dtype), w_fm)
+            single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 1024
+            _message_mix_rms_norm_cast_bwd_kernel[(n_tokens,)](
+                h_2d,
+                m_2d,
+                fg,
+                nw_c,
+                rstd,
+                dy_2d,
+                dh,
+                dm,
+                dfg,
+                ymix,
+                n_tokens,
+                hidden,
+                h_2d.stride(0),
+                m_2d.stride(0),
+                fg.stride(0),
+                dy_2d.stride(0),
+                SINGLE_PASS=single_pass,
+                WRITE_YMIX=need_nw,
+                BLOCK_H=block_h,
+                num_warps=8,
+            )
+            del fg
+
+        dz = None
+        dw_fm = None
+        if need_z or need_wfm:
+            with torch.amp.autocast("cuda", enabled=ac_enabled, dtype=ac_dtype):
+                if need_z:
+                    dz_2d = torch.mm(dfg, w_fm.to(dfg.dtype))
+                    dz = dz_2d.to(z_2d.dtype).view(*prefix, z_2d.shape[-1])
+                if need_wfm:
+                    dw_fm = torch.mm(dfg.t(), z_2d.to(dfg.dtype)).to(w_fm.dtype)
+        del dfg
+
+        dnw = None
+        if need_nw:
+            if n_tokens == 0:
+                dnw = torch.zeros_like(nw_c)
+            else:
+                splits = min(64, max(1, math.ceil(n_tokens / 64)))
+                chunk_size = math.ceil(n_tokens / splits)
+                dw_partial = torch.empty((splits, hidden), device=nw_c.device, dtype=torch.float32)
+                _rms_norm_cast_bwd_dw_kernel[(splits, triton.cdiv(hidden, 256))](
+                    ymix, rstd, dy_2d, dw_partial, n_tokens, chunk_size, hidden, ymix.stride(0), dy_2d.stride(0), BLOCK_H=256
+                )
+                dnw = dw_partial.sum(dim=0).to(nw_c.dtype)
+
+        return (
+            dh.view(*prefix, hidden) if need_h else None,
+            dm.view(*prefix, hidden) if need_m else None,
+            dz,
+            dw_fm,
+            dnw,
+            None,
+            None,
+        )
+
+
+@triton.jit(do_not_specialize=["n_tokens"])
+def _triple_dual_rms_norm_cat_fwd_kernel(
+    h_ptr,
+    mq_ptr,
+    mk_ptr,
+    mv_ptr,
+    out_q_ptr,
+    out_k_ptr,
+    out_v_ptr,
+    rstd_ptr,
+    n_tokens,
+    hidden,
+    stride_hn,
+    stride_mq,
+    stride_mk,
+    stride_mv,
+    eps,
+    SINGLE_PASS: tl.constexpr,
+    BLOCK_H: tl.constexpr,
+):
+    """Share one RMSNorm pass over ``h`` across the Q/K/V message gates of a sliding looped layer."""
+    n = tl.program_id(0).to(tl.int64)
+    if n >= n_tokens:
+        return
+    h_base = n * stride_hn
+    mq_base = n * stride_mq
+    mk_base = n * stride_mk
+    mv_base = n * stride_mv
+    out_base = n * (2 * hidden)
+
+    if SINGLE_PASS:
+        offs = tl.arange(0, BLOCK_H)
+        mask = offs < hidden
+        h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+        rstd_h = tl.rsqrt(tl.sum(h * h, axis=0) / hidden + eps)
+        nh = h * rstd_h
+        tl.store(out_q_ptr + out_base + offs, nh, mask=mask)
+        tl.store(out_k_ptr + out_base + offs, nh, mask=mask)
+        tl.store(out_v_ptr + out_base + offs, nh, mask=mask)
+
+        mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+        rstd_q = tl.rsqrt(tl.sum(mq * mq, axis=0) / hidden + eps)
+        tl.store(out_q_ptr + out_base + hidden + offs, mq * rstd_q, mask=mask)
+
+        mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+        rstd_k = tl.rsqrt(tl.sum(mk * mk, axis=0) / hidden + eps)
+        tl.store(out_k_ptr + out_base + hidden + offs, mk * rstd_k, mask=mask)
+
+        mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+        rstd_v = tl.rsqrt(tl.sum(mv * mv, axis=0) / hidden + eps)
+        tl.store(out_v_ptr + out_base + hidden + offs, mv * rstd_v, mask=mask)
+
+        tl.store(rstd_ptr + n * 4 + 0, rstd_h)
+        tl.store(rstd_ptr + n * 4 + 1, rstd_q)
+        tl.store(rstd_ptr + n * 4 + 2, rstd_k)
+        tl.store(rstd_ptr + n * 4 + 3, rstd_v)
+    else:
+        sq_h = 0.0
+        sq_q = 0.0
+        sq_k = 0.0
+        sq_v = 0.0
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+            mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+            mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+            sq_h += tl.sum(h * h, axis=0)
+            sq_q += tl.sum(mq * mq, axis=0)
+            sq_k += tl.sum(mk * mk, axis=0)
+            sq_v += tl.sum(mv * mv, axis=0)
+        rstd_h = tl.rsqrt(sq_h / hidden + eps)
+        rstd_q = tl.rsqrt(sq_q / hidden + eps)
+        rstd_k = tl.rsqrt(sq_k / hidden + eps)
+        rstd_v = tl.rsqrt(sq_v / hidden + eps)
+        tl.store(rstd_ptr + n * 4 + 0, rstd_h)
+        tl.store(rstd_ptr + n * 4 + 1, rstd_q)
+        tl.store(rstd_ptr + n * 4 + 2, rstd_k)
+        tl.store(rstd_ptr + n * 4 + 3, rstd_v)
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            nh = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32) * rstd_h
+            mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32) * rstd_q
+            mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32) * rstd_k
+            mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32) * rstd_v
+            tl.store(out_q_ptr + out_base + offs, nh, mask=mask)
+            tl.store(out_k_ptr + out_base + offs, nh, mask=mask)
+            tl.store(out_v_ptr + out_base + offs, nh, mask=mask)
+            tl.store(out_q_ptr + out_base + hidden + offs, mq, mask=mask)
+            tl.store(out_k_ptr + out_base + hidden + offs, mk, mask=mask)
+            tl.store(out_v_ptr + out_base + hidden + offs, mv, mask=mask)
+
+
+@triton.jit(do_not_specialize=["n_tokens"])
+def _triple_dual_rms_norm_cat_bwd_kernel(
+    h_ptr,
+    mq_ptr,
+    mk_ptr,
+    mv_ptr,
+    rstd_ptr,
+    dy_q_ptr,
+    dy_k_ptr,
+    dy_v_ptr,
+    dh_ptr,
+    dmq_ptr,
+    dmk_ptr,
+    dmv_ptr,
+    n_tokens,
+    hidden,
+    stride_hn,
+    stride_mq,
+    stride_mk,
+    stride_mv,
+    SINGLE_PASS: tl.constexpr,
+    BLOCK_H: tl.constexpr,
+):
+    n = tl.program_id(0).to(tl.int64)
+    if n >= n_tokens:
+        return
+    rstd_h = tl.load(rstd_ptr + n * 4 + 0)
+    rstd_q = tl.load(rstd_ptr + n * 4 + 1)
+    rstd_k = tl.load(rstd_ptr + n * 4 + 2)
+    rstd_v = tl.load(rstd_ptr + n * 4 + 3)
+    h_base = n * stride_hn
+    mq_base = n * stride_mq
+    mk_base = n * stride_mk
+    mv_base = n * stride_mv
+    dy_base = n * (2 * hidden)
+    out_base = n * hidden
+
+    if SINGLE_PASS:
+        offs = tl.arange(0, BLOCK_H)
+        mask = offs < hidden
+        h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+        dy_h = (
+            tl.load(dy_q_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+            + tl.load(dy_k_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+            + tl.load(dy_v_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+        )
+        c_h = (tl.sum(dy_h * h, axis=0) * rstd_h * rstd_h) / hidden
+        tl.store(dh_ptr + out_base + offs, rstd_h * (dy_h - c_h * h), mask=mask)
+
+        mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+        dy_mq = tl.load(dy_q_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32)
+        c_q = (tl.sum(dy_mq * mq, axis=0) * rstd_q * rstd_q) / hidden
+        tl.store(dmq_ptr + out_base + offs, rstd_q * (dy_mq - c_q * mq), mask=mask)
+
+        mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+        dy_mk = tl.load(dy_k_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32)
+        c_k = (tl.sum(dy_mk * mk, axis=0) * rstd_k * rstd_k) / hidden
+        tl.store(dmk_ptr + out_base + offs, rstd_k * (dy_mk - c_k * mk), mask=mask)
+
+        mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+        dy_mv = tl.load(dy_v_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32)
+        c_v = (tl.sum(dy_mv * mv, axis=0) * rstd_v * rstd_v) / hidden
+        tl.store(dmv_ptr + out_base + offs, rstd_v * (dy_mv - c_v * mv), mask=mask)
+    else:
+        dot_h = 0.0
+        dot_q = 0.0
+        dot_k = 0.0
+        dot_v = 0.0
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            dy_h = (
+                tl.load(dy_q_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+                + tl.load(dy_k_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+                + tl.load(dy_v_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+            )
+            dot_h += tl.sum(dy_h * h, axis=0)
+            mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+            dot_q += tl.sum(tl.load(dy_q_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mq, axis=0)
+            mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+            dot_k += tl.sum(tl.load(dy_k_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mk, axis=0)
+            mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+            dot_v += tl.sum(tl.load(dy_v_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mv, axis=0)
+        c_h = (dot_h * rstd_h * rstd_h) / hidden
+        c_q = (dot_q * rstd_q * rstd_q) / hidden
+        c_k = (dot_k * rstd_k * rstd_k) / hidden
+        c_v = (dot_v * rstd_v * rstd_v) / hidden
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            dy_h = (
+                tl.load(dy_q_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+                + tl.load(dy_k_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+                + tl.load(dy_v_ptr + dy_base + offs, mask=mask, other=0.0).to(tl.float32)
+            )
+            tl.store(dh_ptr + out_base + offs, rstd_h * (dy_h - c_h * h), mask=mask)
+            mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+            dy_mq = tl.load(dy_q_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32)
+            tl.store(dmq_ptr + out_base + offs, rstd_q * (dy_mq - c_q * mq), mask=mask)
+            mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+            dy_mk = tl.load(dy_k_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32)
+            tl.store(dmk_ptr + out_base + offs, rstd_k * (dy_mk - c_k * mk), mask=mask)
+            mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+            dy_mv = tl.load(dy_v_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32)
+            tl.store(dmv_ptr + out_base + offs, rstd_v * (dy_mv - c_v * mv), mask=mask)
+
+
+class _FusedTripleDualRMSNormCat(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        h: torch.Tensor,
+        mq: torch.Tensor,
+        mk: torch.Tensor,
+        mv: torch.Tensor,
+        eps: float,
+        out_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        prefix = h.shape[:-1]
+        hidden = h.shape[-1]
+        n_tokens = h.numel() // hidden
+        h_2d = _as_2d(h, n_tokens, hidden)
+        mq_2d = _as_2d(mq, n_tokens, hidden)
+        mk_2d = _as_2d(mk, n_tokens, hidden)
+        mv_2d = _as_2d(mv, n_tokens, hidden)
+        out_q = torch.empty((n_tokens, 2 * hidden), device=h.device, dtype=out_dtype)
+        out_k = torch.empty((n_tokens, 2 * hidden), device=h.device, dtype=out_dtype)
+        out_v = torch.empty((n_tokens, 2 * hidden), device=h.device, dtype=out_dtype)
+        rstd = torch.empty((n_tokens, 4), device=h.device, dtype=torch.float32)
+        if n_tokens > 0:
+            single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 1024
+            _triple_dual_rms_norm_cat_fwd_kernel[(n_tokens,)](
+                h_2d,
+                mq_2d,
+                mk_2d,
+                mv_2d,
+                out_q,
+                out_k,
+                out_v,
+                rstd,
+                n_tokens,
+                hidden,
+                h_2d.stride(0),
+                mq_2d.stride(0),
+                mk_2d.stride(0),
+                mv_2d.stride(0),
+                float(eps),
+                SINGLE_PASS=single_pass,
+                BLOCK_H=block_h,
+                num_warps=8,
+            )
+        ctx.save_for_backward(h_2d, mq_2d, mk_2d, mv_2d, rstd)
+        ctx.prefix = prefix
+        return out_q.view(*prefix, 2 * hidden), out_k.view(*prefix, 2 * hidden), out_v.view(*prefix, 2 * hidden)
+
+    @staticmethod
+    def backward(ctx, grad_q: torch.Tensor, grad_k: torch.Tensor, grad_v: torch.Tensor):
+        h_2d, mq_2d, mk_2d, mv_2d, rstd = ctx.saved_tensors
+        prefix = ctx.prefix
+        n_tokens, hidden = h_2d.shape
+        dy_q = (grad_q if grad_q.is_contiguous() else grad_q.contiguous()).view(n_tokens, 2 * hidden)
+        dy_k = (grad_k if grad_k.is_contiguous() else grad_k.contiguous()).view(n_tokens, 2 * hidden)
+        dy_v = (grad_v if grad_v.is_contiguous() else grad_v.contiguous()).view(n_tokens, 2 * hidden)
+        dh = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=h_2d.dtype)
+        dmq = torch.empty((n_tokens, hidden), device=mq_2d.device, dtype=mq_2d.dtype)
+        dmk = torch.empty((n_tokens, hidden), device=mk_2d.device, dtype=mk_2d.dtype)
+        dmv = torch.empty((n_tokens, hidden), device=mv_2d.device, dtype=mv_2d.dtype)
+        if n_tokens > 0:
+            single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 1024
+            _triple_dual_rms_norm_cat_bwd_kernel[(n_tokens,)](
+                h_2d,
+                mq_2d,
+                mk_2d,
+                mv_2d,
+                rstd,
+                dy_q,
+                dy_k,
+                dy_v,
+                dh,
+                dmq,
+                dmk,
+                dmv,
+                n_tokens,
+                hidden,
+                h_2d.stride(0),
+                mq_2d.stride(0),
+                mk_2d.stride(0),
+                mv_2d.stride(0),
+                SINGLE_PASS=single_pass,
+                BLOCK_H=block_h,
+                num_warps=8,
+            )
+        return (
+            dh.view(*prefix, hidden) if ctx.needs_input_grad[0] else None,
+            dmq.view(*prefix, hidden) if ctx.needs_input_grad[1] else None,
+            dmk.view(*prefix, hidden) if ctx.needs_input_grad[2] else None,
+            dmv.view(*prefix, hidden) if ctx.needs_input_grad[3] else None,
+            None,
+            None,
+        )
+
+
+@triton.jit(do_not_specialize=["n_tokens"])
+def _triple_message_mix_rms_norm_cast_fwd_kernel(
+    h_ptr,
+    mq_ptr,
+    mk_ptr,
+    mv_ptr,
+    fg_q_ptr,
+    fg_k_ptr,
+    fg_v_ptr,
+    w_ptr,
+    out_q_ptr,
+    out_k_ptr,
+    out_v_ptr,
+    rstd_ptr,
+    n_tokens,
+    hidden,
+    stride_hn,
+    stride_mq,
+    stride_mk,
+    stride_mv,
+    stride_fg,
+    eps,
+    BLOCK_H: tl.constexpr,
+):
+    """Single-pass fused Q/K/V message-mix + shared weighted RMSNorm + cast reading ``h`` and ``w`` once."""
+    n = tl.program_id(0).to(tl.int64)
+    if n >= n_tokens:
+        return
+    offs = tl.arange(0, BLOCK_H)
+    mask = offs < hidden
+    h = tl.load(h_ptr + n * stride_hn + offs, mask=mask, other=0.0).to(tl.float32)
+    w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    f_base = n * stride_fg
+    g_base = f_base + hidden
+    y_base = n * hidden
+
+    # Q
+    mq = tl.load(mq_ptr + n * stride_mq + offs, mask=mask, other=0.0).to(tl.float32)
+    fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+    gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+    yq = (1.0 - fq) * h + gq * mq
+    rstd_q = tl.rsqrt(tl.sum(yq * yq, axis=0) / hidden + eps)
+    tl.store(rstd_ptr + n * 3 + 0, rstd_q)
+    tl.store(out_q_ptr + y_base + offs, yq * rstd_q * w, mask=mask)
+
+    # K
+    mk = tl.load(mk_ptr + n * stride_mk + offs, mask=mask, other=0.0).to(tl.float32)
+    fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+    gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+    yk = (1.0 - fk) * h + gk * mk
+    rstd_k = tl.rsqrt(tl.sum(yk * yk, axis=0) / hidden + eps)
+    tl.store(rstd_ptr + n * 3 + 1, rstd_k)
+    tl.store(out_k_ptr + y_base + offs, yk * rstd_k * w, mask=mask)
+
+    # V
+    mv = tl.load(mv_ptr + n * stride_mv + offs, mask=mask, other=0.0).to(tl.float32)
+    fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+    gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+    yv = (1.0 - fv) * h + gv * mv
+    rstd_v = tl.rsqrt(tl.sum(yv * yv, axis=0) / hidden + eps)
+    tl.store(rstd_ptr + n * 3 + 2, rstd_v)
+    tl.store(out_v_ptr + y_base + offs, yv * rstd_v * w, mask=mask)
+
+
+@triton.jit(do_not_specialize=["n_tokens"])
+def _triple_message_mix_rms_norm_cast_bwd_kernel(
+    h_ptr,
+    mq_ptr,
+    mk_ptr,
+    mv_ptr,
+    fg_q_ptr,
+    fg_k_ptr,
+    fg_v_ptr,
+    w_ptr,
+    rstd_ptr,
+    dy_q_ptr,
+    dy_k_ptr,
+    dy_v_ptr,
+    dh_ptr,
+    dmq_ptr,
+    dmk_ptr,
+    dmv_ptr,
+    dfg_q_ptr,
+    dfg_k_ptr,
+    dfg_v_ptr,
+    n_tokens,
+    hidden,
+    stride_hn,
+    stride_mq,
+    stride_mk,
+    stride_mv,
+    stride_fg,
+    stride_dyq,
+    stride_dyk,
+    stride_dyv,
+    BLOCK_H: tl.constexpr,
+):
+    n = tl.program_id(0).to(tl.int64)
+    if n >= n_tokens:
+        return
+    offs = tl.arange(0, BLOCK_H)
+    mask = offs < hidden
+    h = tl.load(h_ptr + n * stride_hn + offs, mask=mask, other=0.0).to(tl.float32)
+    w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    f_base = n * stride_fg
+    g_base = f_base + hidden
+    out_base = n * hidden
+    df_base = n * (2 * hidden)
+    dg_base = df_base + hidden
+
+    # Q
+    rstd_q = tl.load(rstd_ptr + n * 3 + 0)
+    mq = tl.load(mq_ptr + n * stride_mq + offs, mask=mask, other=0.0).to(tl.float32)
+    fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+    gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+    dyq_w = tl.load(dy_q_ptr + n * stride_dyq + offs, mask=mask, other=0.0).to(tl.float32) * w
+    yq = (1.0 - fq) * h + gq * mq
+    dy_mix_q = rstd_q * (dyq_w - ((tl.sum(dyq_w * yq, axis=0) * rstd_q * rstd_q) / hidden) * yq)
+    dh_acc = dy_mix_q * (1.0 - fq)
+    tl.store(dmq_ptr + out_base + offs, dy_mix_q * gq, mask=mask)
+    tl.store(dfg_q_ptr + df_base + offs, -dy_mix_q * h * (1.0 - fq * fq), mask=mask)
+    tl.store(dfg_q_ptr + dg_base + offs, dy_mix_q * mq * (1.0 - gq * gq), mask=mask)
+
+    # K
+    rstd_k = tl.load(rstd_ptr + n * 3 + 1)
+    mk = tl.load(mk_ptr + n * stride_mk + offs, mask=mask, other=0.0).to(tl.float32)
+    fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+    gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+    dyk_w = tl.load(dy_k_ptr + n * stride_dyk + offs, mask=mask, other=0.0).to(tl.float32) * w
+    yk = (1.0 - fk) * h + gk * mk
+    dy_mix_k = rstd_k * (dyk_w - ((tl.sum(dyk_w * yk, axis=0) * rstd_k * rstd_k) / hidden) * yk)
+    dh_acc = dh_acc + dy_mix_k * (1.0 - fk)
+    tl.store(dmk_ptr + out_base + offs, dy_mix_k * gk, mask=mask)
+    tl.store(dfg_k_ptr + df_base + offs, -dy_mix_k * h * (1.0 - fk * fk), mask=mask)
+    tl.store(dfg_k_ptr + dg_base + offs, dy_mix_k * mk * (1.0 - gk * gk), mask=mask)
+
+    # V
+    rstd_v = tl.load(rstd_ptr + n * 3 + 2)
+    mv = tl.load(mv_ptr + n * stride_mv + offs, mask=mask, other=0.0).to(tl.float32)
+    fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+    gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+    dyv_w = tl.load(dy_v_ptr + n * stride_dyv + offs, mask=mask, other=0.0).to(tl.float32) * w
+    yv = (1.0 - fv) * h + gv * mv
+    dy_mix_v = rstd_v * (dyv_w - ((tl.sum(dyv_w * yv, axis=0) * rstd_v * rstd_v) / hidden) * yv)
+    dh_acc = dh_acc + dy_mix_v * (1.0 - fv)
+    tl.store(dmv_ptr + out_base + offs, dy_mix_v * gv, mask=mask)
+    tl.store(dfg_v_ptr + df_base + offs, -dy_mix_v * h * (1.0 - fv * fv), mask=mask)
+    tl.store(dfg_v_ptr + dg_base + offs, dy_mix_v * mv * (1.0 - gv * gv), mask=mask)
+
+    tl.store(dh_ptr + out_base + offs, dh_acc, mask=mask)
+
+
+class _FusedTripleMessageGateNormCast(torch.autograd.Function):
+    """Fuses all three Q/K/V message gates + shared frozen ``input_layernorm`` + cast on sliding looped layers,
+    recomputing ``fg_{q,k,v}`` from compact ``z_{q,k,v}`` in backward and fusing ``dh = dh_q + dh_k + dh_v``."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        h: torch.Tensor,
+        mq: torch.Tensor,
+        mk: torch.Tensor,
+        mv: torch.Tensor,
+        zq: torch.Tensor,
+        zk: torch.Tensor,
+        zv: torch.Tensor,
+        w_q: torch.Tensor,
+        w_k: torch.Tensor,
+        w_v: torch.Tensor,
+        norm_w: torch.Tensor,
+        eps: float,
+        out_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        prefix = h.shape[:-1]
+        hidden = h.shape[-1]
+        n_tokens = h.numel() // hidden
+        h_2d = _as_2d(h, n_tokens, hidden)
+        mq_2d = _as_2d(mq, n_tokens, hidden)
+        mk_2d = _as_2d(mk, n_tokens, hidden)
+        mv_2d = _as_2d(mv, n_tokens, hidden)
+        zq_2d = _as_2d(zq, n_tokens, zq.shape[-1])
+        zk_2d = _as_2d(zk, n_tokens, zk.shape[-1])
+        zv_2d = _as_2d(zv, n_tokens, zv.shape[-1])
+        nw_c = norm_w if norm_w.is_contiguous() else norm_w.contiguous()
+
+        ac_enabled = torch.is_autocast_enabled("cuda")
+        ac_dtype = torch.get_autocast_dtype("cuda") if ac_enabled else w_q.dtype
+        with torch.amp.autocast("cuda", enabled=ac_enabled, dtype=ac_dtype):
+            fg_q = F.linear(zq_2d.to(w_q.dtype), w_q)
+            fg_k = F.linear(zk_2d.to(w_k.dtype), w_k)
+            fg_v = F.linear(zv_2d.to(w_v.dtype), w_v)
+
+        out_q = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=out_dtype)
+        out_k = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=out_dtype)
+        out_v = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=out_dtype)
+        rstd = torch.empty((n_tokens, 3), device=h_2d.device, dtype=torch.float32)
+        if n_tokens > 0:
+            block_h = max(64, triton.next_power_of_2(hidden))
+            _triple_message_mix_rms_norm_cast_fwd_kernel[(n_tokens,)](
+                h_2d,
+                mq_2d,
+                mk_2d,
+                mv_2d,
+                fg_q,
+                fg_k,
+                fg_v,
+                nw_c,
+                out_q,
+                out_k,
+                out_v,
+                rstd,
+                n_tokens,
+                hidden,
+                h_2d.stride(0),
+                mq_2d.stride(0),
+                mk_2d.stride(0),
+                mv_2d.stride(0),
+                fg_q.stride(0),
+                float(eps),
+                BLOCK_H=block_h,
+                num_warps=8,
+            )
+        fg_dtype = fg_q.dtype
+        del fg_q, fg_k, fg_v
+
+        ctx.save_for_backward(h_2d, mq_2d, mk_2d, mv_2d, zq_2d, zk_2d, zv_2d, w_q, w_k, w_v, nw_c, rstd)
+        ctx.meta = (prefix, ac_enabled, ac_dtype, fg_dtype)
+        return out_q.view(*prefix, hidden), out_k.view(*prefix, hidden), out_v.view(*prefix, hidden)
+
+    @staticmethod
+    def backward(ctx, grad_q: torch.Tensor, grad_k: torch.Tensor, grad_v: torch.Tensor):
+        h_2d, mq_2d, mk_2d, mv_2d, zq_2d, zk_2d, zv_2d, w_q, w_k, w_v, nw_c, rstd = ctx.saved_tensors
+        prefix, ac_enabled, ac_dtype, fg_dtype = ctx.meta
+        n_tokens, hidden = h_2d.shape
+        dy_q = _as_2d(grad_q, n_tokens, hidden)
+        dy_k = _as_2d(grad_k, n_tokens, hidden)
+        dy_v = _as_2d(grad_v, n_tokens, hidden)
+
+        dh = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=h_2d.dtype)
+        dmq = torch.empty((n_tokens, hidden), device=mq_2d.device, dtype=mq_2d.dtype)
+        dmk = torch.empty((n_tokens, hidden), device=mk_2d.device, dtype=mk_2d.dtype)
+        dmv = torch.empty((n_tokens, hidden), device=mv_2d.device, dtype=mv_2d.dtype)
+        dfg_q = torch.empty((n_tokens, 2 * hidden), device=h_2d.device, dtype=fg_dtype)
+        dfg_k = torch.empty((n_tokens, 2 * hidden), device=h_2d.device, dtype=fg_dtype)
+        dfg_v = torch.empty((n_tokens, 2 * hidden), device=h_2d.device, dtype=fg_dtype)
+
+        if n_tokens > 0:
+            with torch.amp.autocast("cuda", enabled=ac_enabled, dtype=ac_dtype):
+                fg_q = F.linear(zq_2d.to(w_q.dtype), w_q)
+                fg_k = F.linear(zk_2d.to(w_k.dtype), w_k)
+                fg_v = F.linear(zv_2d.to(w_v.dtype), w_v)
+            block_h = max(64, triton.next_power_of_2(hidden))
+            _triple_message_mix_rms_norm_cast_bwd_kernel[(n_tokens,)](
+                h_2d,
+                mq_2d,
+                mk_2d,
+                mv_2d,
+                fg_q,
+                fg_k,
+                fg_v,
+                nw_c,
+                rstd,
+                dy_q,
+                dy_k,
+                dy_v,
+                dh,
+                dmq,
+                dmk,
+                dmv,
+                dfg_q,
+                dfg_k,
+                dfg_v,
+                n_tokens,
+                hidden,
+                h_2d.stride(0),
+                mq_2d.stride(0),
+                mk_2d.stride(0),
+                mv_2d.stride(0),
+                fg_q.stride(0),
+                dy_q.stride(0),
+                dy_k.stride(0),
+                dy_v.stride(0),
+                BLOCK_H=block_h,
+                num_warps=8,
+            )
+            del fg_q, fg_k, fg_v
+
+        dz_q = dz_k = dz_v = None
+        with torch.amp.autocast("cuda", enabled=ac_enabled, dtype=ac_dtype):
+            if ctx.needs_input_grad[4]:
+                dz_q = torch.mm(dfg_q, w_q.to(dfg_q.dtype)).to(zq_2d.dtype).view(*prefix, zq_2d.shape[-1])
+            if ctx.needs_input_grad[5]:
+                dz_k = torch.mm(dfg_k, w_k.to(dfg_k.dtype)).to(zk_2d.dtype).view(*prefix, zk_2d.shape[-1])
+            if ctx.needs_input_grad[6]:
+                dz_v = torch.mm(dfg_v, w_v.to(dfg_v.dtype)).to(zv_2d.dtype).view(*prefix, zv_2d.shape[-1])
+        del dfg_q, dfg_k, dfg_v
+
+        return (
+            dh.view(*prefix, hidden) if ctx.needs_input_grad[0] else None,
+            dmq.view(*prefix, hidden) if ctx.needs_input_grad[1] else None,
+            dmk.view(*prefix, hidden) if ctx.needs_input_grad[2] else None,
+            dmv.view(*prefix, hidden) if ctx.needs_input_grad[3] else None,
+            dz_q,
+            dz_k,
+            dz_v,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+
+
+def fused_message_gate_norm_cast(
+    hidden: torch.Tensor,
+    message: torch.Tensor,
+    gate_hidden: torch.Tensor,
+    packed_fm_weight: torch.Tensor,
+    norm_weight: torch.Tensor,
+    eps: float,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Fused packed ``(forget, message)`` projection + tanh-mix + weighted RMSNorm + cast, without saving ``fg`` or
+    fp32 ``mixed``."""
+    if hidden.is_cuda:
+        return _FusedMessageGateNormCast.apply(
+            hidden, message, gate_hidden, packed_fm_weight, norm_weight, float(eps), out_dtype
+        )
+    fg = F.linear(gate_hidden.to(packed_fm_weight.dtype), packed_fm_weight)
+    h_dim = hidden.shape[-1]
+    mixed = fused_message_mix(hidden, message, fg[..., :h_dim], fg[..., h_dim:])
+    return fused_rms_norm_cast(mixed, norm_weight, eps, out_dtype)
+
+
+def fused_triple_dual_rms_norm_cat(
+    hidden: torch.Tensor,
+    q_message: torch.Tensor,
+    k_message: torch.Tensor,
+    v_message: torch.Tensor,
+    eps: float,
+    out_dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused 3-way dual RMSNorm+cat sharing one pass over ``hidden``."""
+    if hidden.is_cuda:
+        return _FusedTripleDualRMSNormCat.apply(hidden, q_message, k_message, v_message, float(eps), out_dtype)
+    return (
+        fused_dual_rms_norm_cat(hidden, q_message, eps, out_dtype),
+        fused_dual_rms_norm_cat(hidden, k_message, eps, out_dtype),
+        fused_dual_rms_norm_cat(hidden, v_message, eps, out_dtype),
+    )
+
+
+def fused_triple_message_gate_norm_cast(
+    hidden: torch.Tensor,
+    q_message: torch.Tensor,
+    k_message: torch.Tensor,
+    v_message: torch.Tensor,
+    z_q: torch.Tensor,
+    z_k: torch.Tensor,
+    z_v: torch.Tensor,
+    w_fm_q: torch.Tensor,
+    w_fm_k: torch.Tensor,
+    w_fm_v: torch.Tensor,
+    norm_weight: torch.Tensor,
+    eps: float,
+    out_dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused 3-way Q/K/V message-mix + shared frozen weighted RMSNorm + cast."""
+    if (
+        hidden.is_cuda
+        and hidden.shape[-1] <= _SINGLE_PASS_MAX_HIDDEN
+        and not norm_weight.requires_grad
+        and not (w_fm_q.requires_grad or w_fm_k.requires_grad or w_fm_v.requires_grad)
+        and w_fm_q.dtype == w_fm_k.dtype == w_fm_v.dtype
+    ):
+        return _FusedTripleMessageGateNormCast.apply(
+            hidden,
+            q_message,
+            k_message,
+            v_message,
+            z_q,
+            z_k,
+            z_v,
+            w_fm_q,
+            w_fm_k,
+            w_fm_v,
+            norm_weight,
+            float(eps),
+            out_dtype,
+        )
+    return (
+        fused_message_gate_norm_cast(hidden, q_message, z_q, w_fm_q, norm_weight, eps, out_dtype),
+        fused_message_gate_norm_cast(hidden, k_message, z_k, w_fm_k, norm_weight, eps, out_dtype),
+        fused_message_gate_norm_cast(hidden, v_message, z_v, w_fm_v, norm_weight, eps, out_dtype),
+    )
+
+
 def fused_sigmoid_mul(x: torch.Tensor, gate_logits: torch.Tensor) -> torch.Tensor:
     """``(x.float() * sigmoid(gate_logits.float())).to(x.dtype)`` in one Triton kernel."""
     if x.is_cuda and x.shape == gate_logits.shape:
@@ -666,3 +1655,25 @@ def warm_inkling2_gate_kernels(device: torch.device, dtype: torch.dtype, hidden_
         a_fp = torch.zeros((4, hidden_size), device=device, dtype=torch.float32, requires_grad=True)
         s_bf = fused_add_cast(a_fp, b_bf, dtype)
         torch.autograd.grad(s_bf.sum(), (a_fp, b_bf))
+
+        z_dim = 64
+        for h_dtype in dtypes:
+            h = torch.zeros((4, hidden_size), device=device, dtype=h_dtype, requires_grad=True)
+            m0 = torch.zeros((4, hidden_size), device=device, dtype=torch.float32, requires_grad=True)
+            m1 = torch.zeros((4, hidden_size), device=device, dtype=torch.float32, requires_grad=True)
+            m2 = torch.zeros((4, hidden_size), device=device, dtype=torch.float32, requires_grad=True)
+            cq, ck, cv = fused_triple_dual_rms_norm_cat(h, m0, m1, m2, 1e-6, dtype)
+            torch.autograd.grad((cq + ck + cv).sum(), (h, m0, m1, m2))
+            for g_dtype in dtypes:
+                w_fm = torch.zeros((2 * hidden_size, z_dim), device=device, dtype=g_dtype)
+                for w_dtype in dtypes:
+                    nw = torch.ones((hidden_size,), device=device, dtype=w_dtype)
+                    zq = torch.zeros((4, z_dim), device=device, dtype=dtype, requires_grad=True)
+                    zk = torch.zeros((4, z_dim), device=device, dtype=dtype, requires_grad=True)
+                    zv = torch.zeros((4, z_dim), device=device, dtype=dtype, requires_grad=True)
+                    y1 = fused_message_gate_norm_cast(h, m0, zq, w_fm, nw, 1e-6, dtype)
+                    torch.autograd.grad(y1.sum(), (h, m0, zq))
+                    oq, ok, ov = fused_triple_message_gate_norm_cast(
+                        h, m0, m1, m2, zq, zk, zv, w_fm, w_fm, w_fm, nw, 1e-6, dtype
+                    )
+                    torch.autograd.grad((oq + ok + ov).sum(), (h, m0, m1, m2, zq, zk, zv))

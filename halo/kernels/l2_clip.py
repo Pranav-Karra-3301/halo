@@ -20,7 +20,20 @@ def _row_block(block_d: int) -> int:
     return 64
 
 
-@triton.jit(do_not_specialize=["n_rows", "seq_len", "tau_stride_b"])
+def _as_bt_strided_4d(x: torch.Tensor) -> tuple[torch.Tensor, int]:
+    """Keep row-strided ``[B, L, H, D]`` views (e.g. slices of packed QKVR projections) without copying."""
+    batch, seq_len, num_heads, head_dim = x.shape
+    if (
+        (head_dim <= 1 or x.stride(3) == 1)
+        and (num_heads <= 1 or x.stride(2) == head_dim)
+        and (batch <= 1 or x.stride(0) == seq_len * x.stride(1))
+    ):
+        return x, x.stride(1)
+    x_c = x.contiguous()
+    return x_c, num_heads * head_dim
+
+
+@triton.jit(do_not_specialize=["n_rows", "seq_len", "x_stride_bt", "tau_stride_b"])
 def _l2_clip_fwd_kernel(
     x_ptr,
     scale_ptr,
@@ -30,6 +43,7 @@ def _l2_clip_fwd_kernel(
     seq_len,
     num_heads,
     head_dim,
+    x_stride_bt,
     tau_stride_b,
     threshold,
     HAS_SCALE: tl.constexpr,
@@ -48,7 +62,8 @@ def _l2_clip_fwd_kernel(
     h = rows % num_heads
     bt = rows // num_heads
 
-    x = tl.load(x_ptr + rows[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+    x_row_off = bt * x_stride_bt + h * head_dim
+    x = tl.load(x_ptr + x_row_off[:, None] + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
     if HAS_SCALE:
         sc = tl.load(scale_ptr + h[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
         v = x * sc
@@ -77,7 +92,7 @@ def _l2_clip_fwd_kernel(
         tl.store(y_ptr + rows[:, None] * head_dim + offs_d[None, :], out, mask=mask)
 
 
-@triton.jit(do_not_specialize=["n_rows", "seq_len", "tau_stride_b"])
+@triton.jit(do_not_specialize=["n_rows", "seq_len", "x_stride_bt", "tau_stride_b"])
 def _l2_clip_bwd_dx_kernel(
     x_ptr,
     scale_ptr,
@@ -89,6 +104,7 @@ def _l2_clip_bwd_dx_kernel(
     seq_len,
     num_heads,
     head_dim,
+    x_stride_bt,
     tau_stride_b,
     threshold,
     HAS_SCALE: tl.constexpr,
@@ -111,7 +127,8 @@ def _l2_clip_bwd_dx_kernel(
         b = bt // seq_len
         t = bt - b * seq_len
 
-    x = tl.load(x_ptr + rows[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+    x_row_off = bt * x_stride_bt + h * head_dim
+    x = tl.load(x_ptr + x_row_off[:, None] + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
     if TRANSPOSE_OUT:
         dy_row = (b * num_heads + h) * seq_len + t
         dy = tl.load(dy_ptr + dy_row[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
@@ -145,7 +162,7 @@ def _l2_clip_bwd_dx_kernel(
         tl.store(dx_ptr + rows[:, None] * head_dim + offs_d[None, :], dv, mask=mask)
 
 
-@triton.jit(do_not_specialize=["n_bt", "chunk_size"])
+@triton.jit(do_not_specialize=["n_bt", "chunk_size", "x_stride_bt"])
 def _l2_clip_bwd_dscale_kernel(
     x_ptr,
     dv_ptr,
@@ -154,6 +171,7 @@ def _l2_clip_bwd_dscale_kernel(
     chunk_size,
     num_heads,
     head_dim,
+    x_stride_bt,
     BLOCK_D: tl.constexpr,
 ):
     split_id = tl.program_id(0).to(tl.int64)
@@ -165,9 +183,10 @@ def _l2_clip_bwd_dscale_kernel(
     bt_end = tl.minimum(bt_start + chunk_size, n_bt)
     acc = tl.zeros([BLOCK_D], dtype=tl.float32)
     for bt in range(bt_start, bt_end):
-        row_off = (bt * num_heads + h) * head_dim
-        x = tl.load(x_ptr + row_off + offs_d, mask=mask_d, other=0.0).to(tl.float32)
-        dv = tl.load(dv_ptr + row_off + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+        x_off = bt * x_stride_bt + h * head_dim
+        dv_off = (bt * num_heads + h) * head_dim
+        x = tl.load(x_ptr + x_off + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+        dv = tl.load(dv_ptr + dv_off + offs_d, mask=mask_d, other=0.0).to(tl.float32)
         acc += dv * x
     tl.store(dscale_partial_ptr + (split_id * num_heads + h) * head_dim + offs_d, acc, mask=mask_d)
 
@@ -182,7 +201,7 @@ class _FusedL2Clip(torch.autograd.Function):
         threshold: float,
         transpose_out: bool,
     ) -> torch.Tensor:
-        x_c = x if x.is_contiguous() else x.contiguous()
+        x_c, x_stride_bt = _as_bt_strided_4d(x)
         batch, seq_len, num_heads, head_dim = x_c.shape
         n_rows = batch * seq_len * num_heads
         out_shape = (batch, num_heads, seq_len, head_dim) if transpose_out else x_c.shape
@@ -205,6 +224,7 @@ class _FusedL2Clip(torch.autograd.Function):
                 seq_len,
                 num_heads,
                 head_dim,
+                x_stride_bt,
                 tau_stride_b,
                 float(threshold),
                 HAS_SCALE=has_scale,
@@ -216,6 +236,7 @@ class _FusedL2Clip(torch.autograd.Function):
             )
         ctx.save_for_backward(x_c, sc_c, tau_c)
         ctx.threshold = float(threshold)
+        ctx.x_stride_bt = x_stride_bt
         ctx.tau_stride_b = tau_stride_b
         ctx.transpose_out = transpose_out
         return y
@@ -230,7 +251,7 @@ class _FusedL2Clip(torch.autograd.Function):
         has_tau = tau_c is not None
         needs_scale = has_scale and ctx.needs_input_grad[1]
 
-        dx = torch.empty_like(x_c)
+        dx = torch.empty(x_c.shape, device=x_c.device, dtype=x_c.dtype)
         dv = (
             torch.empty((batch, seq_len, num_heads, head_dim), device=x_c.device, dtype=torch.float32)
             if needs_scale
@@ -251,6 +272,7 @@ class _FusedL2Clip(torch.autograd.Function):
                 seq_len,
                 num_heads,
                 head_dim,
+                ctx.x_stride_bt,
                 ctx.tau_stride_b,
                 ctx.threshold,
                 HAS_SCALE=has_scale,
@@ -273,7 +295,7 @@ class _FusedL2Clip(torch.autograd.Function):
                 chunk_size = math.ceil(n_bt / splits)
                 dscale_partial = torch.empty((splits, num_heads, head_dim), device=sc_c.device, dtype=torch.float32)
                 _l2_clip_bwd_dscale_kernel[(splits, num_heads)](
-                    x_c, dv, dscale_partial, n_bt, chunk_size, num_heads, head_dim, BLOCK_D=block_d
+                    x_c, dv, dscale_partial, n_bt, chunk_size, num_heads, head_dim, ctx.x_stride_bt, BLOCK_D=block_d
                 )
                 dscale = dscale_partial.sum(dim=0).to(sc_c.dtype)
 

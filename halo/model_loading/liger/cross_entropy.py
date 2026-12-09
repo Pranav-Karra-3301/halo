@@ -246,6 +246,7 @@ def fused_head_ce_sum(
     reduction: str = "sum",
     use_chunked_ce: bool = False,
     return_entropy: bool = False,
+    valid_idx: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """The fp32 cross-entropy over the rows of ``hidden`` under ``transform.project(head, hidden)`` (summed by
     default, or reduced per ``reduction``), and each supervised row's argmax (``-1`` when ignored), through Liger's
@@ -271,6 +272,7 @@ def fused_head_ce_sum(
             reduction=reduction,
             ignore_index=LABEL_IGNORE_INDEX,
             return_entropy=return_entropy,
+            valid_idx=valid_idx,
         )
     result = liger_fused_linear_cross_entropy(
         fused_hidden,

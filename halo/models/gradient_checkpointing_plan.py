@@ -3,6 +3,8 @@ step. Policies replay the same forward, so losses and gradients match full check
 
 from __future__ import annotations
 
+import functools
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,7 +19,11 @@ CHECKPOINTING_OFF = 0
 # Device share a prediction may fill. Dropless EP routing moves the hot rank's receive count from step to
 # step, so an EP group plans with more headroom than its measured step showed.
 DENSE_BUDGET_FRACTION = 0.85
+SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.88
 EP_BUDGET_FRACTION = 0.75
+# Cap bounded-row activation extrapolation so a short measured step never over-extrapolates quadratic workspace.
+MAX_BOUNDED_ROW_SCALE_RATIO = 4.0
+_PASS_POLICY_STATE_ATTR = "_halo_gc_pass_policy_state"
 PLAN_OFF_REMEDY = (
     "Set gradient_checkpointing_plan: off (with gradient_checkpointing_kwargs.every_n_layers for a fixed policy)"
 )
@@ -155,6 +161,12 @@ def plan_budget_bytes(step: StepMemory, total_device_bytes: int, ep_group_size: 
     return device_share * step.peak // max(step.reserved_peak, step.peak)
 
 
+def adaptive_single_gpu_budget_bytes(step: StepMemory, total_device_bytes: int) -> int:
+    """Single-GPU budget for :class:`AdaptiveSingleGpuCheckpointingCallback` (no cross-rank routing skew)."""
+    device_share = int(total_device_bytes * SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION) - step.non_torch_bytes
+    return device_share * step.peak // max(step.reserved_peak, step.peak)
+
+
 def resolve_policy(step: StepMemory, num_layers: int, budget_bytes: int, floor_index: int = 0) -> tuple[int, int]:
     """The least-recompute policy from ``floor_index`` on whose predicted peak fits, with that prediction."""
     for k in candidate_policies(num_layers)[floor_index:]:
@@ -162,6 +174,166 @@ def resolve_policy(step: StepMemory, num_layers: int, budget_bytes: int, floor_i
         if predicted <= budget_bytes or k == 1:
             return k, predicted
     raise AssertionError("unreachable: full checkpointing is always a candidate")
+
+
+def predict_call_prefix_peak(
+    step: StepMemory,
+    call_recompute_bytes: tuple[int, ...],
+    call_input_bytes: tuple[int, ...],
+    checkpointed_calls: int,
+) -> int:
+    """Peak allocated bytes when forward calls ``0..checkpointed_calls - 1`` stay checkpointed and trailing calls
+    ``checkpointed_calls..N - 1`` run uncheckpointed. Works for both standard (``N == num_layers``) and looped
+    backbones (e.g. Inkling-2-Mini's 48 calls across 24 physical layers)."""
+    total_calls = len(call_recompute_bytes)
+    clamped = min(max(checkpointed_calls, 0), total_calls)
+    extra = sum(
+        max(call_recompute_bytes[i] - call_input_bytes[i], 0) for i in range(clamped, total_calls)
+    )
+    head_phase = step.head_phase_peak + extra
+    relaxed = total_calls - clamped
+    recompute_credit = call_recompute_bytes[-1] if (relaxed > 0 and total_calls > 0) else 0
+    backward = step.backward_peak + extra - recompute_credit
+    return max(head_phase, backward, step.peak)
+
+
+def resolve_call_prefix_checkpoint_count(
+    step: StepMemory,
+    call_recompute_bytes: tuple[int, ...],
+    call_input_bytes: tuple[int, ...],
+    budget_bytes: int,
+) -> tuple[int, int]:
+    """Fewest checkpointed leading calls ``M`` in ``0..len(call_recompute_bytes)`` whose predicted peak fits."""
+    total_calls = len(call_recompute_bytes)
+    for checkpointed in range(total_calls + 1):
+        predicted = predict_call_prefix_peak(step, call_recompute_bytes, call_input_bytes, checkpointed)
+        if predicted <= budget_bytes or checkpointed == total_calls:
+            return checkpointed, predicted
+    raise AssertionError("unreachable: full checkpointing is always a candidate")
+
+
+def scale_step_memory_to_max_tokens(
+    step: StepMemory,
+    *,
+    base_allocated_bytes: int,
+    measured_tokens: int,
+    max_tokens: int,
+    call_recompute_bytes: tuple[int, ...] = (),
+) -> tuple[StepMemory, tuple[int, ...]] | None:
+    """Conservatively scale only the dynamic activation delta above ``base_allocated_bytes`` (weights and optimizer
+    state) from ``measured_tokens`` up to ``max_tokens``. Returns ``None`` when the measured step had no tokens or
+    would require extrapolating beyond :data:`MAX_BOUNDED_ROW_SCALE_RATIO`."""
+    if measured_tokens <= 0 or max_tokens <= 0:
+        return None
+    if max_tokens <= measured_tokens:
+        return step, call_recompute_bytes
+    ratio = max_tokens / measured_tokens
+    if ratio > MAX_BOUNDED_ROW_SCALE_RATIO:
+        return None
+    base = min(max(base_allocated_bytes, 0), step.peak)
+
+    def scale_peak(value: int) -> int:
+        delta = max(value - base, 0)
+        return max(value, base + math.ceil(delta * ratio))
+
+    scaled_step = StepMemory(
+        peak=scale_peak(step.peak),
+        head_phase_peak=scale_peak(step.head_phase_peak),
+        backward_peak=scale_peak(step.backward_peak),
+        layer_recompute_bytes=math.ceil(step.layer_recompute_bytes * ratio),
+        layer_input_bytes=step.layer_input_bytes,
+        reserved_peak=scale_peak(step.reserved_peak),
+        non_torch_bytes=step.non_torch_bytes,
+    )
+    scaled_calls = tuple(math.ceil(b * ratio) for b in call_recompute_bytes)
+    return scaled_step, scaled_calls
+
+
+def restore_call_prefix_checkpointing_policy(model: torch.nn.Module) -> None:
+    """Remove any per-pass checkpointing dispatchers installed by :func:`apply_call_prefix_checkpointing_policy`."""
+    backbone = backbone_with_layers(base_transformers_model(model))
+    if backbone is None:
+        return
+    state = getattr(backbone, _PASS_POLICY_STATE_ATTR, None)
+    if state is None:
+        return
+    orig_funcs, hook_handle = state
+    for layer, orig_fn in orig_funcs.items():
+        layer._gradient_checkpointing_func = orig_fn
+    if hook_handle is not None:
+        hook_handle.remove()
+    delattr(backbone, _PASS_POLICY_STATE_ATTR)
+
+
+def apply_call_prefix_checkpointing_policy(
+    model: torch.nn.Module, checkpointed_calls: int, call_layer_indices: tuple[int, ...]
+) -> int:
+    """Checkpoint the first ``checkpointed_calls`` forward calls in ``call_layer_indices`` and relax trailing calls.
+    When every call of a physical layer agrees (including ``0`` or ``len(call_layer_indices)``), only the layer's
+    boolean flag flips; only looped layers straddling the cut install a lightweight per-pass dispatcher."""
+    restore_call_prefix_checkpointing_policy(model)
+    backbone = backbone_with_layers(base_transformers_model(model))
+    layers = plan_layers(model)
+    if backbone is None or not layers:
+        raise RuntimeError(
+            f"{type(model).__name__} has no text decoder GradientCheckpointingLayer to set a policy on."
+        )
+    total_calls = len(call_layer_indices)
+    clamped = min(max(checkpointed_calls, 0), total_calls)
+    if clamped == 0:
+        for layer in layers:
+            layer.gradient_checkpointing = False
+        return 0
+    if clamped >= total_calls:
+        for layer in layers:
+            layer.gradient_checkpointing = True
+        return total_calls
+
+    per_layer_flags: list[list[bool]] = [[] for _ in layers]
+    for call_pos, layer_idx in enumerate(call_layer_indices):
+        if 0 <= layer_idx < len(layers):
+            per_layer_flags[layer_idx].append(call_pos < clamped)
+
+    orig_funcs: dict[GradientCheckpointingLayer, Any] = {}
+    cursors: list[list[int]] = []
+    for layer, flags in zip(layers, per_layer_flags, strict=True):
+        if not flags or all(flags):
+            layer.gradient_checkpointing = bool(flags)
+        elif not any(flags):
+            layer.gradient_checkpointing = False
+        else:
+            layer.gradient_checkpointing = True
+            orig_fn = layer._gradient_checkpointing_func
+            orig_funcs[layer] = orig_fn
+            cursor = [0]
+            cursors.append(cursor)
+            flag_tuple = tuple(flags)
+
+            @functools.wraps(orig_fn)
+            def _pass_dispatch(
+                function,
+                *args,
+                _orig=orig_fn,
+                _flags=flag_tuple,
+                _cursor=cursor,
+                **kwargs,
+            ):
+                idx = _cursor[0]
+                _cursor[0] = idx + 1
+                if idx < len(_flags) and _flags[idx]:
+                    return _orig(function, *args, **kwargs)
+                return function(*args, **kwargs)
+
+            layer._gradient_checkpointing_func = _pass_dispatch
+
+    if orig_funcs:
+        def _reset_cursors(_module, _args):
+            for c in cursors:
+                c[0] = 0
+
+        hook_handle = backbone.register_forward_pre_hook(_reset_cursors)
+        setattr(backbone, _PASS_POLICY_STATE_ATTR, (orig_funcs, hook_handle))
+    return clamped
 
 
 def fingerprint_mismatches(saved: dict[str, Any], live: dict[str, Any]) -> list[str]:

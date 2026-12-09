@@ -6,10 +6,17 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.distributed.fsdp import FSDPModule
+from torch.distributed.tensor import DTensor
 
 from halo.distributed.expert_parallel.moe_layer.frozen_banks import EPFrozenBankMixin
 from halo.distributed.expert_parallel.moe_layer.shared_experts_layer import EPGroupLimitedMoELayerBase
 from halo.kernels.fused_glu import resolve_softcapped_glu_mul
+from halo.kernels.router_topk import (
+    fused_sigmoid_topk_router,
+    supports_fused_sigmoid_topk_router,
+    warm_router_topk_kernels,
+)
 from halo.models.moe.family_specs import INKLING2, INKLING2_LOOP
 
 
@@ -30,6 +37,52 @@ class EPInkling2MoELayer(EPFrozenBankMixin, EPGroupLimitedMoELayerBase):
         dtype."""
         with torch.amp.autocast("cuda", enabled=False):
             return F.linear(self._router_input(flat).float(), self.gate.weight.float())
+
+    def _route_hidden_states(self, flat: torch.Tensor, **kwargs) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fused single-launch sigmoid-biased top-k router on CUDA when ungrouped, non-replay, and unsharded; falls
+        back cleanly to the base path otherwise."""
+        if (
+            flat.is_cuda
+            and self.n_group == 1
+            and self.norm_topk_prob
+            and self._forced_topk_indices is None
+            and not isinstance(self.gate, FSDPModule)
+            and not (
+                self.gate._forward_hooks
+                or self.gate._forward_pre_hooks
+                or self.gate._backward_hooks
+                or self.gate._backward_pre_hooks
+            )
+        ):
+            weight = self.gate.weight
+            if not isinstance(weight, DTensor):
+                target = self._native_balancing_target()
+                if target is None and self._native_balancing_attr and not self._native_slot_absence_is_legal():
+                    return super()._route_hidden_states(flat, **kwargs)
+                native_bias = getattr(*target) if target is not None else None
+                transient_bias = self._transient_balancing_bias(flat)
+                if native_bias is not None and transient_bias is not None:
+                    bias = native_bias + transient_bias
+                else:
+                    bias = native_bias if native_bias is not None else transient_bias
+                if (bias is None or not isinstance(bias, DTensor)) and supports_fused_sigmoid_topk_router(
+                    flat, weight, self.top_k, bias
+                ):
+                    return fused_sigmoid_topk_router(
+                        flat,
+                        weight,
+                        bias,
+                        self.top_k,
+                        self.routed_scaling_factor,
+                        self._TOPK_WEIGHT_NORM_EPS,
+                    )
+        return super()._route_hidden_states(flat, **kwargs)
+
+    def _warm_expert_kernels(self, device: torch.device, dtype: torch.dtype, hidden: int, top_k: int) -> None:
+        was_warmed = self._expert_kernels_warmed
+        super()._warm_expert_kernels(device, dtype, hidden, top_k)
+        if not was_warmed and self._expert_kernels_warmed and device.type == "cuda":
+            warm_router_topk_kernels(device, dtype, hidden, self.num_experts, top_k)
 
     def _adopt_expert_compute(self, original_layer: nn.Module, experts: nn.Module) -> None:
         """``Inkling2SoftcappedSwiGLU(gate, up)`` is the whole combine: fused through ``GluCombine`` where the

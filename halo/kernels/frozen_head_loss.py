@@ -160,6 +160,7 @@ class _FrozenHeadChunkedCE(torch.autograd.Function):
         reduction: str,
         ignore_index: int,
         compute_entropy: bool,
+        precomputed_valid_idx: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         n_rows = hidden.shape[0]
         vocab_size = weight.shape[0]
@@ -174,8 +175,11 @@ class _FrozenHeadChunkedCE(torch.autograd.Function):
             return zero_loss, preds, zero_ent
 
         targets_c = targets.contiguous()
-        # One compacting sync drops ignored prompt tokens before 200k-wide lm_head GEMMs (saving ~20% GEMM FLOPs).
-        valid_idx = torch.nonzero(targets_c != ignore_index, as_tuple=False).squeeze(-1)
+        if precomputed_valid_idx is not None:
+            valid_idx = precomputed_valid_idx
+        else:
+            # One compacting sync drops ignored prompt tokens before 200k-wide lm_head GEMMs (saving ~20% GEMM FLOPs).
+            valid_idx = torch.nonzero(targets_c != ignore_index, as_tuple=False).squeeze(-1)
         n_valid = int(valid_idx.numel())
         if n_valid == 0:
             zero_loss = torch.zeros((), device=hidden.device, dtype=torch.float32)
@@ -255,14 +259,14 @@ class _FrozenHeadChunkedCE(torch.autograd.Function):
     def backward(ctx, grad_loss: torch.Tensor, _grad_preds, _grad_entropy):
         dhidden_work, valid_idx = ctx.saved_tensors
         if dhidden_work is None:
-            return None, None, None, None, None, None, None, None
+            return None, None, None, None, None, None, None, None, None
         scaled = (dhidden_work.float() * grad_loss.float()).to(dhidden_work.dtype)
         if valid_idx is not None:
             dhidden = torch.zeros((ctx.n_rows, scaled.shape[1]), device=scaled.device, dtype=scaled.dtype)
             dhidden.index_copy_(0, valid_idx, scaled)
         else:
             dhidden = scaled
-        return dhidden, None, None, None, None, None, None, None
+        return dhidden, None, None, None, None, None, None, None, None
 
 
 def _supports_frozen_head_ce_autocast(device: torch.device) -> bool:
@@ -295,6 +299,7 @@ def frozen_head_chunked_ce(
     reduction: str = "mean",
     ignore_index: int = LABEL_IGNORE_INDEX,
     return_entropy: bool = False,
+    valid_idx: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Chunked cross-entropy over a frozen output embedding, returning ``(fp32 loss, predicted_tokens)`` or
     ``(fp32 loss, predicted_tokens, fp32 mean_entropy)`` when ``return_entropy=True``."""
@@ -346,6 +351,7 @@ def frozen_head_chunked_ce(
         reduction,
         ignore_index,
         return_entropy,
+        valid_idx,
     )
     return (loss, preds, entropy) if return_entropy else (loss, preds)
 
