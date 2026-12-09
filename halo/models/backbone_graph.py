@@ -23,7 +23,9 @@ from halo.runtime.ranks import is_global_main_process
 logger = logging.getLogger(__name__)
 
 _INKLING2_BACKBONE_CLASSES = (
+    inkling2_modeling.Inkling2Model,
     inkling2_modeling.Inkling2TextModel,
+    inkling2_loop_modeling.Inkling2LoopModel,
     inkling2_loop_modeling.Inkling2LoopTextModel,
 )
 _ALLOWED_KWARGS = frozenset({"input_ids", "attention_mask", "position_ids", "use_cache"})
@@ -96,9 +98,20 @@ def _has_active_dropout(backbone: nn.Module) -> bool:
     return False
 
 
+def _text_attn_impl(backbone: nn.Module) -> str | None:
+    cfg = getattr(backbone, "config", None)
+    if cfg is None:
+        return None
+    impl = getattr(cfg, "_attn_implementation", None)
+    if impl == INKLING2_RELATIVE_FLEX:
+        return impl
+    text_cfg = cfg.get_text_config() if hasattr(cfg, "get_text_config") else None
+    return getattr(text_cfg, "_attn_implementation", None)
+
+
 def _fast_mask_arg(backbone: nn.Module) -> dict[str, None] | None:
     if isinstance(backbone, _INKLING2_BACKBONE_CLASSES):
-        if getattr(backbone.config, "_attn_implementation", None) == INKLING2_RELATIVE_FLEX:
+        if _text_attn_impl(backbone) == INKLING2_RELATIVE_FLEX:
             return {"full_attention": None, "sliding_attention": None, "linear_attention": None}
         return None
     return None
@@ -106,7 +119,7 @@ def _fast_mask_arg(backbone: nn.Module) -> dict[str, None] | None:
 
 def _can_skip_mask_builder(backbone: nn.Module) -> bool:
     if isinstance(backbone, _INKLING2_BACKBONE_CLASSES):
-        return getattr(backbone.config, "_attn_implementation", None) == INKLING2_RELATIVE_FLEX
+        return _text_attn_impl(backbone) == INKLING2_RELATIVE_FLEX
     return False
 
 
@@ -167,15 +180,16 @@ class BackboneGraphRunner:
         ac_dtype: torch.dtype,
     ) -> _CapturedBackbone | None:
         device = input_ids.device
-        if _has_hooks(backbone) or _has_active_dropout(backbone):
+        text_backbone = getattr(backbone, "language_model", backbone)
+        if _has_hooks(backbone) or _has_hooks(text_backbone) or _has_active_dropout(text_backbone):
             return None
 
-        trainable_params = tuple(p for p in backbone.parameters() if p.requires_grad)
+        trainable_params = tuple(p for p in text_backbone.parameters() if p.requires_grad)
         if not trainable_params:
             return None
 
         tracked_tensors: list[torch.Tensor] = [*trainable_params]
-        for mod in backbone.modules():
+        for mod in text_backbone.modules():
             for attr in ("balancing_biases", "expert_load_counter"):
                 val = getattr(mod, attr, None)
                 if isinstance(val, torch.Tensor):
@@ -252,13 +266,14 @@ class BackboneGraphRunner:
     ):
         """Run ``backbone(**call_kwargs)`` via paired CUDA Graphs when eligible, else eager."""
         input_ids = call_kwargs.get("input_ids")
+        active_keys = {k for k, v in call_kwargs.items() if v is not None}
         if (
             not isinstance(input_ids, torch.Tensor)
             or not input_ids.is_cuda
             or input_ids.ndim != 2
             or not all_attended
             or not sequential_positions
-            or not (set(call_kwargs.keys()) <= _ALLOWED_KWARGS)
+            or not (active_keys <= _ALLOWED_KWARGS)
             or not _can_skip_mask_builder(backbone)
         ):
             return backbone(**call_kwargs)

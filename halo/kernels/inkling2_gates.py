@@ -1395,7 +1395,7 @@ class _FusedTripleMessageGateNormCast(torch.autograd.Function):
                 fg_q.stride(0),
                 float(eps),
                 BLOCK_H=block_h,
-                num_warps=8,
+                num_warps=16 if block_h >= 4096 else 8,
             )
         fg_dtype = fg_q.dtype
         del fg_q, fg_k, fg_v
@@ -1458,7 +1458,7 @@ class _FusedTripleMessageGateNormCast(torch.autograd.Function):
                 dy_k.stride(0),
                 dy_v.stride(0),
                 BLOCK_H=block_h,
-                num_warps=8,
+                num_warps=16 if block_h >= 4096 else 8,
             )
             del fg_q, fg_k, fg_v
 

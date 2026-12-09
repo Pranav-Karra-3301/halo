@@ -167,8 +167,11 @@ class _FusedSigmoidTopKRouter(torch.autograd.Function):
             k_pad = max(2, triton.next_power_of_2(top_k))
             block_m = 32
             block_k = 64
-            # BF16 (7-bit mantissa) and FP16 (10-bit mantissa) both embed without rounding into TF32 (10-bit).
-            use_tf32 = x2d.dtype in (torch.bfloat16, torch.float16) and w_c.dtype in (torch.bfloat16, torch.float16)
+            # BF16 (7-bit mantissa) and FP16 (10-bit mantissa) embed exactly into TF32 (10-bit); for FP32 router
+            # weights, mirror cuBLAS allow_tf32 so we never fall back to slow non-tensor-core IEEE tl.dot.
+            use_tf32 = x2d.dtype in (torch.bfloat16, torch.float16) and (
+                w_c.dtype in (torch.bfloat16, torch.float16) or bool(torch.backends.cuda.matmul.allow_tf32)
+            )
             _sigmoid_topk_router_fwd_kernel[(triton.cdiv(n_tokens, block_m),)](
                 x2d,
                 w_c,
@@ -257,9 +260,14 @@ def supports_fused_sigmoid_topk_router(
 ) -> bool:
     """True when :func:`fused_sigmoid_topk_router` can serve this router call on CUDA."""
     num_experts = weight.shape[0]
+    weight_tf32_fast = weight.dtype in (torch.bfloat16, torch.float16) or (
+        weight.dtype == torch.float32 and bool(torch.backends.cuda.matmul.allow_tf32)
+    )
     return (
         x.is_cuda
         and weight.is_cuda
+        and x.dtype in (torch.bfloat16, torch.float16)
+        and weight_tf32_fast
         and 1 <= top_k <= _MAX_FUSED_TOP_K
         and top_k <= num_experts <= _MAX_FUSED_EXPERTS
         and (bias is None or (bias.is_cuda and bias.ndim == 1 and bias.shape[0] == num_experts))
