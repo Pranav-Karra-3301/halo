@@ -28,10 +28,16 @@ from halo.kernels.inkling2_gates import (
     fused_triple_dual_rms_norm_cat,
     fused_triple_message_gate_norm_cast,
 )
+from halo.kernels.inkling2_rel_attn import factorized_rel_attn_enabled
 from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
 from halo.kernels.lora_linear import fused_mul_sigmoid_lora_linear, fused_shared_input_lora_packed
 from halo.kernels.short_convolution import fused_dynamic_short_conv_k4, fused_static_short_conv_k4
-from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX, positions_have_restart
+from halo.models.attention.inkling2_relative_flex import (
+    INKLING2_RELATIVE_FLEX,
+    FactorizedRelativeBias,
+    inkling2_relative_flex_attention,
+    positions_have_restart,
+)
 from halo.models.attention.tensor_memo import cached_on_tensor
 from halo.models.families.inkling2_packing import (
     PACKED_KV_DYN_ATTR,
@@ -352,14 +358,13 @@ def _relative_distance_forward(upstream):
     return get_relative_distance
 
 
-def _apply_rel_bias_after_linear(
+def _apply_rel_states_norm(
     rel_bias_mod: nn.Module, relative_states: torch.Tensor, position_ids: torch.Tensor
 ) -> torch.Tensor:
-    """Apply ``RelativePositionBias`` norm + ``@ proj`` on ``[B, L, H, d_rel]`` (contiguous or row-strided)."""
+    """Apply ``RelativePositionBias`` norm + ``[B, L, H, d_rel] -> [B, H, L, d_rel]`` transpose without ``@ proj``."""
     norm = rel_bias_mod.norm
     if (
-        rel_bias_mod.proj.ndim == 2
-        and relative_states.is_cuda
+        relative_states.is_cuda
         and _is_plain_tensor(relative_states)
         and relative_states.ndim == 4
         and relative_states.shape[-1] <= 256
@@ -367,9 +372,9 @@ def _apply_rel_bias_after_linear(
         and (not hasattr(norm, "scale") or _is_plain_tensor(norm.scale))
     ):
         if isinstance(norm, _SCALED_L2_CLIP_CLASSES):
-            return fused_l2_clip(relative_states, norm.threshold, scale=norm.scale, transpose_out=True) @ rel_bias_mod.proj
+            return fused_l2_clip(relative_states, norm.threshold, scale=norm.scale, transpose_out=True)
         if isinstance(norm, _L2_CLIP_CLASSES):
-            return fused_l2_clip(relative_states, norm.threshold, transpose_out=True) @ rel_bias_mod.proj
+            return fused_l2_clip(relative_states, norm.threshold, transpose_out=True)
         if (
             isinstance(norm, _LOG_SCALED_L2_CLIP_CLASSES)
             and position_ids is not None
@@ -380,21 +385,26 @@ def _apply_rel_bias_after_linear(
             tau = _cached_log_scale_tau(
                 position_ids, norm.log_scale.log_scaling_alpha, norm.log_scale.log_scaling_n_floor
             )
-            return (
-                fused_l2_clip(
-                    relative_states, norm.l2_clip.threshold, scale=norm.scale, tau=tau, transpose_out=True
-                )
-                @ rel_bias_mod.proj
+            return fused_l2_clip(
+                relative_states, norm.l2_clip.threshold, scale=norm.scale, tau=tau, transpose_out=True
             )
-    relative_states = norm(relative_states, position_ids)
+    return norm(relative_states, position_ids).transpose(1, 2).contiguous()
+
+
+def _apply_rel_bias_after_linear(
+    rel_bias_mod: nn.Module, relative_states: torch.Tensor, position_ids: torch.Tensor
+) -> torch.Tensor:
+    """Apply ``RelativePositionBias`` norm + ``@ proj`` on ``[B, L, H, d_rel]`` (contiguous or row-strided)."""
     if rel_bias_mod.proj.ndim == 2:
-        return relative_states.transpose(1, 2).contiguous() @ rel_bias_mod.proj
+        return _apply_rel_states_norm(rel_bias_mod, relative_states, position_ids) @ rel_bias_mod.proj
+    relative_states = rel_bias_mod.norm(relative_states, position_ids)
     return (relative_states @ rel_bias_mod.proj).transpose(1, 2).contiguous()
 
 
 def _relative_position_bias_forward(upstream):
-    """Under ``inkling2_relative_flex``, the contiguous ``[batch, heads, q_len, rel_extent]`` logits in place of the
-    dense ``[batch, heads, q_len, kv_len]`` bias the eager path adds."""
+    """Under ``inkling2_relative_flex``, the contiguous ``[batch, heads, q_len, rel_extent]`` logits (or a
+    :class:`FactorizedRelativeBias` when fused factorized Triton attention is active) in place of the dense
+    ``[batch, heads, q_len, kv_len]`` bias the eager path adds."""
 
     def forward(self, hidden_states, relative_distance, position_ids):
         # A KV-cache decode step has fewer queries than keys and runs the eager attention.
@@ -405,6 +415,13 @@ def _relative_position_bias_forward(upstream):
                 relative_distance = positions[:, None] - positions[None, :]
             return upstream(self, hidden_states, relative_distance, position_ids)
         relative_states = self.linear(hidden_states).view(*hidden_states.shape[:-1], self.num_heads, -1)
+        if (
+            getattr(self, "emits_factorized_logits", False)
+            and self.proj.ndim == 2
+            and hidden_states.is_cuda
+            and factorized_rel_attn_enabled()
+        ):
+            return FactorizedRelativeBias(_apply_rel_states_norm(self, relative_states, position_ids), self.proj)
         return _apply_rel_bias_after_linear(self, relative_states, position_ids)
 
     return forward
@@ -649,14 +666,24 @@ def _attention_forward(upstream, *, is_full: bool):
             )
 
         d_rel = rel_raw.shape[-1] // self.num_heads
-        position_bias = _apply_rel_bias_after_linear(
-            self.relative_position_bias, rel_raw.unflatten(-1, (self.num_heads, d_rel)), position_ids
-        )
-        sinks = sinks_raw.transpose(1, 2).unsqueeze(-1)
-
+        rel_states_raw = rel_raw.unflatten(-1, (self.num_heads, d_rel))
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, inkling2_modeling.eager_attention_forward
         )
+        if (
+            attention_interface is inkling2_relative_flex_attention
+            and self.relative_position_bias.proj.ndim == 2
+            and factorized_rel_attn_enabled()
+        ):
+            position_bias = FactorizedRelativeBias(
+                _apply_rel_states_norm(self.relative_position_bias, rel_states_raw, position_ids),
+                self.relative_position_bias.proj,
+            )
+        else:
+            position_bias = _apply_rel_bias_after_linear(
+                self.relative_position_bias, rel_states_raw, position_ids
+            )
+        sinks = sinks_raw.transpose(1, 2).unsqueeze(-1)
         attn_output, attn_weights = attention_interface(
             self,
             query_states,
@@ -702,9 +729,9 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
     @functools.wraps(upstream)
     def forward(self, *args, **kwargs):
         attention = self.self_attn
-        attention.relative_position_bias.emits_compact_logits = (
-            attention.config._attn_implementation == INKLING2_RELATIVE_FLEX
-        )
+        is_rel_flex = attention.config._attn_implementation == INKLING2_RELATIVE_FLEX
+        attention.relative_position_bias.emits_compact_logits = is_rel_flex
+        attention.relative_position_bias.emits_factorized_logits = is_rel_flex
         cache = kwargs.get("cache")
         positions = kwargs.get("position_ids") if cache is None else None
         convolutions = (
@@ -833,6 +860,7 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
             hidden_states = self.post_mlp_convolution(hidden_states, **conv_kwargs)
             return fused_add_cast(residual, hidden_states, dtype)
         finally:
+            attention.relative_position_bias.emits_factorized_logits = False
             for convolution in convolutions:
                 convolution.document_positions = None
 

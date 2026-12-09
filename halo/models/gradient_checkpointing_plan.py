@@ -11,6 +11,7 @@ from typing import Any
 import torch
 from transformers.modeling_layers import GradientCheckpointingLayer
 
+from halo.models.gradient_checkpointing import active_recompute_scope, in_backward_pass
 from halo.models.introspection.module_tree import backbone_with_layers, decoder_layers
 from halo.models.introspection.unwrapping import base_transformers_model
 
@@ -212,6 +213,99 @@ def resolve_call_prefix_checkpoint_count(
     raise AssertionError("unreachable: full checkpointing is always a candidate")
 
 
+def _call_tier_extras(
+    call_full_bytes: tuple[int, ...],
+    call_mlp_bytes: tuple[int, ...],
+    call_input_bytes: tuple[int, ...],
+    call_mlp_io_bytes: tuple[int, ...],
+) -> tuple[list[int], list[int]]:
+    full_extra: list[int] = []
+    moe_only_extra: list[int] = []
+    for full_b, mlp_b, inp_b, mlp_io_b in zip(
+        call_full_bytes, call_mlp_bytes, call_input_bytes, call_mlp_io_bytes, strict=True
+    ):
+        f_ext = max(full_b - inp_b, 0)
+        saved_by_moe_gc = max(mlp_b - mlp_io_b, 0)
+        m_ext = max(f_ext - saved_by_moe_gc, 0)
+        full_extra.append(f_ext)
+        moe_only_extra.append(m_ext)
+    return full_extra, moe_only_extra
+
+
+def predict_two_tier_peak(
+    step: StepMemory,
+    call_full_bytes: tuple[int, ...],
+    call_mlp_bytes: tuple[int, ...],
+    call_input_bytes: tuple[int, ...],
+    call_mlp_io_bytes: tuple[int, ...],
+    full_calls: int,
+    moe_only_calls: int,
+) -> int:
+    """Peak allocated bytes for a two-tier call policy: calls ``0..full_calls - 1`` checkpoint the whole layer,
+    calls ``full_calls..full_calls + moe_only_calls - 1`` keep attention uncheckpointed and checkpoint only
+    ``layer.mlp``, and trailing calls run completely uncheckpointed."""
+    total_calls = len(call_full_bytes)
+    if total_calls == 0:
+        return step.peak
+    f = min(max(full_calls, 0), total_calls)
+    m = min(max(moe_only_calls, 0), total_calls - f)
+    cut_none = f + m
+    full_extra, moe_only_extra = _call_tier_extras(
+        call_full_bytes, call_mlp_bytes, call_input_bytes, call_mlp_io_bytes
+    )
+    extra = sum(moe_only_extra[f:cut_none]) + sum(full_extra[cut_none:])
+    head_phase = step.head_phase_peak + extra
+
+    live = extra
+    bwd_peak = step.backward_peak
+    for k in range(total_calls - 1, -1, -1):
+        if k >= cut_none:
+            recompute_k = 0
+            freed_k = full_extra[k]
+        elif k >= f:
+            recompute_k = call_mlp_bytes[k]
+            freed_k = moe_only_extra[k]
+        else:
+            recompute_k = call_full_bytes[k]
+            freed_k = 0
+        peak_k = step.backward_peak + live - max(call_full_bytes[k] - recompute_k, 0)
+        if peak_k > bwd_peak:
+            bwd_peak = peak_k
+        live -= freed_k
+    return max(head_phase, bwd_peak, step.peak)
+
+
+def resolve_two_tier_checkpoint_counts(
+    step: StepMemory,
+    call_full_bytes: tuple[int, ...],
+    call_mlp_bytes: tuple[int, ...],
+    call_input_bytes: tuple[int, ...],
+    call_mlp_io_bytes: tuple[int, ...],
+    budget_bytes: int,
+) -> tuple[int, int, int]:
+    """Resolve ``(full_calls, moe_only_calls, predicted_peak)`` minimizing full-layer checkpointing first (so
+    attention stays uncheckpointed across all calls whenever possible), then minimizing ``moe_only`` checkpointing."""
+    total_calls = len(call_full_bytes)
+    for full_calls in range(total_calls + 1):
+        moe_only = total_calls - full_calls
+        predicted = predict_two_tier_peak(
+            step, call_full_bytes, call_mlp_bytes, call_input_bytes, call_mlp_io_bytes, full_calls, moe_only
+        )
+        if predicted <= budget_bytes or full_calls == total_calls:
+            if full_calls > 0:
+                return full_calls, moe_only, predicted
+            break
+
+    # All calls fit with zero full-layer GC; now relax trailing moe_only calls to completely uncheckpointed.
+    for moe_only in range(total_calls + 1):
+        predicted = predict_two_tier_peak(
+            step, call_full_bytes, call_mlp_bytes, call_input_bytes, call_mlp_io_bytes, 0, moe_only
+        )
+        if predicted <= budget_bytes or moe_only == total_calls:
+            return 0, moe_only, predicted
+    raise AssertionError("unreachable: moe_only == total_calls always terminates")
+
+
 def scale_step_memory_to_max_tokens(
     step: StepMemory,
     *,
@@ -249,28 +343,52 @@ def scale_step_memory_to_max_tokens(
     return scaled_step, scaled_calls
 
 
+def _checkpoint_is_non_reentrant(checkpoint_func: Any) -> bool:
+    while (wrapped := getattr(checkpoint_func, "__wrapped__", None)) is not None:
+        checkpoint_func = wrapped
+    return getattr(checkpoint_func, "keywords", {}).get("use_reentrant") is False
+
+
+def has_active_sublayer_checkpointing(model: torch.nn.Module) -> bool:
+    """True when any decoder layer currently wraps ``layer.mlp`` with selective sub-layer checkpointing."""
+    backbone = backbone_with_layers(base_transformers_model(model))
+    if backbone is None:
+        return False
+    state = getattr(backbone, _PASS_POLICY_STATE_ATTR, None)
+    return bool(state is not None and len(state) >= 3 and state[1])
+
+
 def restore_call_prefix_checkpointing_policy(model: torch.nn.Module) -> None:
-    """Remove any per-pass checkpointing dispatchers installed by :func:`apply_call_prefix_checkpointing_policy`."""
+    """Remove any per-pass or sub-layer checkpointing dispatchers installed on the decoder backbone."""
     backbone = backbone_with_layers(base_transformers_model(model))
     if backbone is None:
         return
     state = getattr(backbone, _PASS_POLICY_STATE_ATTR, None)
     if state is None:
         return
-    orig_funcs, hook_handle = state
+    orig_funcs, orig_mlp_forwards, hook_handle = state
     for layer, orig_fn in orig_funcs.items():
         layer._gradient_checkpointing_func = orig_fn
+    for mlp, (had_instance_fwd, orig_mlp_fwd) in orig_mlp_forwards.items():
+        if had_instance_fwd:
+            mlp.forward = orig_mlp_fwd
+        elif "forward" in mlp.__dict__:
+            delattr(mlp, "forward")
     if hook_handle is not None:
         hook_handle.remove()
     delattr(backbone, _PASS_POLICY_STATE_ATTR)
 
 
-def apply_call_prefix_checkpointing_policy(
-    model: torch.nn.Module, checkpointed_calls: int, call_layer_indices: tuple[int, ...]
-) -> int:
-    """Checkpoint the first ``checkpointed_calls`` forward calls in ``call_layer_indices`` and relax trailing calls.
-    When every call of a physical layer agrees (including ``0`` or ``len(call_layer_indices)``), only the layer's
-    boolean flag flips; only looped layers straddling the cut install a lightweight per-pass dispatcher."""
+def apply_two_tier_checkpointing_policy(
+    model: torch.nn.Module,
+    full_calls: int,
+    moe_only_calls: int,
+    call_layer_indices: tuple[int, ...],
+) -> tuple[int, int]:
+    """Apply a two-tier checkpointing policy across ``call_layer_indices``:
+    - Calls ``0..full_calls - 1``: full-layer checkpointing.
+    - Calls ``full_calls..full_calls + moe_only_calls - 1``: attention uncheckpointed, ``layer.mlp`` checkpointed.
+    - Trailing calls: completely uncheckpointed (leaves bare flags and zero wrappers when ``full == moe_only == 0``)."""
     restore_call_prefix_checkpointing_policy(model)
     backbone = backbone_with_layers(base_transformers_model(model))
     layers = plan_layers(model)
@@ -279,43 +397,61 @@ def apply_call_prefix_checkpointing_policy(
             f"{type(model).__name__} has no text decoder GradientCheckpointingLayer to set a policy on."
         )
     total_calls = len(call_layer_indices)
-    clamped = min(max(checkpointed_calls, 0), total_calls)
-    if clamped == 0:
+    f = min(max(full_calls, 0), total_calls)
+    m = min(max(moe_only_calls, 0), total_calls - f)
+    if f == 0 and m == 0:
         for layer in layers:
             layer.gradient_checkpointing = False
-        return 0
-    if clamped >= total_calls:
+        return 0, 0
+    if f >= total_calls:
         for layer in layers:
             layer.gradient_checkpointing = True
-        return total_calls
+        return total_calls, 0
 
-    per_layer_flags: list[list[bool]] = [[] for _ in layers]
+    # Per-call mode per physical layer: 2 = full, 1 = moe_only, 0 = none.
+    per_layer_modes: list[list[int]] = [[] for _ in layers]
+    cut_none = f + m
     for call_pos, layer_idx in enumerate(call_layer_indices):
         if 0 <= layer_idx < len(layers):
-            per_layer_flags[layer_idx].append(call_pos < clamped)
+            if call_pos < f:
+                per_layer_modes[layer_idx].append(2)
+            elif call_pos < cut_none:
+                per_layer_modes[layer_idx].append(1)
+            else:
+                per_layer_modes[layer_idx].append(0)
 
     orig_funcs: dict[GradientCheckpointingLayer, Any] = {}
+    orig_mlp_forwards: dict[torch.nn.Module, tuple[bool, Any]] = {}
     cursors: list[list[int]] = []
-    for layer, flags in zip(layers, per_layer_flags, strict=True):
-        if not flags or all(flags):
-            layer.gradient_checkpointing = bool(flags)
-        elif not any(flags):
+
+    for layer, modes in zip(layers, per_layer_modes, strict=True):
+        if not modes:
+            layer.gradient_checkpointing = False
+            continue
+        has_full = any(mode == 2 for mode in modes)
+        all_full = all(mode == 2 for mode in modes)
+        has_moe = any(mode == 1 for mode in modes)
+        orig_gc = layer._gradient_checkpointing_func
+
+        if all_full:
+            layer.gradient_checkpointing = True
+            continue
+        if not has_full:
             layer.gradient_checkpointing = False
         else:
             layer.gradient_checkpointing = True
-            orig_fn = layer._gradient_checkpointing_func
-            orig_funcs[layer] = orig_fn
-            cursor = [0]
-            cursors.append(cursor)
-            flag_tuple = tuple(flags)
+            orig_funcs[layer] = orig_gc
+            layer_cursor = [0]
+            cursors.append(layer_cursor)
+            full_flags = tuple(mode == 2 for mode in modes)
 
-            @functools.wraps(orig_fn)
+            @functools.wraps(orig_gc)
             def _pass_dispatch(
                 function,
                 *args,
-                _orig=orig_fn,
-                _flags=flag_tuple,
-                _cursor=cursor,
+                _orig=orig_gc,
+                _flags=full_flags,
+                _cursor=layer_cursor,
                 **kwargs,
             ):
                 idx = _cursor[0]
@@ -326,14 +462,65 @@ def apply_call_prefix_checkpointing_policy(
 
             layer._gradient_checkpointing_func = _pass_dispatch
 
-    if orig_funcs:
+        if has_moe:
+            mlp = getattr(layer, "mlp", None)
+            if isinstance(mlp, torch.nn.Module) and orig_gc is not None:
+                had_instance_fwd = "forward" in mlp.__dict__
+                orig_mlp_fwd = mlp.forward
+                orig_mlp_forwards[mlp] = (had_instance_fwd, orig_mlp_fwd)
+                mlp_cursor = [0]
+                cursors.append(mlp_cursor)
+                mode_tuple = tuple(modes)
+                non_reentrant = _checkpoint_is_non_reentrant(orig_gc)
+
+                @functools.wraps(orig_mlp_fwd)
+                def _mlp_pass_dispatch(
+                    *args,
+                    _layer=layer,
+                    _orig_gc=orig_gc,
+                    _orig_mlp=orig_mlp_fwd,
+                    _modes=mode_tuple,
+                    _cursor=mlp_cursor,
+                    _non_reentrant=non_reentrant,
+                    **kwargs,
+                ):
+                    if not _layer.training or in_backward_pass():
+                        return _orig_mlp(*args, **kwargs)
+                    scope = active_recompute_scope()
+                    grad_active = torch.is_grad_enabled() or (
+                        scope is not None and scope.grad_enabled and not scope.is_recompute
+                    )
+                    if not grad_active:
+                        return _orig_mlp(*args, **kwargs)
+                    idx = _cursor[0]
+                    _cursor[0] = idx + 1
+                    if (
+                        idx < len(_modes)
+                        and _modes[idx] == 1
+                        and (_non_reentrant or any(isinstance(a, torch.Tensor) and a.requires_grad for a in args))
+                    ):
+                        return _orig_gc(_orig_mlp, *args, **kwargs)
+                    return _orig_mlp(*args, **kwargs)
+
+                mlp.forward = _mlp_pass_dispatch
+
+    if orig_funcs or orig_mlp_forwards:
         def _reset_cursors(_module, _args):
-            for c in cursors:
-                c[0] = 0
+            if not in_backward_pass():
+                for c in cursors:
+                    c[0] = 0
 
         hook_handle = backbone.register_forward_pre_hook(_reset_cursors)
-        setattr(backbone, _PASS_POLICY_STATE_ATTR, (orig_funcs, hook_handle))
-    return clamped
+        setattr(backbone, _PASS_POLICY_STATE_ATTR, (orig_funcs, orig_mlp_forwards, hook_handle))
+    return f, m
+
+
+def apply_call_prefix_checkpointing_policy(
+    model: torch.nn.Module, checkpointed_calls: int, call_layer_indices: tuple[int, ...]
+) -> int:
+    """Checkpoint the first ``checkpointed_calls`` forward calls in ``call_layer_indices`` and relax trailing calls."""
+    full_applied, _ = apply_two_tier_checkpointing_policy(model, checkpointed_calls, 0, call_layer_indices)
+    return full_applied
 
 
 def fingerprint_mismatches(saved: dict[str, Any], live: dict[str, Any]) -> list[str]:

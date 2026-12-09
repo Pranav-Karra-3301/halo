@@ -16,8 +16,12 @@ from halo.models.gradient_checkpointing import enable_scoped_gradient_checkpoint
 from halo.models.gradient_checkpointing_plan import (
     StepMemory,
     apply_call_prefix_checkpointing_policy,
+    apply_two_tier_checkpointing_policy,
+    has_active_sublayer_checkpointing,
     predict_call_prefix_peak,
+    predict_two_tier_peak,
     resolve_call_prefix_checkpoint_count,
+    resolve_two_tier_checkpoint_counts,
     restore_call_prefix_checkpointing_policy,
     scale_step_memory_to_max_tokens,
 )
@@ -227,6 +231,109 @@ def test_extract_cpu_batch_meta():
     )
     assert all_att2 is False
     assert seq_pos2 is False
+
+
+class _DummyLoopedAttnMlpLayer(GradientCheckpointingLayer):
+    """Layer with separate attention-like and MLP submodules to test two-tier ``moe_only`` checkpointing."""
+
+    def __init__(self, hidden: int):
+        super().__init__()
+        self.attn = nn.Linear(hidden, hidden, bias=False)
+        self.mlp = nn.Sequential(nn.Linear(hidden, hidden * 2, bias=False), nn.SiLU(), nn.Linear(hidden * 2, hidden, bias=False))
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        h = hidden_states + 0.1 * torch.tanh(self.attn(hidden_states))
+        return h + 0.1 * self.mlp(h)
+
+
+class _DummyLoopedAttnMlpModel(nn.Module):
+    def __init__(self, hidden: int = 16):
+        super().__init__()
+        self.model = _DummyLoopedBackbone(hidden)
+        self.model.layers = nn.ModuleList([_DummyLoopedAttnMlpLayer(hidden) for _ in range(6)])
+        self.config = SimpleNamespace(model_type="inkling2_loop")
+
+    def gradient_checkpointing_enable(
+        self, gradient_checkpointing_kwargs=None, every_n_layers=None, offload=False
+    ) -> None:
+        gc_fn = partial(checkpoint, **(gradient_checkpointing_kwargs or {}))
+        for layer in self.model.layers:
+            layer.gradient_checkpointing = True
+            layer._gradient_checkpointing_func = gc_fn
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.model(x)
+
+
+def test_two_tier_policy_resolution_and_straddling_loop_parity():
+    gib = 2**30
+    step = StepMemory(
+        peak=62 * gib,
+        head_phase_peak=60 * gib,
+        backward_peak=62 * gib,
+        layer_recompute_bytes=3 * gib,
+        layer_input_bytes=0,
+        reserved_peak=63 * gib,
+        non_torch_bytes=2 * gib,
+    )
+    # 10 calls: each full call holds 3 GiB, of which 2 GiB is MLP (only 1 GiB attention!).
+    call_full = (3 * gib,) * 10
+    call_mlp = (2 * gib,) * 10
+    call_inp = (0,) * 10
+    call_mlp_io = (0,) * 10
+    assert predict_two_tier_peak(step, call_full, call_mlp, call_inp, call_mlp_io, 10, 0) == 62 * gib
+    assert predict_two_tier_peak(step, call_full, call_mlp, call_inp, call_mlp_io, 0, 10) == 71 * gib
+    assert predict_two_tier_peak(step, call_full, call_mlp, call_inp, call_mlp_io, 0, 0) == 90 * gib
+
+    # Budget 66 GiB: cannot fit all 10 moe_only (71 GiB), so Stage 1 picks minimal full_calls > 0 + trailing moe_only.
+    full_c, moe_c, pred = resolve_two_tier_checkpoint_counts(step, call_full, call_mlp, call_inp, call_mlp_io, 66 * gib)
+    assert full_c > 0 and moe_c > 0 and full_c + moe_c == 10 and pred <= 66 * gib
+
+    # Budget 78 GiB: fits full_calls == 0 and relaxes several trailing calls from moe_only -> none!
+    full_c2, moe_c2, pred2 = resolve_two_tier_checkpoint_counts(step, call_full, call_mlp, call_inp, call_mlp_io, 78 * gib)
+    assert full_c2 == 0 and 0 < moe_c2 < 10 and pred2 <= 78 * gib
+
+    # Budget 100 GiB: fits full=0, moe_only=0 (completely uncheckpointed -> CUDA Graph eligible!).
+    full_c3, moe_c3, pred3 = resolve_two_tier_checkpoint_counts(step, call_full, call_mlp, call_inp, call_mlp_io, 100 * gib)
+    assert (full_c3, moe_c3) == (0, 0) and pred3 <= 100 * gib
+
+    # Gradient parity on a looped model straddling ALL THREE tiers: calls 0..2 full, 3..6 moe_only, 7..9 none
+    # (layer 2 runs full on pass 0, moe_only on pass 1, none on pass 2; layer 3 runs moe_only on 0 & 1, none on 2!).
+    torch.manual_seed(11)
+    model_ref = _DummyLoopedAttnMlpModel(16)
+    model_opt = _DummyLoopedAttnMlpModel(16)
+    model_opt.load_state_dict(model_ref.state_dict())
+    enable_scoped_gradient_checkpointing(model_ref, gradient_checkpointing_kwargs={"use_reentrant": True})
+    enable_scoped_gradient_checkpointing(model_opt, gradient_checkpointing_kwargs={"use_reentrant": True})
+
+    x_base = torch.randn(2, 8, 16)
+    x_ref = x_base.clone().requires_grad_(True)
+    y_ref = model_ref(x_ref)
+    y_ref.sum().backward()
+
+    call_indices = (0, 1, 2, 3, 2, 3, 2, 3, 4, 5)
+    apply_two_tier_checkpointing_policy(model_opt, 3, 4, call_indices)
+    assert has_active_sublayer_checkpointing(model_opt)
+
+    x_opt = x_base.clone().requires_grad_(True)
+    y_opt = model_opt(x_opt)
+    y_opt.sum().backward()
+    torch.testing.assert_close(y_opt, y_ref, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(x_opt.grad, x_ref.grad, rtol=1e-6, atol=1e-6)
+    for (n1, p1), (n2, p2) in zip(model_opt.named_parameters(), model_ref.named_parameters(), strict=True):
+        assert n1 == n2
+        torch.testing.assert_close(p1.grad, p2.grad, rtol=1e-6, atol=1e-6)
+
+    # Second step verifies cursor reset works across steps, and (0, 0) removes all sublayer hooks cleanly.
+    model_opt.zero_grad(set_to_none=True)
+    x_opt2 = x_base.clone().requires_grad_(True)
+    model_opt(x_opt2).sum().backward()
+    torch.testing.assert_close(x_opt2.grad, x_ref.grad, rtol=1e-6, atol=1e-6)
+
+    apply_two_tier_checkpointing_policy(model_opt, 0, 0, call_indices)
+    assert not has_active_sublayer_checkpointing(model_opt)
+    assert not any(layer.gradient_checkpointing for layer in model_opt.model.layers)
+    restore_call_prefix_checkpointing_policy(model_opt)
 
 
 if __name__ == "__main__":

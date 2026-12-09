@@ -24,6 +24,12 @@ from halo.kernels.attention_sink import (
 )
 from halo.kernels.frozen_head_loss import warm_frozen_head_loss_kernels
 from halo.kernels.inkling2_gates import warm_inkling2_gate_kernels
+from halo.kernels.inkling2_rel_attn import (
+    factorized_rel_attn_near,
+    factorized_rel_attn_with_sink,
+    supports_factorized_rel_attn,
+    warm_inkling2_rel_attn_kernels,
+)
 from halo.kernels.l2_clip import warm_l2_clip_kernels
 from halo.kernels.short_convolution import warm_short_convolution_kernels
 from halo.models.attention.fa4_entry_points import load_fa4_func
@@ -121,6 +127,13 @@ _compiled_flex_window = torch.compile(_flex_attention_window, dynamic=True)
 _compiled_flex_window_batched = torch.compile(_flex_attention_window_batched, dynamic=True)
 # Compiled, the mask function fuses into the block reduction, so no dense ``[q_len, kv_len]`` mask is built.
 _compiled_block_mask = torch.compile(create_block_mask, dynamic=True)
+
+
+class FactorizedRelativeBias(NamedTuple):
+    """Unmaterialized ``[B, H, Q, d_rel]`` states and ``[d_rel, rel_extent]`` projection for fused Triton attention."""
+
+    states: torch.Tensor
+    proj: torch.Tensor
 
 
 class _WarmupCall(NamedTuple):
@@ -325,18 +338,19 @@ def inkling2_relative_flex_attention(
     scaling: float,
     dropout: float = 0.0,
     sliding_window: int | None = None,
-    position_bias: torch.Tensor | None = None,
+    position_bias: torch.Tensor | FactorizedRelativeBias | None = None,
     sinks: torch.Tensor | None = None,
     position_ids: torch.Tensor | None = None,
     **kwargs,
 ) -> tuple[torch.Tensor, None]:
     """``query`` ``[B, H, Q, D]``, ``key``/``value`` ``[B, KV, Q, D]``, ``position_bias`` the compact
-    ``[B, H, Q, rel_extent]`` logits, ``sinks`` ``[B, H, Q, 1]``, ``attention_mask`` the 2D padding mask or None.
+    ``[B, H, Q, rel_extent]`` logits or a :class:`FactorizedRelativeBias`, ``sinks`` ``[B, H, Q, 1]``,
+    ``attention_mask`` the 2D padding mask or None.
 
     The ``score_mod`` adds the bias entry at each score's distance, none at or past ``rel_extent``, so no
-    ``[q_len, kv_len]`` bias or score plane is built. On Blackwell CUDA, unpadded single-document full-attention rows
-    longer than ``rel_extent`` split the bias-free far keys (``k <= q - rel_extent``) onto FA4 and combine near, far
-    and sinks under one exact fp32 softmax normalizer.
+    ``[q_len, kv_len]`` bias or score plane is built. On CUDA single-document unpadded rows with a factorized bias,
+    sliding/in-window layers and Blackwell Near+Far FA4 near passes run the fused rank-``d_rel`` Triton FlashAttention
+    kernel directly without materializing ``[B, H, Q, rel_extent]`` in HBM.
 
     A KV-cache decode step (fewer queries than keys) arrives with the eager mask and the dense relative bias, and runs
     the eager attention. So does the composite's vision tower, whose config carries the same implementation name and
@@ -346,7 +360,9 @@ def inkling2_relative_flex_attention(
             module, query, key, value, attention_mask, scaling, dropout=dropout, **kwargs
         )
     batch, _, length, head_dim = query.shape
+    factorized_bias = position_bias if isinstance(position_bias, FactorizedRelativeBias) else None
     if key.shape[2] != length:
+        dense_bias = factorized_bias.states @ factorized_bias.proj if factorized_bias is not None else position_bias
         return inkling2_modeling.eager_attention_forward(
             module,
             query,
@@ -355,7 +371,7 @@ def inkling2_relative_flex_attention(
             attention_mask,
             scaling,
             dropout=dropout,
-            position_bias=position_bias,
+            position_bias=dense_bias,
             sinks=sinks,
         )
     if dropout:
@@ -365,16 +381,55 @@ def inkling2_relative_flex_attention(
             f"{INKLING2_RELATIVE_FLEX} serves Inkling 2's text attention layers, which pass both a relative bias and "
             f"sinks; this call passes one of them."
         )
-    extent = position_bias.shape[-1]
-    if position_bias.shape != (batch, query.shape[1], length, extent):
-        raise ValueError(
-            f"{INKLING2_RELATIVE_FLEX} reads the compact [batch, heads, q_len, rel_extent] relative logits, got "
-            f"{tuple(position_bias.shape)}: the relative-logits patch is not active on this layer."
-        )
+    if factorized_bias is not None:
+        extent = factorized_bias.proj.shape[-1]
+    else:
+        extent = position_bias.shape[-1]
+        if position_bias.shape != (batch, query.shape[1], length, extent):
+            raise ValueError(
+                f"{INKLING2_RELATIVE_FLEX} reads the compact [batch, heads, q_len, rel_extent] relative logits, got "
+                f"{tuple(position_bias.shape)}: the relative-logits patch is not active on this layer."
+            )
     if position_ids is None:
         position_ids = torch.arange(length, device=query.device).unsqueeze(0)
     if attention_mask is not None and attention_mask.dim() != 2:
         raise ValueError(f"{INKLING2_RELATIVE_FLEX} takes a 2D padding mask, got shape {tuple(attention_mask.shape)}.")
+
+    # Fast path: factorized rank-d_rel Triton FlashAttention (avoids materializing [B, H, Q, rel_extent] in HBM).
+    if (
+        factorized_bias is not None
+        and attention_mask is None
+        and position_ids.shape[0] == 1
+        and not positions_have_restart(position_ids)
+        and supports_factorized_rel_attn(query, key, value, factorized_bias.states, factorized_bias.proj, extent)
+    ):
+        if sliding_window == extent or (sliding_window is None and length <= extent):
+            with torch.autocast(query.device.type, enabled=False):
+                return (
+                    factorized_rel_attn_with_sink(
+                        query, key, value, factorized_bias.states, factorized_bias.proj, sinks, scaling, extent
+                    ),
+                    None,
+                )
+        if (
+            sliding_window is None
+            and length > extent
+            and _fa4_far_supported(query.device, query.dtype, head_dim)
+            and (fa4_fn := load_fa4_func()) is not None
+        ):
+            with torch.autocast(query.device.type, enabled=False):
+                out_near, lse_near = factorized_rel_attn_near(
+                    query, key, value, factorized_bias.states, factorized_bias.proj, scaling, extent
+                )
+                q_far = query[:, :, extent:, :].transpose(1, 2).contiguous()
+                k_far = key[:, :, :-extent, :].transpose(1, 2).contiguous()
+                v_far = value[:, :, :-extent, :].transpose(1, 2).contiguous()
+                out_far, lse_far = fa4_fn(q_far, k_far, v_far, softmax_scale=scaling, causal=True, return_lse=True)
+            return combine_near_far_sinks_and_transpose(out_near, lse_near, out_far, lse_far, sinks, extent), None
+
+    if factorized_bias is not None:
+        position_bias = factorized_bias.states @ factorized_bias.proj
+
     padding = max(_MIN_ROW_LENGTH - length, 0)
     if padding:
         query, key, value = (torch.nn.functional.pad(t, (0, 0, 0, padding)) for t in (query, key, value))
@@ -566,6 +621,18 @@ def warm_inkling2_relative_flex_kernels(
                 out.sum().backward()
         if device.type == "cuda":
             warm_attention_sink_kernels(device, dtype, call.head_dim)
+            cfg = text_config(getattr(model, "config", None))
+            d_rel = getattr(cfg, "d_rel", 16)
+            warm_inkling2_rel_attn_kernels(
+                device,
+                dtype,
+                heads=call.heads,
+                kv_heads=call.kv_heads,
+                head_dim=call.head_dim,
+                d_rel=d_rel,
+                window=call.extent,
+                include_near=(None in call_windows.get(call, {None})),
+            )
             # Warm tile-aligned B=1 and tile-aligned & ragged B=2 graphs (training & forward-only), covering both
             # sliding in-window FlexAttention and full Near+Far FA4 on unpacked rows.
             for win in sorted(call_windows.get(call, {None}), key=lambda v: -1 if v is None else v):

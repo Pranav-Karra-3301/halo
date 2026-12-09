@@ -17,7 +17,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPast
 
 from halo.env import env_flag
 from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX
-from halo.models.gradient_checkpointing_plan import plan_layers
+from halo.models.gradient_checkpointing_plan import has_active_sublayer_checkpointing, plan_layers
 from halo.runtime.ranks import is_global_main_process
 
 logger = logging.getLogger(__name__)
@@ -164,7 +164,11 @@ class BackboneGraphRunner:
     @staticmethod
     def _all_layers_uncheckpointed(model: nn.Module) -> bool:
         layers = plan_layers(model)
-        return bool(layers) and not any(layer.gradient_checkpointing for layer in layers)
+        return (
+            bool(layers)
+            and not any(layer.gradient_checkpointing for layer in layers)
+            and not has_active_sublayer_checkpointing(model)
+        )
 
     @staticmethod
     def _ptrs_valid(captured: _CapturedBackbone) -> bool:

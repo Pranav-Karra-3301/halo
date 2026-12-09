@@ -31,6 +31,7 @@ from halo.models.gradient_checkpointing_plan import (
     adaptive_single_gpu_budget_bytes,
     apply_call_prefix_checkpointing_policy,
     apply_checkpointing_policy,
+    apply_two_tier_checkpointing_policy,
     candidate_policies,
     fingerprint_mismatches,
     plan_budget_bytes,
@@ -39,6 +40,7 @@ from halo.models.gradient_checkpointing_plan import (
     reject_unplannable_run,
     resolve_call_prefix_checkpoint_count,
     resolve_policy,
+    resolve_two_tier_checkpoint_counts,
     restore_call_prefix_checkpointing_policy,
     scale_step_memory_to_max_tokens,
 )
@@ -110,11 +112,21 @@ class StepMemoryProbe:
         self._call_layer_indices: list[int] = []
         self._call_input_bytes: list[int] = []
         self._call_recompute_bytes: dict[int, int] = {}
+        self._call_mlp_recompute_bytes: dict[int, int] = {}
+        self._call_mlp_io_bytes: dict[int, int] = {}
+        self._active_recompute_call: int | None = None
+        self._mlp_start_alloc = 0
         self._in_backward_recompute = False
         layers = plan_layers(model)
         self._checkpoint_funcs = {layer: layer._gradient_checkpointing_func for layer in layers}
         for layer_idx, (layer, checkpoint) in enumerate(self._checkpoint_funcs.items()):
             layer._gradient_checkpointing_func = self._measuring(layer_idx, checkpoint)
+        self._mlp_hooks: list[torch.utils.hooks.RemovableHandle] = []
+        for layer in layers:
+            mlp = getattr(layer, "mlp", None)
+            if isinstance(mlp, torch.nn.Module):
+                self._mlp_hooks.append(mlp.register_forward_pre_hook(self._on_mlp_pre))
+                self._mlp_hooks.append(mlp.register_forward_hook(self._on_mlp_post))
         backbone = backbone_with_layers(base_transformers_model(model))
         self._backbone_hook = (
             backbone.register_forward_pre_hook(self._on_backbone_forward) if backbone is not None else None
@@ -127,6 +139,23 @@ class StepMemoryProbe:
         if not in_backward_pass():
             self._call_cursor = 0
 
+    def _on_mlp_pre(self, _module, _args) -> None:
+        if self._active_recompute_call is not None:
+            self._mlp_start_alloc = self._reader.allocated()
+
+    def _on_mlp_post(self, _module, args, output) -> None:
+        call_pos = self._active_recompute_call
+        if call_pos is None:
+            return
+        delta = max(self._reader.allocated() - self._mlp_start_alloc, 0)
+        self._call_mlp_recompute_bytes[call_pos] = max(self._call_mlp_recompute_bytes.get(call_pos, 0), delta)
+        in_t = args[0] if args and isinstance(args[0], torch.Tensor) else None
+        out_t = output[0] if isinstance(output, tuple) and output else output
+        io_bytes = (in_t.untyped_storage().nbytes() if isinstance(in_t, torch.Tensor) else 0) + (
+            out_t.untyped_storage().nbytes() if isinstance(out_t, torch.Tensor) else 0
+        )
+        self._call_mlp_io_bytes[call_pos] = max(self._call_mlp_io_bytes.get(call_pos, 0), io_bytes)
+
     def mark_backward_end(self) -> None:
         """Take the peak of the step's forwards and backwards, before the optimizer step allocates its own."""
         self._backward_peak = self._reader.peak()
@@ -136,6 +165,9 @@ class StepMemoryProbe:
         checkpointed)."""
         for layer, checkpoint in self._checkpoint_funcs.items():
             layer._gradient_checkpointing_func = checkpoint
+        for handle in self._mlp_hooks:
+            handle.remove()
+        self._mlp_hooks.clear()
         if self._backbone_hook is not None:
             self._backbone_hook.remove()
             self._backbone_hook = None
@@ -188,6 +220,14 @@ class StepMemoryProbe:
     def call_input_bytes(self) -> tuple[int, ...]:
         return tuple(self._call_input_bytes)
 
+    @property
+    def call_mlp_recompute_bytes(self) -> tuple[int, ...]:
+        return tuple(self._call_mlp_recompute_bytes.get(i, 0) for i in range(len(self._call_layer_indices)))
+
+    @property
+    def call_mlp_io_bytes(self) -> tuple[int, ...]:
+        return tuple(self._call_mlp_io_bytes.get(i, 0) for i in range(len(self._call_layer_indices)))
+
     def _measure(self, call_pos: int, function: Callable, *args, **kwargs):
         if not in_backward_pass():
             self._in_backward_recompute = False
@@ -204,7 +244,11 @@ class StepMemoryProbe:
             self._head_phase_peak = max(self._head_phase_peak, self._reader.peak())
             self._in_backward_recompute = True
         start = self._reader.allocated()
-        output = function(*args, **kwargs)
+        self._active_recompute_call = call_pos
+        try:
+            output = function(*args, **kwargs)
+        finally:
+            self._active_recompute_call = None
         delta = max(self._reader.allocated() - start, 0)
         self._recompute.append(delta)
         self._call_recompute_bytes[call_pos] = max(self._call_recompute_bytes.get(call_pos, 0), delta)
@@ -466,6 +510,7 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
         self.total_device_bytes = total_device_bytes
         self.reader = reader
         self.checkpointed_calls: int | None = None
+        self.moe_only_checkpointed_calls: int = 0
         self.total_calls: int = num_layers
         self.call_layer_indices: tuple[int, ...] = tuple(range(num_layers))
         self._steps_begun = 0
@@ -477,6 +522,7 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
         if model is not None and self.checkpointed_calls is not None and self.checkpointed_calls < self.total_calls:
             apply_call_prefix_checkpointing_policy(model, self.total_calls, self.call_layer_indices)
             self.checkpointed_calls = self.total_calls
+            self.moe_only_checkpointed_calls = 0
 
     def backoff_after_oom(self, model) -> bool:
         """Tighten checkpointing back to full GC after a post-relaxation OOM. Returns True if any call changed."""
@@ -484,6 +530,7 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
             return False
         apply_call_prefix_checkpointing_policy(model, self.total_calls, self.call_layer_indices)
         self.checkpointed_calls = self.total_calls
+        self.moe_only_checkpointed_calls = 0
         if is_global_main_process():
             logger.warning(
                 "Adaptive 1-GPU checkpointing backed off to full checkpointing (%d/%d calls) after CUDA OOM.",
@@ -535,10 +582,48 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
             return
         scaled_step, scaled_call_recompute = scaled_pair
         budget = adaptive_single_gpu_budget_bytes(scaled_step, self.total_device_bytes)
+        mlp_bytes = probe.call_mlp_recompute_bytes
+        layers = plan_layers(model)
+        can_two_tier = (
+            bool(layers)
+            and all(isinstance(getattr(layer, "mlp", None), torch.nn.Module) for layer in layers)
+            and any(b > 0 for b in mlp_bytes)
+        )
+        if can_two_tier:
+            ratio = max(1.0, self.max_tokens / probe.measured_tokens)
+            scaled_mlp_bytes = tuple(math.ceil(b * ratio) for b in mlp_bytes)
+            scaled_mlp_io = tuple(math.ceil(b * ratio) for b in probe.call_mlp_io_bytes)
+            full_calls, moe_only_calls, predicted = resolve_two_tier_checkpoint_counts(
+                scaled_step,
+                scaled_call_recompute,
+                scaled_mlp_bytes,
+                probe.call_input_bytes,
+                scaled_mlp_io,
+                budget,
+            )
+            self.checkpointed_calls = full_calls
+            self.moe_only_checkpointed_calls = moe_only_calls
+            if full_calls < self.total_calls:
+                apply_two_tier_checkpointing_policy(model, full_calls, moe_only_calls, self.call_layer_indices)
+            if is_global_main_process():
+                gib = 2**30
+                uncheckpointed = self.total_calls - full_calls - moe_only_calls
+                logger.info(
+                    f"Adaptive 1-GPU checkpointing at step {state.global_step}: "
+                    f"full={full_calls}/{self.total_calls}, moe_only={moe_only_calls}/{self.total_calls}, "
+                    f"uncheckpointed={uncheckpointed}/{self.total_calls} across {self.num_layers} layers, "
+                    f"predicted peak {predicted / gib:.2f} GiB against {budget / gib:.2f} GiB budget "
+                    f"(measured {probe.measured_tokens} tok, bound {self.max_tokens} tok, "
+                    f"max call={max(scaled_call_recompute, default=0) / gib:.3f} GiB, "
+                    f"max mlp={max(scaled_mlp_bytes, default=0) / gib:.3f} GiB)."
+                )
+            return
+
         checkpointed, predicted = resolve_call_prefix_checkpoint_count(
             scaled_step, scaled_call_recompute, probe.call_input_bytes, budget
         )
         self.checkpointed_calls = checkpointed
+        self.moe_only_checkpointed_calls = 0
         if checkpointed < self.total_calls:
             apply_call_prefix_checkpointing_policy(model, checkpointed, self.call_layer_indices)
         if is_global_main_process():
