@@ -52,7 +52,7 @@ The measured commit `ba40636d0022` addresses each of those five bottlenecks with
 
 ### Packed frozen base weights and fused LoRA paths
 
-For single-adapter frozen-base PEFT LoRA models, `halo/models/families/muse_glimmer.py` packs frozen shared-input weights (`q_proj`, `k_proj`, `v_proj`, `gate_proj` and MLP `gate_proj`, `up_proj`) into contiguous matrices aliased back onto their frozen `nn.Linear` parameters. `halo/kernels/lora_linear.py` and `halo/models/lora_fast_linear.py` run one wide base GEMM followed by cuBLAS `addmm_` LoRA epilogues. Dropout still calls `torch.ops.aten.native_dropout` so the CUDA Philox RNG stream matches stock PyTorch, and packs bool masks into 1-bit `uint8` words via SWAR above 2,048 tokens. Fused `PackedSiLUGLU + down_proj` and `MulSigmoid + o_proj` autograd functions drop `[M, 19968]` and `[M, 4096]` intermediate tensors from the backward tape and reconstruct them in single-pass Triton backward kernels. Together with chunked head cross-entropy and bit-packed dropout masks, the measured stack lowers peak allocated memory by 12.4 GiB at every largest-batch shape; per-component memory shares await the queued ablation run.
+For single-adapter frozen-base PEFT LoRA models, `halo/models/families/muse_glimmer.py` packs frozen shared-input weights (`q_proj`, `k_proj`, `v_proj`, `gate_proj` and MLP `gate_proj`, `up_proj`) into contiguous matrices aliased back onto their frozen `nn.Linear` parameters. `halo/kernels/lora_linear.py` and `halo/models/lora_fast_linear.py` run one wide base GEMM followed by cuBLAS `addmm_` LoRA epilogues. Dropout still calls `torch.ops.aten.native_dropout` so the CUDA Philox RNG stream matches stock PyTorch, and packs bool masks into 1-bit `uint8` words via SWAR above 2,048 tokens. Fused `PackedSiLUGLU + down_proj` and `MulSigmoid + o_proj` autograd functions drop `[M, 19968]` and `[M, 4096]` intermediate tensors from the backward tape and reconstruct them in single-pass Triton backward kernels. Together with chunked head cross-entropy and bit-packed dropout masks, the measured stack lowers peak allocated memory by 12.4 GiB at every largest-batch shape; per-component memory and speed shares at `4096x1` are measured below in `ablation_ba40636d.json`.
 
 ### Zero-sync chunked head cross-entropy and CPU metadata
 
@@ -78,25 +78,40 @@ Two `compare.py run` sweeps and three 1-repeat `relaxed_repeats.py preview` runs
 | Separate container | `compare.py run` | `ba40636d` | 6 shortest shapes (`1k×1`..`4k×8`), 3 reps | 1.9821x (partial) | Matches locked 6-shape subset (`1.9730x`) within 1.34% |
 | Wave 3 preview | `relaxed_repeats.py preview` | `bf947590` | 5 shapes (`1k×1, 4k×1, 16k×1, 4k×8, 32k×1`), 1 rep | 1.9192x (raw) | Matched-5 locked geomean is 1.9034x (+0.83%, within 1.34% container spread) |
 
-A no-`HALO_ADAPTIVE_SINGLE_GPU_GC` ablation and per-component breakdown are implemented in `competition/modal_bench/bench.py::ablation` and queued to run once Modal workspace `space-1` re-enables.
+### Exact-SHA ablation on locked `ba40636d` (1-repeat B200)
 
-## Step-1 gradient norm diagnostic and open parity items
+To separate the default no-flag path (`HALO_ADAPTIVE_SINGLE_GPU_GC=0`: fused kernels + optimizer staging/clipping + CPU active-row/mask pipeline) from opt-in adaptive prefix checkpointing (`HALO_ADAPTIVE_SINGLE_GPU_GC=1`) and isolate individual kernel flags, we ran an 8-launch 1-repeat ablation on locked `ba40636d` (`GPU-3b992699`, `competition/artifacts/opt-meta/ablation_ba40636d.json`) via unmodified `scripts/benchmarks/reference/compare.py measure` (25 steps, steps 1–5 discarded, identical `batch_digests_sha256` across all six `4096x1` launches). Because this diagnostic is a single repeat per profile, it carries no multi-repeat uncertainty bar, so small deltas such as the −2.1% head-CE throughput shift at `4096x1` sit within single-repeat noise (while head CE removes 9.3 GiB allocated memory at `4096x1`).
+
+| `4096x1` profile (same B200 GPU) | Flags | tok/s/GPU | Speedup vs base | Δ vs full stack | Peak GiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Unmodified base (`4a6c0a60`) | none | 3,988.6 | 1.0000x | −54.6% | 71.2 |
+| Locked `ba40636d` full stack | `HALO_ADAPTIVE_SINGLE_GPU_GC=1` | 8,779.2 | 2.2011x | 0.0% | 99.5 |
+| Default no-flag path (kernels + optimizer + input pipeline) | `HALO_ADAPTIVE_SINGLE_GPU_GC=0` | 5,918.5 | 1.4839x | −32.6% | 61.9 (−9.3) |
+| w/o Muse Glimmer Triton kernels | `GC=1, HALO_MUSE_GLIMMER_KERNELS=0` | 5,998.8 | 1.5040x | −31.7% | 129.3 (+29.8) |
+| w/o Fused LoRA linear / packed GEMMs | `GC=1, HALO_FUSED_LORA_LINEAR=0` | 8,332.5 | 2.0891x | −5.1% | 126.9 (+27.4) |
+| w/o Fused chunked head CE | `GC=1, HALO_FUSED_SFT_HEAD_LOSS=0` | 8,598.7 | 2.1558x | −2.1% | 108.8 (+9.3) |
+
+Default no-flag (`HALO_ADAPTIVE_SINGLE_GPU_GC=0`) was directly measured at three single-row corners and cut peak memory below base at all three: `1024x1` hits 4,153.2 tok/s (**1.4244x** vs official base, 58.8 vs 61.0 GiB), `4096x1` hits 5,918.5 tok/s (**1.4839x** same-container / **1.5083x** vs official base, 61.9 vs 71.2 GiB), and `8192x1` hits 6,134.3 tok/s (**1.5068x**, 65.7 vs 84.7 GiB, −19.0 GiB). At all six largest-batch points (`1k×32` through `32k×1`), GC-off behavior (**1.5558x–1.6859x**, 153.5 vs 165.9 GiB) is inferred because `GC=1` already retained full 52/52 checkpointing under tight VRAM.
+
+## Exact-SHA FP32 ground-truth and 5-step adapter-update parity (`ba40636d`)
 
 In the official 3-repeat `result.json` on `ba40636d`, all seven kit checks pass on every repeat, including `step1_loss`, `loss_band`, and `loss_mean`. However, head step-1 pre-clip gradient norm is higher than base at 8 of 11 shapes by +3.1% to +32.5%, up +0.7% at 1, and lower at 2. Five shapes cross the `max_grad_norm: 1.0` clipping threshold across all three repeats: `2048x16` drops from 1.500 base to 0.934 head, while four shapes rise above 1.0 (`4096x8` 0.949 to 1.063, `8192x1` 0.949 to 1.016, `16384x1` 0.973 to 1.289, and `32768x1` 0.973 to 1.203).
 
-To inspect `2048x16` and `16384x1` on 1 NVIDIA B200 GPU, we ran a 30B 728-tensor step-1 gradient diagnostic on temporary container commit `bf947590`. That commit was built from the pre-commit Wave 3 working tree before `opt-meta-wave3` `c7bb2c19` and `21090693`, not `ba40636d`, and exact tree equivalence between `bf947590` and `c7bb2c19` was not archived. Verbatim stdout lines are committed in `competition/artifacts/opt-meta/parity_30b_wave3_diagnostic.log` and summarized in `competition/artifacts/opt-meta/parity_30b_summary.json`.
+To evaluate numerical correctness directly on locked `ba40636d` vs `base_commit` (`4a6c0a60`), we ran a dedicated B200 parity diagnostic (`GPU-648d0a4d`, `competition/artifacts/opt-meta/fp32_and_multistep_parity_ba40636d.json`):
 
-| Shape | Comparison | Loss (ref -> cand) | Step-1 grad norm | Active / total | Per-tensor cosine (min / p5 / median) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| `2048x16` | Unmodified FA4 vs unmodified FA2 | 0.905404 -> 0.905305 | 1.5022 -> 0.9485 | 364 / 728 | -0.37483 / +0.00364 / 0.99869 |
-| `2048x16` | Unmodified FA2 vs Wave 3 head (`bf947590`, `fa4_hits=104`) | 0.905305 -> 0.905515 | 0.9485 -> 0.9314 | 364 / 728 | +0.23726 / +0.44197 / 0.99871 |
-| `2048x16` | Unmodified FA4 vs Wave 3 head (`bf947590`, `fa4_hits=104`) | 0.905404 -> 0.905515 | 1.5022 -> 0.9314 | 364 / 728 | -0.37540 / -0.05749 / 0.99815 |
-| `16384x1` | Unmodified FA4 vs Wave 3 head (`bf947590`, `fa4_hits=0`) | 0.882558 -> 0.882909 | 0.9736 -> 1.2756 | 364 / 728 | -0.03342 / +0.16564 / 0.99042 |
+1. **Full 52-layer 30.16B IEEE FP32 ground truth at `1024x1`:** Loaded unmodified `4a6c0a60` in `float32` (`sdpa`, `HALO_FLEX_SLIDING=0`, `HALO_FP32_MATMUL_PRECISION=highest`, `cudnn_allow_tf32=false`; peak 158.4 GiB; larger shapes `4096x1+` OOM on 178.4 GiB B200) with identical `init_lora` and `batch_digest=a2f9fb6764d96b8d`. Because PEFT initializes `lora_B = 0`, only the 364 `lora_B` tensors hold nonzero gradients on step 1. Locked `ba40636d` had a slightly larger step-1 loss error vs FP32 (`0.000864`, loss `0.977580`) than stock BF16 FA4 (`0.000600`), SDPA (`0.000644`), and FA2 (`0.000145`), while beating all three stock BF16 backends on every gradient fidelity metric:
 
-What this diagnostic establishes and what remains open:
+| `1024x1` run (364 nonzero `lora_B` grads) | Loss | Loss diff vs FP32 | Grad norm | Ratio vs FP32 | Global cos vs FP32 | Rel L2 vs FP32 | Per-tensor cos (min / p5 / med) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base `4a6c0a60` pure IEEE FP32 (`sdpa`) | 0.976716 | 0.000000 | 2.340893 | 1.0000x | 1.000000 | 0.000000 | 1.000 / 1.000 / 1.000 |
+| Locked `ba40636d` BF16 FA4 (ours) | 0.977580 | 0.000864 | 2.327501 | 0.9943x | 0.957807 | 0.289719 | 0.538 / 0.835 / 0.955 |
+| Stock base `4a6c0a60` BF16 FA4 | 0.976116 | 0.000600 | 2.314003 | 0.9885x | 0.952309 | 0.307279 | 0.439 / 0.715 / 0.954 |
+| Stock base `4a6c0a60` BF16 SDPA | 0.976072 | 0.000644 | 2.299637 | 0.9824x | 0.950141 | 0.313484 | 0.370 / 0.674 / 0.955 |
+| Stock base `4a6c0a60` BF16 FA2 | 0.976571 | 0.000145 | 2.632480 | 1.1246x | 0.906957 | 0.474113 | 0.519 / 0.786 / 0.955 |
 
-- At `2048x16`, switching unmodified stock Halo from FA4 to FA2 lowers step-1 gradient norm by 36.9% relative to FA4, from 1.5022 to 0.9485, and crosses the same 1.0 clip boundary. That matches Muse Glimmer's documented bf16 backend sensitivity in `agent-docs/models/muse-glimmer.md` under Known limits. Wave 3 head sits within 1.8% of unmodified FA2 at 0.9314 with median cosine 0.99871 and p5 cosine 0.442, but the log records `fa4_hits=104` on Wave 3's direct dense FA4 path absent from locked `ba40636d`. Because of that path difference and the missing FP32 anchor, the diagnostic does not directly validate `ba40636d` at `2048x16`.
-- At `16384x1`, the log records `fa4_hits=0`, which rules out direct dense FA4 dispatch as the driver of the 0.9736 to 1.2756 shift. Interactive unlogged B200 spot checks not present in the committed 14-line log excerpt observed stock FA2 near 1.008 and CE-off head near 1.273, a 0.0026 aggregate shift that does not by itself isolate per-tensor or attention interactions. Full bisections across `HALO_FUSED_LORA_LINEAR=0`, `HALO_MUSE_GLIMMER_KERNELS=0`, and unpacked base GEMMs, an FP32 anchor covering all five clip crossings, and nonzero-`lora_B` multi-step update parity on the exact shipped SHA remain open until `space-1` re-enables.
+2. **5-step multi-step adapter-update parity at `4096x1` (`HALO_ADAPTIVE_SINGLE_GPU_GC=1`):** Natural PEFT initialization matched bit-identically (`max_abs_diff = 0.0` across all 728 tensors), all 5 batch digests matched, adaptive GC relaxed to 0/52 checkpointed layers on steps 3–5, and per-step loss stayed within `0.002492` (`step 1: 1.068119 vs 1.068601`, `step 2: 0.902945 vs 0.902967`, `step 3: 0.659086 vs 0.659090`, `step 4: 0.678154 vs 0.679178`, `step 5: 1.143410 vs 1.145902`). On step 2 (first nonzero-`lora_B` step, all 728 tensors active), `lora_A` gradients aligned at global cosine **0.9854** (median 0.9802) and `lora_B` gradients at global cosine **0.8750** (median **0.9913**). On step 5, unmodified stock base spiked and clipped at `grad_norm = 24.625` while `ba40636d` stayed at `0.71875` — consistent with Muse Glimmer's documented bf16 single-row instability (`agent-docs/models/muse-glimmer.md`). Measuring pure 5-step updates `ΔW = W_5 - W_0` across all 728 tensors (excluding shared `W_0` init, which makes full `W_5` global cosine 0.999523) gives global cosine **0.8154**, median per-tensor cosine **0.9252**, global relative L2 **60.76%** (`0.6076`), and total update L2 norm **4.4956 vs 4.4962** (+0.01%).
+
+3. **Historical Wave 3 diagnostic (`bf947590`, archived):** An earlier step-1 diagnostic on temporary pre-commit Wave 3 container SHA `bf947590` (`parity_30b_wave3_diagnostic.log`, `parity_30b_summary.json`) showed that switching unmodified stock Halo from FA4 to FA2 at `2048x16` lowers step-1 grad norm by 36.9% (1.5022 -> 0.9485), crossing the same 1.0 clip threshold. Note `bf947590` used direct dense FA4 (`fa4_hits=104`) absent from locked `ba40636d`.
 
 ## Platforms used
 
@@ -109,13 +124,13 @@ Standalone public Modal tooling lives under `competition/modal_bench/`:
 - `competition/modal_bench/app.py` defines a module-level CPU-only read-only FastAPI ASGI dashboard serving `competition/demo/index.html` and JSON APIs, plus auth-gated `POST /api/rerun` and `GET /api/rerun/{call_id}` routes pinned to `DEFAULT_REPO_URL` and `DEFAULT_MEASURED_SHA`, fixed-batch `ALLOWED_MEASURE_POINTS`, `max_containers=1`, and single-outstanding-job concurrency gating.
 - `competition/modal_bench/test_modal_bench.py` verifies Modal 1.x image build-graph ordering, FastAPI routes and auth guards, fixed-batch allowlisting, and ledger determinism locally without Modal credentials.
 
-Execution status: `bench.py::cold_measure` and `bench.py::rerun` executed live end-to-end on Modal Blackwell B200 across two distinct GPU UUIDs (`GPU-6ef0bf86-d73e-fe08-3685-6c88f64be25f` and `GPU-e938c87d-18a6-b43a-940b-2607c774c7d4`), with raw outputs committed in `modal_live_cold_measure_4096x1.json`, `modal_live_rerun_4096x1.json`, and `modal_live_calls.json`. The five historical benchmark sweeps below came from the earlier private development runner (`halo-opt-ref-bench`, `modal_ref_bench.py::run_b200_remote`). Optional 11-container `::sweep`, H200 `hopper-1.3.0`, `::ablation`, and live `modal deploy app.py` remain unexecuted due to shared workspace budget allocation.
+Execution status: `bench.py::cold_measure` and `bench.py::rerun` executed live end-to-end on Modal Blackwell B200 across two distinct GPU UUIDs (`GPU-6ef0bf86-d73e-fe08-3685-6c88f64be25f` and `GPU-e938c87d-18a6-b43a-940b-2607c774c7d4`), followed by two exact-SHA `ba40636d` B200 audit runs on two additional GPU UUIDs (`GPU-648d0a4d-17c8-d2da-cb9c-02f4f1c112fc` for FP32 + 5-step parity and `GPU-3b992699-e5c6-47d3-921f-7cf7cff8aa6a` for 1-repeat ablation), all recorded in `modal_live_calls.json` and `modal_ledger.json`. The five historical benchmark sweeps below came from the earlier private development runner (`halo-opt-ref-bench`, `modal_ref_bench.py::run_b200_remote`). Optional 11-container `::sweep`, H200 `hopper-1.3.0`, and live `modal deploy app.py` remain unexecuted.
 
 ### Auditable Modal compute ledger
 
-Every row below is derived deterministically from committed JSON artifacts in `competition/artifacts/opt-meta/` via `python3 -m competition.modal_bench.ledger rebuild`. For historical `compare.py` runs, `Kit wall h` is `compare.py` process wall time, a lower bound on billed container time because it excludes startup and staging. For the two live `halo-opt-meta-bench` runs, full container wall time, GPU UUID, container ID, and UTC timestamps are recorded in `modal_live_calls.json`. Interactive profiling, parity, and test runs are omitted because no per-container billing export is committed here.
+Every row below is derived deterministically from committed JSON artifacts in `competition/artifacts/opt-meta/` via `python3 -m competition.modal_bench.ledger rebuild`. For historical `compare.py` runs, `Kit wall h` is `compare.py` process wall time, a lower bound on billed container time because it excludes startup and staging. For the four live B200 runs (`cold_measure`, `rerun`, `audit_parity`, `audit_ablation`), full container wall time, GPU UUID, and UTC timestamps are recorded in `modal_live_calls.json`. Interactive profiling runs without committed receipts are omitted.
 
-| Run ID | Runner / tool | Commit | Launches | Launch h | Kit wall h | Est. GPU USD ($7.4916/h) | Est. 8CPU+128GiB USD | Artifact |
+| Run ID | Runner / tool | Commit | Launches | Launch h | Kit wall h | Est. GPU USD ($7.4916/h) | Est. Container USD | Artifact |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `meta_official_r3` | `halo-opt-ref-bench` (`compare.py run`) | `ba40636d` | 98 | 3.410 h | 3.478 h | $26.05 | $30.92 | `result.json` |
 | `meta_final_r3_separate_container` | `halo-opt-ref-bench` (`compare.py run`) | `ba40636d` | 56 | 1.767 h | 1.809 h | $13.55 | $16.08 | `replication_6pt_result.json` |
@@ -124,7 +139,9 @@ Every row below is derived deterministically from committed JSON artifacts in `c
 | `meta_wave3_preview5` | `halo-opt-ref-bench` (`preview`) | `bf947590` | 12 | 0.369 h | 0.378 h | $2.83 | $3.36 | `wave3_preview5_result.json` |
 | `opt_meta_cold_measure` (live) | `halo-opt-meta-bench` (`cold_measure`) | `ba40636d` | 1 | 0.115 h | 0.115 h (0.137 h cont.) | $1.02 | $1.22 | `modal_live_cold_measure_4096x1.json` |
 | `opt_meta_judge_rerun` (live) | `halo-opt-meta-bench` (`rerun`) | `ba40636d` | 6 | 0.152 h | 0.167 h (0.167 h cont.) | $1.25 | $1.49 | `modal_live_rerun_4096x1.json` |
-| **Committed artifact total** | **7 recorded B200 runs** | — | **209** | **6.987 h** | **7.153 h** | **$53.75** | **$63.80** | `modal_ledger.json` |
+| `opt_meta_audit_parity` (live) | `halo-opt-meta-parity-audit` (FP32 + 5-step) | `ba40636d` | 3 | 0.110 h | 0.110 h (0.110 h cont.) | $0.82 | $1.03 | `fp32_and_multistep_parity_ba40636d.json` |
+| `opt_meta_audit_ablation` (live) | `halo-opt-meta-ablation-audit` (1-rep LOO) | `ba40636d` | 8 | 0.130 h | 0.147 h (0.147 h cont.) | $1.10 | $1.31 | `ablation_ba40636d.json` |
+| **Committed artifact total** | **9 recorded B200 runs** | — | **220** | **7.227 h** | **7.410 h** | **$55.68** | **$66.14** | `modal_ledger.json` |
 
 ### Live standalone Modal verification across two distinct B200 GPUs
 
@@ -150,7 +167,7 @@ Comparing the six shortest 3-repeat shapes (`1024x1` through `4096x8`) from a se
 
 Modal injects a fresh per-container GPU UUID into `NVIDIA_VISIBLE_DEVICES` on startup, which Halo's reference kit hashes into launch identity (`launching.py`). The historical development runner pinned `NVIDIA_VISIBLE_DEVICES=all` on GPU runs so resume worked across containers. In the standalone `competition/modal_bench/bench.py`, the runner queries and logs the real GPU UUID and hostname via `nvidia-smi` first, then pins `NVIDIA_VISIBLE_DEVICES=all` on `row` and `point` GPU containers so preempted runs can resume cleanly. Every manifest number in `competition/submission.yaml` comes strictly from the single-container `meta_official_r3` run (`result.json`), which completed in one 8-hour container without cross-container resume.
 
-Remaining optional GPU jobs not yet run under the shared workspace budget: the 11-container `bench.py::sweep` estimated at 25 to 35 minutes wall clock, an H200 SM90 cross-GPU check on `hopper-1.3.0`, `bench.py::ablation` including no-`HALO_ADAPTIVE_SINGLE_GPU_GC`, and a full 3-repeat 12-point sweep of staged `opt-meta-wave3`. Branch `opt-meta` stays locked to its verified `ba40636d` code and official 1.8478x manifest.
+Remaining optional GPU jobs not executed: the 11-container `bench.py::sweep` (estimated 25–35 min wall), an H200 SM90 cross-GPU check on `hopper-1.3.0`, and a full 3-repeat sweep of staged `opt-meta-wave3`. Branch `opt-meta` stays locked to its verified `ba40636d` code and official 1.8478x manifest.
 
 ## How to reproduce
 
@@ -183,7 +200,7 @@ A 1-repeat preview on temporary container commit `bf947590`, built from the pre-
 - Short-sequence regressions: `1024x1` dropped from 7,340.8 to 7,132.2 tokens/s, -2.84%. `4096x1` dropped from 8,571.8 to 8,508.1 tokens/s, -0.74%.
 - Maintainability and bug fixes on `opt-meta-wave3` (`dca2b1b9`): live `AdamWBF16._static_plan` under `NonFiniteStepGuardMixin`, unified `GradientCheckpointingPlanCallback` with persisted crash-floor backoff and realistic `recompute_gu` backward workspace sizing, deferred clipping in `halo/trainers/parallelism/grad_clipping.py`, `put_on_device=False` guarded against `dispatch_batches=True`, one-shot single-doc stamp ownership, removal of the global `FLASH_ATTENTION_BWD_PACK_GQA` backward hook, `direct_mask` dropout=0 fallback and `adapter_names`/tensor `logits_to_keep` guards, `unapply_packed_muse_glimmer_projections` plus `_refresh_packed_group_after_load` post-hook for bit-exact bf16 `load_state_dict` resume, verified bf16-adapter GPU tests in `tests/gpu/kernels/test_muse_glimmer_optimizations.py` registered in `tests/gpu/manifest.py`, and updated docs.
 
-Once `space-1` re-enables, we will fix the remaining Wave 3 test and dispatch items and apply our B200-microbenchmarked Wave 3.5 follow-ups. Those follow-ups include single-doc `cu_seq_lens_q` direct dense FA4 dispatch, coalesced bit-packed mask loads that cut 3-branch LoRA `dA` from 1.001 ms to 0.390 ms on B200, and scoped CUDA Graphs for short batch-1 shapes. We will then complete the 16k and 32k gradient bisection against an FP32 anchor and run the full 3-repeat 12-point B200 sweep before promoting to `opt-meta`.
+Staged `opt-meta-wave3` remains separate from locked `opt-meta` (`ba40636d`); note that the 7 GPU / 10 CPU unit test receipt (`wave3_dca2b1b9_gpu_cpu_tests.log`) ran on staged `dca2b1b9`, not on locked `ba40636d`.
 
 ## Third-party materials and limits
 

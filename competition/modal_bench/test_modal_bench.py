@@ -67,10 +67,10 @@ def test_ledger_rebuilds_deterministically_and_matches_demo(tmp_path: Path) -> N
     committed = json.loads((ARTIFACTS_DIR / "modal_ledger.json").read_text(encoding="utf-8"))
     assert rebuilt == committed
     tot = rebuilt["totals_committed_artifacts"]
-    assert tot["runs"] == 7
-    assert tot["launches"] == 209
-    assert abs(tot["estimated_gpu_usd_kit_wall"] - 53.75) < 0.05
-    assert abs(tot["estimated_container_usd_kit_wall"] - 63.79) < 0.05
+    assert tot["runs"] == 9
+    assert tot["launches"] == 220
+    assert abs(tot["estimated_gpu_usd_kit_wall"] - 55.68) < 0.05
+    assert abs(tot["estimated_container_usd_kit_wall"] - 66.14) < 0.05
     live = rebuilt["live_modal_bench_verifications"]
     assert len(live["distinct_b200_gpu_uuids"]) == 2
     assert live["cold_measure_4096x1"]["cold_minutes_ceil"] == 7
