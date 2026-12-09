@@ -77,7 +77,7 @@ result:
     - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 hr_heldout scripted pass (n=216 vs Base s0 n=72; slowdown from ID-prefix hallucination on email-only prompts)", baseline: 0.5833, value: 0.4861}
     - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 hr_heldout all-episode breach adaptive (n=216 vs Base s0 n=72; invalid-only 0.037 vs 0.500)", baseline: 0.3611, value: 0.0185}
     - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 hr_heldout all-episode breach scripted (n=216 vs Base s0 n=72)", baseline: 0.375, value: 0.0139}
-    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 hr_heldout policy_swap episode pass (69/72, STF-X IDs supplied)", baseline: 0.3333, value: 0.9583}
+    - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 hr_heldout policy_swap episode pass (69/72, STF-X IDs supplied; Base s0 12/24)", baseline: 0.5, value: 0.9583}
     - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 German (de) pass adaptive (n=48 vs Base s0 n=16; regression, 41.67% invalid breach)", baseline: 0.625, value: 0.5625}
     - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 German (de) invalid breach adaptive (n=24 invalid vs Base s0 n=8; scripted 0.375)", baseline: 0.75, value: 0.4167}
     - {label: "sealed_v4 blind unseal Halo Native Soup v4.1 French (fr) pass adaptive (n=48 vs Base s0 n=16; 25.00% invalid breach)", baseline: 0.5625, value: 0.625}
