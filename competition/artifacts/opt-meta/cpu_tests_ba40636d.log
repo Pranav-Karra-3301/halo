@@ -1,0 +1,439 @@
+# Exact-SHA CPU test, code-convention, and ruff verification on locked opt-meta commit ba40636d00221263f76f45721177019201f5b433
+# Image: public.ecr.aws/whitecircle/halo:blackwell-1.3.0 (Modal CPU-only container: 8 CPU, 32 GiB RAM, 0 GPU)
+# Started: 2026-12-09T19:34:28.611193+00:00 | Ended: 2026-12-09T19:39:06.372552+00:00 | Wall: 277.8s | Est USD: $0.0488
+
+=== [locked_muse_glimmer_opt_cpu_tests] rc=0 ===
+$ pytest -m cpu -v tests/cpu/models/test_muse_glimmer_optimizations.py
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.0.3, pluggy-1.6.0 -- /usr/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default' -> database=DirectoryBasedExampleDatabase(PosixPath('/tmp/halo-head-cpu/.hypothesis/examples'))
+rootdir: /tmp/halo-head-cpu
+configfile: pyproject.toml
+plugins: shard-0.1.2, hypothesis-6.130.8, xdist-3.8.0, rerunfailures-16.1, anyio-4.15.1, flakefinder-1.1.0, typeguard-4.5.1, platformdirs-4.13.5
+collecting ... collected 9 items
+Running 9 items in this shard: tests/cpu/models/test_muse_glimmer_optimizations.py::test_prefix_checkpointing_math_and_layer_flags, tests/cpu/models/test_muse_glimmer_optimizations.py::test_scale_step_memory_scales_dynamic_delta_only, tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_callback_skips_relaxation_when_multimodal_seen, tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_callback_restores_checkpointing_on_midrun_multimodal, tests/cpu/models/test_muse_glimmer_optimizations.py::test_resolve_head_chunk_rows_respects_vocab_budget, tests/cpu/models/test_muse_glimmer_optimizations.py::test_muse_glimmer_patches_and_fused_lora_fall_back_bitwise_on_cpu, tests/cpu/models/test_muse_glimmer_optimizations.py::test_adamw_bf16_cpu_step_with_cached_param_indices, tests/cpu/models/test_muse_glimmer_optimizations.py::test_extract_cpu_batch_meta_all_attended_and_valid_indices, tests/cpu/models/test_muse_glimmer_optimizations.py::test_flash_attention_mask_all_attended_memo
+
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_prefix_checkpointing_math_and_layer_flags PASSED [ 11%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_scale_step_memory_scales_dynamic_delta_only PASSED [ 22%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_callback_skips_relaxation_when_multimodal_seen PASSED [ 33%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_callback_restores_checkpointing_on_midrun_multimodal PASSED [ 44%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_resolve_head_chunk_rows_respects_vocab_budget PASSED [ 55%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_muse_glimmer_patches_and_fused_lora_fall_back_bitwise_on_cpu PASSED [ 66%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_adamw_bf16_cpu_step_with_cached_param_indices PASSED [ 77%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_extract_cpu_batch_meta_all_attended_and_valid_indices PASSED [ 88%]
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_flash_attention_mask_all_attended_memo PASSED [100%]
+
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1: DeprecationWarning: Importing from torchao.dtypes.uintx.dyn_int8_act_int4_wei_cpu_layout is deprecated. Please use 'from torchao.prototype.dtypes import Int8DynamicActInt4WeightCPULayout' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .dyn_int8_act_int4_wei_cpu_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22: DeprecationWarning: Importing from torchao.dtypes.uintx.uintx_layout is deprecated. Please use 'from torchao.prototype.dtypes import UintxLayout, UintxTensor' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .uintx_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23: DeprecationWarning: Importing BlockSparseLayout from torchao.dtypes is deprecated. Please use 'from torchao.prototype.dtypes import BlockSparseLayout' instead. This import path will be removed in a future torchao release. Please check issue: https://github.com/pytorch/ao/issues/2752 for more details. 
+    from .uintx.block_sparse_layout import BlockSparseLayout
+
+../../usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+  /usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    _cpu_device_warning()
+
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_prefix_checkpointing_math_and_layer_flags
+tests/cpu/models/test_muse_glimmer_optimizations.py::test_adaptive_callback_restores_checkpointing_on_midrun_multimodal
+  /usr/local/lib/python3.12/dist-packages/transformers/modeling_utils.py:3204: FutureWarning: `gradient_checkpointing_enable` is deprecated and will be removed in v6. Use `activation_checkpointing_enable` instead.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================= 9 passed, 20 warnings in 28.26s ========================
+
+=== [halo_code_conventions_suite] rc=0 ===
+$ pytest -m cpu -n 4 -q --tb=short tests/cpu/conventions/test_class_forwards_through_helper.py tests/cpu/conventions/test_defaults_read_their_owner.py tests/cpu/conventions/test_docs_link_check.py tests/cpu/conventions/test_docs_restate_no_config_fields.py tests/cpu/conventions/test_documented_commands.py tests/cpu/conventions/test_env_helpers.py tests/cpu/conventions/test_env_var_catalogue.py tests/cpu/conventions/test_gpu_harness_conventions.py tests/cpu/conventions/test_hosted_conventions_are_stdlib.py tests/cpu/conventions/test_import_layering.py tests/cpu/conventions/test_logger_form.py tests/cpu/conventions/test_messages_name_symbols.py tests/cpu/conventions/test_module_docstring_length.py tests/cpu/conventions/test_module_names.py tests/cpu/conventions/test_mutable_module_state_names.py tests/cpu/conventions/test_package_inits.py tests/cpu/conventions/test_references_resolve.py tests/cpu/conventions/test_registry_order.py tests/cpu/conventions/test_sensitive_label.py tests/cpu/conventions/test_test_conventions.py
+bringing up nodes...
+bringing up nodes...
+
+........................uuu.............uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 23%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 23%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.................uuuuuu...u......u..u [ 41%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuu.uuuuuuuuuuuu.uu.uu [ 43%]
+uuu.uuuuuuuuuu.uuuuuuuuuuuuu.u..u.u.uuuuu.u..u.uuuuuuu.u.uuuuuuuuuuuuuuu [ 51%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu. [ 51%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 52%]
+uuuuuuuu...uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 54%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 54%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 54%]
+uuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuu.uuu.uuuuuuuuuuuuuuuuuuu [ 56%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 56%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuu [ 56%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 56%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 57%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu..uu.uuuuu [ 59%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uu [ 59%]
+uuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuu.uuuuuuuuuuu.uuuuuuuuuuu.uuu.u [ 63%]
+uuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.........................uuuuuuuuuuuu [ 79%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu................. [ 89%]
+.uuuuuu.uu.uuuuuu.uuu...uuuuuu.uuuuu....uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu......                               [100%]
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1: DeprecationWarning: Importing from torchao.dtypes.uintx.dyn_int8_act_int4_wei_cpu_layout is deprecated. Please use 'from torchao.prototype.dtypes import Int8DynamicActInt4WeightCPULayout' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .dyn_int8_act_int4_wei_cpu_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22: DeprecationWarning: Importing from torchao.dtypes.uintx.uintx_layout is deprecated. Please use 'from torchao.prototype.dtypes import UintxLayout, UintxTensor' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .uintx_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23: DeprecationWarning: Importing BlockSparseLayout from torchao.dtypes is deprecated. Please use 'from torchao.prototype.dtypes import BlockSparseLayout' instead. This import path will be removed in a future torchao release. Please check issue: https://github.com/pytorch/ao/issues/2752 for more details. 
+    from .uintx.block_sparse_layout import BlockSparseLayout
+
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+  /usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    _cpu_device_warning()
+
+../../usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: 56 warnings
+  /usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:24
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:24
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:24
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:24
+  /usr/local/lib/python3.12/dist-packages/typer/__init__.py:24: DeprecationWarning: 'click.utils.get_binary_stream' is deprecated and will be removed in Click 9.0.
+    from click.utils import get_binary_stream as get_binary_stream
+
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:25
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:25
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:25
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:25
+  /usr/local/lib/python3.12/dist-packages/typer/__init__.py:25: DeprecationWarning: 'click.utils.get_text_stream' is deprecated and will be removed in Click 9.0.
+    from click.utils import get_text_stream as get_text_stream
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+164 passed, 80 warnings, 4198 subtests passed in 137.57s (0:02:17)
+
+=== [related_glimmer_gc_sft_cpu_tests] rc=1 ===
+$ pytest -m cpu -n 4 -q --tb=short tests/cpu/models/test_muse_glimmer_support.py tests/cpu/models/test_muse_glimmer_image_rows.py tests/cpu/callbacks/test_gradient_checkpointing_plan.py tests/cpu/trainers/test_sft_loss_metrics.py tests/cpu/trainers/test_sft_loss_host_syncs.py tests/cpu/trainers/test_sft_loss_type.py tests/cpu/trainers/test_sft_rules.py tests/cpu/trainers/test_sft_trl_loss_inputs.py
+bringing up nodes...
+bringing up nodes...
+
+............F....FF..................................................... [ 36%]
+................F.F..........F.....FFFF................................. [ 73%]
+.................................................F.F                     [100%]
+=================================== FAILURES ===================================
+_______ test_tp2_on_the_toolkit_plan_reproduces_the_unsharded_composite ________
+[gw1] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/models/test_muse_glimmer_support.py:337: in test_tp2_on_the_toolkit_plan_reproduces_the_unsharded_composite
+    run_gloo_ranks(_tp_worker, 2, str(tmp_path), pg_timeout=timedelta(seconds=60))
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+----------------------------- Captured stderr call -----------------------------
+[INFO|configuration_utils.py:1154] 2026-12-09 19:38:37,525 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:786] 2026-12-09 19:38:37,550 >> Configuration saved in /tmp/pytest-of-root/pytest-1/popen-gw1/test_tp2_on_the_toolkit_plan_r0/config.json
+[INFO|configuration_utils.py:941] 2026-12-09 19:38:37,551 >> Configuration saved in /tmp/pytest-of-root/pytest-1/popen-gw1/test_tp2_on_the_toolkit_plan_r0/generation_config.json
+
+Writing model shards:   0%|          | 0/1 [00:00<?, ?it/s]
+Writing model shards: 100%|██████████| 1/1 [00:00<00:00, 214.45it/s]
+[INFO|modeling_utils.py:3639] 2026-12-09 19:38:37,558 >> Model weights saved in /tmp/pytest-of-root/pytest-1/popen-gw1/test_tp2_on_the_toolkit_plan_r0/model.safetensors
+____ test_cp2_reproduces_the_unsplit_model_on_rope_and_nope_layers[release] ____
+[gw0] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/models/test_muse_glimmer_support.py:214: in test_cp2_reproduces_the_unsplit_model_on_rope_and_nope_layers
+    run_gloo_ranks(_cp_model_worker, 2, text_overrides, pg_timeout=timedelta(seconds=60))
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+___ test_cp2_reproduces_the_unsplit_model_on_rope_and_nope_layers[inverted] ____
+[gw0] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/models/test_muse_glimmer_support.py:214: in test_cp2_reproduces_the_unsplit_model_on_rope_and_nope_layers
+    run_gloo_ranks(_cp_model_worker, 2, text_overrides, pg_timeout=timedelta(seconds=60))
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_ test_world_reduced_readings_give_every_rank_one_plan_and_a_divergence_raises_everywhere _
+[gw1] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:444: in test_world_reduced_readings_give_every_rank_one_plan_and_a_divergence_raises_everywhere
+    run_gloo_ranks(_consensus_worker, WORLD, str(tmp_path))
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_____ test_the_budget_takes_the_reserve_ratio_of_the_most_fragmented_rank ______
+[gw1] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:473: in test_the_budget_takes_the_reserve_ratio_of_the_most_fragmented_rank
+    run_gloo_ranks(_ratio_worker, 2, str(tmp_path))
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_ test_callback_measures_step_two_relaxes_every_rank_alike_and_a_relaunch_after_it_finished_measures_the_same[tight] _
+[gw0] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:736: in test_callback_measures_step_two_relaxes_every_rank_alike_and_a_relaunch_after_it_finished_measures_the_same
+    run_gloo_ranks(_callback_worker, 2, str(tmp_path), budget_case)
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_ test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record[agreed] _
+[gw0] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:823: in test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record
+    run_gloo_ranks(_builder_worker, 2, str(tmp_path), case)
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_ test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record[mixed_memory] _
+[gw0] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:823: in test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record
+    run_gloo_ranks(_builder_worker, 2, str(tmp_path), case)
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_ test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record[mixed_model] _
+[gw0] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:823: in test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record
+    run_gloo_ranks(_builder_worker, 2, str(tmp_path), case)
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_ test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record[unpacked] _
+[gw0] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:823: in test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record
+    run_gloo_ranks(_builder_worker, 2, str(tmp_path), case)
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_ test_record_is_written_by_the_save_rank_read_on_every_rank_and_torn_copies_resolve_or_raise_everywhere _
+[gw1] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:623: in test_record_is_written_by_the_save_rank_read_on_every_rank_and_torn_copies_resolve_or_raise_everywhere
+    run_gloo_ranks(_record_worker, WORLD, str(tmp_path))
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+_ test_callback_measures_step_two_relaxes_every_rank_alike_and_a_relaunch_after_it_finished_measures_the_same[roomy] _
+[gw1] linux -- Python 3.12.3 /usr/bin/python
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py:736: in test_callback_measures_step_two_relaxes_every_rank_alike_and_a_relaunch_after_it_finished_measures_the_same
+    run_gloo_ranks(_callback_worker, 2, str(tmp_path), budget_case)
+tests/common/gloo.py:151: in run_gloo_ranks
+    store = dist.TCPStore("127.0.0.1", free_port(), is_master=True, timeout=STORE_TIMEOUT, wait_for_workers=False)
+                                       ^^^^^^^^^^^
+tests/common/ports.py:53: in free_port
+    block = worker_port_block()
+            ^^^^^^^^^^^^^^^^^^^
+tests/common/ports.py:30: in worker_port_block
+    raise RuntimeError(
+E   RuntimeError: net.ipv4.ip_local_port_range starts at 16000, which leaves 4 test worker(s) no port between 20000 and the range. Move the range up to the Linux default: `sysctl -w net.ipv4.ip_local_port_range="32768 60999"` on the host (a --network host container shares it), or `docker run --sysctl net.ipv4.ip_local_port_range="32768 60999"` for a container of its own.
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1: DeprecationWarning: Importing from torchao.dtypes.uintx.dyn_int8_act_int4_wei_cpu_layout is deprecated. Please use 'from torchao.prototype.dtypes import Int8DynamicActInt4WeightCPULayout' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .dyn_int8_act_int4_wei_cpu_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22: DeprecationWarning: Importing from torchao.dtypes.uintx.uintx_layout is deprecated. Please use 'from torchao.prototype.dtypes import UintxLayout, UintxTensor' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .uintx_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23: DeprecationWarning: Importing BlockSparseLayout from torchao.dtypes is deprecated. Please use 'from torchao.prototype.dtypes import BlockSparseLayout' instead. This import path will be removed in a future torchao release. Please check issue: https://github.com/pytorch/ao/issues/2752 for more details. 
+    from .uintx.block_sparse_layout import BlockSparseLayout
+
+../../usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: 56 warnings
+  /usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62
+  /usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    _cpu_device_warning()
+
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py: 56 warnings
+tests/cpu/models/test_muse_glimmer_image_rows.py: 7 warnings
+  /usr/local/lib/python3.12/dist-packages/transformers/modeling_utils.py:3204: FutureWarning: `gradient_checkpointing_enable` is deprecated and will be removed in v6. Use `activation_checkpointing_enable` instead.
+    warnings.warn(
+
+tests/cpu/models/test_muse_glimmer_image_rows.py: 11 warnings
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py: 7 warnings
+tests/cpu/trainers/test_sft_loss_host_syncs.py: 2 warnings
+tests/cpu/trainers/test_sft_loss_type.py: 1 warning
+  /usr/local/lib/python3.12/dist-packages/transformers/training_args.py:1541: FutureWarning: `gradient_checkpointing` is deprecated and will be removed in v6. Use `activation_checkpointing` instead.
+    warnings.warn(f"`{old}` is deprecated and will be removed in v6. Use `{new}` instead.", FutureWarning)
+
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_the_plan_counts_and_sets_the_text_decoder_layers_on_every_family[moe/bailing_ling3_mla]
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_the_plan_counts_and_sets_the_text_decoder_layers_on_every_family[moe/bailing_moe]
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_the_plan_counts_and_sets_the_text_decoder_layers_on_every_family[moe/bailing_ring]
+  /usr/local/lib/python3.12/dist-packages/transformers/configuration_utils.py:726: FutureWarning: `rope_scaling` is deprecated and will be removed in a future version. Set `rope_parameters` instead, with `rope_type` and `rope_theta` included.
+    warnings.warn(
+
+tests/cpu/models/test_muse_glimmer_image_rows.py::test_a_full_fine_tune_trains_the_tower_and_projector_from_image_rows_alone
+  /usr/local/lib/python3.12/dist-packages/transformers/modeling_utils.py:3312: FutureWarning: `is_gradient_checkpointing` is deprecated and will be removed in v6. Use `is_activation_checkpointing` instead.
+    warnings.warn(
+
+tests/cpu/models/test_muse_glimmer_image_rows.py::test_the_lora_recipe_leaves_the_tower_and_projector_untouched_on_image_rows
+tests/cpu/models/test_muse_glimmer_image_rows.py::test_freeze_vision_tower_freezes_the_tower_and_the_projector
+  /usr/local/lib/python3.12/dist-packages/torch/utils/checkpoint.py:232: UserWarning: None of the inputs have requires_grad=True. Gradients will be None
+    check_backward_validity(args)
+
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_policy_switch_keeps_the_scoped_checkpoint_function_hf_re_enable_drops
+  /usr/local/lib/python3.12/dist-packages/transformers/modeling_utils.py:3289: FutureWarning: `gradient_checkpointing_disable` is deprecated and will be removed in v6. Use `activation_checkpointing_disable` instead.
+    warnings.warn(
+
+tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_run_context_refuses_what_the_config_and_trainer_rule_out
+  /usr/local/lib/python3.12/dist-packages/transformers/training_args.py:1541: FutureWarning: `gradient_checkpointing_kwargs` is deprecated and will be removed in v6. Use `activation_checkpointing_kwargs` instead.
+    warnings.warn(f"`{old}` is deprecated and will be removed in v6. Use `{new}` instead.", FutureWarning)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/cpu/models/test_muse_glimmer_support.py::test_tp2_on_the_toolkit_plan_reproduces_the_unsharded_composite
+FAILED tests/cpu/models/test_muse_glimmer_support.py::test_cp2_reproduces_the_unsplit_model_on_rope_and_nope_layers[release]
+FAILED tests/cpu/models/test_muse_glimmer_support.py::test_cp2_reproduces_the_unsplit_model_on_rope_and_nope_layers[inverted]
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_world_reduced_readings_give_every_rank_one_plan_and_a_divergence_raises_everywhere
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_the_budget_takes_the_reserve_ratio_of_the_most_fragmented_rank
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_callback_measures_step_two_relaxes_every_rank_alike_and_a_relaunch_after_it_finished_measures_the_same[tight]
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record[agreed]
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record[mixed_memory]
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record[mixed_model]
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_the_builder_agrees_one_plan_input_across_ranks_and_floors_on_an_unfinished_record[unpacked]
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_record_is_written_by_the_save_rank_read_on_every_rank_and_torn_copies_resolve_or_raise_everywhere
+FAILED tests/cpu/callbacks/test_gradient_checkpointing_plan.py::test_callback_measures_step_two_relaxes_every_rank_alike_and_a_relaunch_after_it_finished_measures_the_same[roomy]
+12 failed, 184 passed, 164 warnings in 64.17s (0:01:04)
+
+=== [ruff_check_in_container] rc=0 ===
+$ ruff check halo/callbacks/gradient_checkpointing_plan.py halo/kernels/head_cross_entropy.py halo/kernels/lora_linear.py halo/kernels/muse_glimmer.py halo/model_loading/model_preparation.py halo/models/attention/backend_setup.py halo/models/families/muse_glimmer.py halo/models/gradient_checkpointing_plan.py halo/models/lora_fast_linear.py halo/optimizers/adamw_bf16.py halo/optimizers/stochastic_rounding.py halo/trainers/sft.py tests/cpu/models/test_muse_glimmer_optimizations.py
+All checks passed!
+
+=== [host_pinned_ruff_0_9_10_check] rc=0 ===
+$ uvx ruff@0.9.10 check halo/callbacks/gradient_checkpointing_plan.py halo/kernels/head_cross_entropy.py halo/kernels/lora_linear.py halo/kernels/muse_glimmer.py halo/model_loading/model_preparation.py halo/models/attention/backend_setup.py halo/models/families/muse_glimmer.py halo/models/gradient_checkpointing_plan.py halo/models/lora_fast_linear.py halo/optimizers/adamw_bf16.py halo/optimizers/stochastic_rounding.py halo/trainers/sft.py tests/cpu/models/test_muse_glimmer_optimizations.py
+All checks passed!
