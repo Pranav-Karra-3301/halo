@@ -1,0 +1,13 @@
+qwen3-4b-sft-lora-1gpu: base 4a6c0a604202, head 298611bfacfd
+point                    base tokens/s/GPU   head tokens/s/GPU  speedup  base GiB  head GiB  checks
+seq 1k, batch 1                    5,613.6            25,980.8    4.628       9.3      11.7  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+seq 4k, batch 1                   20,101.4            33,332.4    1.658      12.5      22.2  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+seq 4k, batch 16                  25,658.0            34,882.5    1.360      75.8     154.3  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+seq 32k, batch 2                  14,488.1            18,997.6    1.311      75.8     156.7  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+gain (geometric mean over 4 of 4 points): -
+FAIL PREVIEW at 1 repeat per side, never a judged result. One launch a side has no spread: each point's speedup is the ratio of its two launches, with no noise margin and no verdict; loss_mean, where the row lists it, is not computed; a loss or signal check's band is its floor alone, so a FAIL there may be noise to confirm at 2 repeats
+
+No result block:
+- a check failed: PREVIEW at 1 repeat per side, never a judged result. One launch a side has no spread: each point's speedup is the ratio of its two launches, with no noise margin and no verdict; loss_mean, where the row lists it, is not computed; a loss or signal check's band is its floor alone, so a FAIL there may be noise to confirm at 2 repeats
+- --points left out 1024xmax, 2048x1, 2048xmax, 4096xmax, 8192x1, 8192xmax, 16384x1, 16384xmax, 32768x1, 32768xmax; the result block reports every point of the row
+- --points added 4096x16, 32768x2, which the row does not have
