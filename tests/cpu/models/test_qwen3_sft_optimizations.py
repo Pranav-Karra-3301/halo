@@ -309,8 +309,8 @@ def test_two_tier_recompute_gu_plan_and_policy():
     gu_delta = measured.layer_recompute_bytes - gu_saved - measured.layer_input_bytes
     expected_bwd = measured.backward_peak + 36 * gu_delta - measured.layer_recompute_bytes + (3 * gu_saved) // 2
     assert pred_all_gu >= expected_bwd
-    # CUDA graph capture cap stays at 2048 tokens (launch-bound regime).
-    assert _MAX_CAPTURE_TOKENS == 2048
+    # CUDA graph capture cap stays at 4096 tokens (1k-4k launch-bound regime; skips 8k-16k pool bloat).
+    assert _MAX_CAPTURE_TOKENS == 4096
     # Counter seed derivation never mutates CPU RNG state.
     torch.manual_seed(42)
     rng_before = torch.get_rng_state().clone()

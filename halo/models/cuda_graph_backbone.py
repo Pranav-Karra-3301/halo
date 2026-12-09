@@ -26,8 +26,8 @@ _CUDA_GRAPH_BACKBONE_ENABLED = env_flag("HALO_CUDA_GRAPH_BACKBONE", True)
 
 # Minimum free device headroom (above current live tensors) required to keep a captured activation graph pool.
 _MIN_CAPTURE_HEADROOM_BYTES = 4 * 1024**3
-# Capture launch-bound shapes (1k-2k tokens); >=4k tokens is compute-bound where graph pools add memory without gain.
-_MAX_CAPTURE_TOKENS = 2048
+# Capture launch-bound shapes (1k-4k tokens, <=22 GiB on 4B); >=8k is compute-bound where graph pools bloat VRAM.
+_MAX_CAPTURE_TOKENS = 4096
 _ALLOWED_BACKBONE_KEYS = frozenset({"input_ids", "attention_mask", "use_cache"})
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 
