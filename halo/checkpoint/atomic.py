@@ -118,9 +118,31 @@ def apply_umask_mode(path: str | Path) -> None:
         os.chmod(file, mode)
 
 
+def _dedup_shared_storage(tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Clone tensors that alias another tensor's storage (e.g. packed frozen projection views) so ``safetensors`` can
+    serialize the dict without raising ``RuntimeError: Some tensors share memory``."""
+    seen: set[tuple[int, torch.device]] = set()
+    out: dict[str, torch.Tensor] | None = None
+    for key, tensor in tensors.items():
+        if not isinstance(tensor, torch.Tensor) or tensor.numel() == 0:
+            if out is not None:
+                out[key] = tensor
+            continue
+        storage_key = (tensor.untyped_storage().data_ptr(), tensor.device)
+        if storage_key in seen:
+            if out is None:
+                out = dict(tensors)
+            out[key] = tensor.detach().clone()
+        else:
+            seen.add(storage_key)
+            if out is not None:
+                out[key] = tensor
+    return tensors if out is None else out
+
+
 def save_safetensors_file(tensors: dict[str, torch.Tensor], path: str | Path, *, metadata=None) -> None:
     """``safetensors.torch.save_file`` under the mode every other checkpoint file gets."""
-    save_file(tensors, path, metadata=metadata)
+    save_file(_dedup_shared_storage(tensors), path, metadata=metadata)
     apply_umask_mode(path)
 
 

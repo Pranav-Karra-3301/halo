@@ -13,11 +13,13 @@ import torch
 import torch.nn as nn
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 import transformers.models.inkling2_loop.modeling_inkling2_loop as inkling2_loop_modeling
+from peft.tuners.lora.layer import Linear as PeftLoraLinear
 from transformers.modeling_outputs import BaseModelOutputWithPast
 
 from halo.env import env_flag
 from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX
 from halo.models.gradient_checkpointing_plan import has_active_sublayer_checkpointing, plan_layers
+from halo.models.moe.balancing import BALANCING_BIASES_ATTR
 from halo.runtime.ranks import is_global_main_process
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,8 @@ class _CapturedBackbone:
     trainable_params: tuple[nn.Parameter, ...]
     static_param_grads: tuple[torch.Tensor | None, ...]
     tracked_ptrs: tuple[tuple[torch.Tensor, int], ...]
+    lora_states: tuple[tuple[PeftLoraLinear, bool, bool, tuple[str, ...]], ...]
+    watched_hook_modules: tuple[nn.Module, ...]
     ac_enabled: bool
     ac_dtype: torch.dtype
 
@@ -77,13 +81,57 @@ class _CapturedBackboneFn(torch.autograd.Function):
         return (None, None, *grads)
 
 
-def _has_hooks(module: nn.Module) -> bool:
-    return bool(
+_ALLOWED_EMBED_HOOK_NAMES = frozenset({"make_inputs_require_grad", "make_inputs_require_grads"})
+
+
+def _has_disqualifying_hooks(module: nn.Module, *, allow_input_req_grad: bool = False) -> bool:
+    if (
         hasattr(module, "_hf_hook")
-        or module._forward_hooks
         or module._forward_pre_hooks
         or module._backward_hooks
         or module._backward_pre_hooks
+    ):
+        return True
+    if not module._forward_hooks:
+        return False
+    if allow_input_req_grad:
+        return any(getattr(fn, "__name__", "") not in _ALLOWED_EMBED_HOOK_NAMES for fn in module._forward_hooks.values())
+    return True
+
+
+def _has_any_hooks(root: nn.Module) -> bool:
+    text_backbone = getattr(root, "language_model", root)
+    allowed_embeds: set[int] = set()
+    for owner in (root, text_backbone):
+        if hasattr(owner, "get_input_embeddings"):
+            emb = owner.get_input_embeddings()
+            if isinstance(emb, nn.Module):
+                allowed_embeds.add(id(emb))
+        emb_attr = getattr(owner, "embed_tokens", None)
+        if isinstance(emb_attr, nn.Module):
+            allowed_embeds.add(id(emb_attr))
+    return any(_has_disqualifying_hooks(mod, allow_input_req_grad=(id(mod) in allowed_embeds)) for mod in root.modules())
+
+
+def _has_dynamic_balancing(root: nn.Module) -> bool:
+    return any(
+        getattr(mod, BALANCING_BIASES_ATTR, None) is not None or isinstance(getattr(mod, "expert_load_counter", None), torch.Tensor)
+        for mod in root.modules()
+    )
+
+
+def _snapshot_lora_states(root: nn.Module) -> tuple[tuple[PeftLoraLinear, bool, bool, tuple[str, ...]], ...]:
+    states: list[tuple[PeftLoraLinear, bool, bool, tuple[str, ...]]] = []
+    for mod in root.modules():
+        if type(mod) is PeftLoraLinear:
+            states.append((mod, bool(mod.disable_adapters), bool(mod.merged), tuple(mod.active_adapters)))
+    return tuple(states)
+
+
+def _lora_states_valid(lora_states: tuple[tuple[PeftLoraLinear, bool, bool, tuple[str, ...]], ...]) -> bool:
+    return all(
+        bool(mod.disable_adapters) == dis and bool(mod.merged) == mrg and tuple(mod.active_adapters) == active
+        for mod, dis, mrg, active in lora_states
     )
 
 
@@ -172,7 +220,11 @@ class BackboneGraphRunner:
 
     @staticmethod
     def _ptrs_valid(captured: _CapturedBackbone) -> bool:
-        return all(t.data_ptr() == ptr for t, ptr in captured.tracked_ptrs)
+        return (
+            all(t.data_ptr() == ptr for t, ptr in captured.tracked_ptrs)
+            and _lora_states_valid(captured.lora_states)
+            and not any(_has_disqualifying_hooks(mod) for mod in captured.watched_hook_modules)
+        )
 
     def _capture(
         self,
@@ -185,20 +237,24 @@ class BackboneGraphRunner:
     ) -> _CapturedBackbone | None:
         device = input_ids.device
         text_backbone = getattr(backbone, "language_model", backbone)
-        if _has_hooks(backbone) or _has_hooks(text_backbone) or _has_active_dropout(text_backbone):
+        if (
+            torch.are_deterministic_algorithms_enabled()
+            or _has_any_hooks(backbone)
+            or _has_active_dropout(text_backbone)
+            or _has_dynamic_balancing(text_backbone)
+        ):
             return None
 
         trainable_params = tuple(p for p in text_backbone.parameters() if p.requires_grad)
         if not trainable_params:
             return None
 
-        tracked_tensors: list[torch.Tensor] = [*trainable_params]
-        for mod in text_backbone.modules():
-            for attr in ("balancing_biases", "expert_load_counter"):
-                val = getattr(mod, attr, None)
-                if isinstance(val, torch.Tensor):
-                    tracked_tensors.append(val)
-        tracked_ptrs = tuple((t, t.data_ptr()) for t in tracked_tensors)
+        lora_states = _snapshot_lora_states(text_backbone)
+        layers = getattr(text_backbone, "layers", ())
+        watched_hook_modules = tuple(
+            dict.fromkeys((backbone, text_backbone, *(m for m in layers if isinstance(m, nn.Module))))
+        )
+        tracked_ptrs = tuple((t, t.data_ptr()) for t in trainable_params)
 
         # Release any cyclic autograd references (e.g. default-stream AccumulateGrad nodes) and idle cached blocks
         # from the eager warmup step so the graph pool does not double-reserve VRAM or hit stream-mismatch capture errors.
@@ -254,6 +310,8 @@ class BackboneGraphRunner:
             trainable_params=trainable_params,
             static_param_grads=static_param_grads,
             tracked_ptrs=tracked_ptrs,
+            lora_states=lora_states,
+            watched_hook_modules=watched_hook_modules,
             ac_enabled=ac_enabled,
             ac_dtype=ac_dtype,
         )
@@ -296,6 +354,7 @@ class BackboneGraphRunner:
             self._disabled
             or not backbone.training
             or not torch.is_grad_enabled()
+            or torch.are_deterministic_algorithms_enabled()
             or not gc_settled
             or batch_size * seq_len > _MAX_GRAPH_TOKENS
             or not self._all_layers_uncheckpointed(model)
@@ -313,7 +372,7 @@ class BackboneGraphRunner:
 
         captured = self._captured.get(key)
         if captured is not None:
-            if self._ptrs_valid(captured) and not _has_hooks(backbone):
+            if self._ptrs_valid(captured):
                 hidden = _CapturedBackboneFn.apply(captured, input_ids, *captured.trainable_params)
                 return BaseModelOutputWithPast(last_hidden_state=hidden)
             self._captured.pop(key, None)

@@ -21,11 +21,15 @@ from peft import LoraConfig, get_peft_model
 from halo.callbacks.gradient_checkpointing_plan import CUDA_MEMORY, StepMemoryProbe
 from halo.distributed.expert_parallel.config import EPConfig
 from halo.distributed.expert_parallel.families.inkling2 import EPInkling2LoopMoELayer
+from halo.kernels.attention_residual import _eager_attention_residual, fused_attention_residual
 from halo.kernels.frozen_head_loss import frozen_head_chunked_ce
+from halo.kernels.inkling2_gates import fused_triple_message_gate_norm_cast
 from halo.kernels.inkling2_rel_attn import (
     factorized_rel_attn_near,
     factorized_rel_attn_with_sink,
 )
+from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
+from halo.kernels.moe_permute import MoEGatherPermute, MoEWeightedUnpermute, build_inv_map
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
     FactorizedRelativeBias,
@@ -571,11 +575,219 @@ def check_b200_exact_shape_microbench() -> None:
         )
 
 
+def check_batched_near_far_fa4_4096x7_parity() -> None:
+    """Isolated B>1 S>W parity (B=4 S=2048 AND exact 4096x7 B=7 S=4096) comparing factorized_rel_attn_near + FA4
+    against FlexAttention + FA4 with zero MoE noise."""
+    register_inkling2_relative_flex()
+    h_q, h_kv, d, d_rel, win = 24, 8, 128, 16, 1024
+    scale = 1.0 / math.sqrt(d)
+    for label, b, s in (("near_far_2048x4", 4, 2048), ("near_far_4096x7", 7, 4096)):
+        g = torch.Generator(device=DEV).manual_seed(9100 + b * 100 + s)
+        q0 = torch.randn((b, h_q, s, d), device=DEV, dtype=torch.bfloat16, generator=g) * 0.4
+        k0 = torch.randn((b, h_kv, s, d), device=DEV, dtype=torch.bfloat16, generator=g) * 0.4
+        v0 = torch.randn((b, h_kv, s, d), device=DEV, dtype=torch.bfloat16, generator=g) * 0.4
+        r0 = torch.randn((b, h_q, s, d_rel), device=DEV, dtype=torch.bfloat16, generator=g) * 0.3
+        p0 = torch.randn((d_rel, win), device=DEV, dtype=torch.bfloat16, generator=g) * 0.25
+        s0 = torch.randn((b, h_q, s, 1), device=DEV, dtype=torch.bfloat16, generator=g) * 0.3
+        do = torch.randn((b, s, h_q, d), device=DEV, dtype=torch.bfloat16, generator=g) * 0.2
+        pos = torch.arange(s, device=DEV).unsqueeze(0)
+
+        qf, kf, vf, rf, sf = (t.clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0))
+        os.environ["HALO_FACTORIZED_REL_ATTN"] = "1"
+        out_f, _ = inkling2_relative_flex_attention(
+            None,
+            qf,
+            kf,
+            vf,
+            None,
+            scale,
+            sliding_window=None,
+            position_bias=FactorizedRelativeBias(rf, p0),
+            sinks=sf,
+            position_ids=pos,
+        )
+        out_f.backward(do)
+
+        qr, kr, vr, rr, sr = (t.clone().requires_grad_(True) for t in (q0, k0, v0, r0, s0))
+        os.environ["HALO_FACTORIZED_REL_ATTN"] = "0"
+        out_r, _ = inkling2_relative_flex_attention(
+            None,
+            qr,
+            kr,
+            vr,
+            None,
+            scale,
+            sliding_window=None,
+            position_bias=rr @ p0,
+            sinks=sr,
+            position_ids=pos,
+        )
+        out_r.backward(do)
+        os.environ["HALO_FACTORIZED_REL_ATTN"] = "1"
+
+        summary = []
+        for name, got, ref, tol in (
+            ("out", out_f, out_r, 2e-2),
+            ("dQ", qf.grad, qr.grad, 3e-2),
+            ("dK", kf.grad, kr.grad, 3e-2),
+            ("dV", vf.grad, vr.grad, 3e-2),
+            ("dRel", rf.grad, rr.grad, 3e-2),
+            ("dSink", sf.grad, sr.grad, 3e-2),
+        ):
+            assert torch.isfinite(got).all(), f"{label}:{name} non-finite"
+            rel_l2 = (got.float() - ref.float()).norm().item() / (ref.float().norm().item() + 1e-8)
+            cos = F.cosine_similarity(got.float().reshape(1, -1), ref.float().reshape(1, -1)).item()
+            assert rel_l2 < tol and cos > 0.999, f"{label}:{name} rel_l2={rel_l2:.5f} cos={cos:.6f}"
+            summary.append(f"{name}={rel_l2:.4f}(cos={cos:.5f})")
+        log(f"  [{label}] {', '.join(summary)}")
+        del q0, k0, v0, r0, p0, s0, do, qf, kf, vf, rf, sf, qr, kr, vr, rr, sr, out_f, out_r
+
+
+def check_wave6a_kernel_parity() -> None:
+    """Verify Wave 6A optimized kernels: unaligned 200058 frozen_head_loss, 2D l2_clip, 2-pass triple_message_gate,
+    token-centric MoE scatter/unpermute, and attention_residual extra_block + multi-query."""
+    g = torch.Generator(device=DEV).manual_seed(606)
+
+    # 1. frozen_head_chunked_ce with unaligned V=200058 (200058 % 16 == 10 -> pads to 200064) + softcap=30.0.
+    n_tok, h_dim, v_unaligned = 128, 256, 200058
+    h0 = torch.randn((n_tok, h_dim), device=DEV, dtype=torch.bfloat16, generator=g) * 0.3
+    w0 = torch.randn((v_unaligned, h_dim), device=DEV, dtype=torch.bfloat16, generator=g) * 0.05
+    tgt = torch.randint(0, v_unaligned, (n_tok,), device=DEV, generator=g)
+    tgt[:16] = -100
+    h_k = h0.clone().requires_grad_(True)
+    loss_k, preds_k, ent_k = frozen_head_chunked_ce(h_k, w0, tgt, softcap=30.0, return_entropy=True)
+    loss_k.backward()
+
+    h_r = h0.clone().float().requires_grad_(True)
+    logits_r = F.linear(h_r, w0.float())
+    logits_c = 30.0 * torch.tanh(logits_r / 30.0)
+    loss_r = F.cross_entropy(logits_c, tgt, ignore_index=-100)
+    loss_r.backward()
+    valid = tgt != -100
+    probs_r = torch.softmax(logits_c[valid], dim=-1)
+    ent_r = -(probs_r * torch.log_softmax(logits_c[valid], dim=-1)).sum(-1).mean()
+    # Argmax on 200k near-tied Gaussian logits must compare against the same bf16 projection used by frozen_head_chunked_ce.
+    logits_bf16 = 30.0 * torch.tanh(F.linear(h0, w0).float() / 30.0)
+    preds_r = logits_bf16[valid].argmax(-1)
+    match_rate = (preds_k[valid] == preds_r).float().mean().item()
+    assert abs(loss_k.item() - loss_r.item()) < 5e-3, f"ce loss diff: {loss_k.item()} vs {loss_r.item()}"
+    assert abs(ent_k.item() - ent_r.item()) < 5e-3, f"ce ent diff: {ent_k.item()} vs {ent_r.item()}"
+    assert match_rate > 0.99, f"ce pred match_rate={match_rate:.4f}"
+    dh_rel = (h_k.grad.float() - h_r.grad).norm().item() / (h_r.grad.norm().item() + 1e-8)
+    assert dh_rel < 2e-2, f"ce dhidden rel_l2={dh_rel:.5f}"
+    log(f"  [frozen_head V=200058] loss_diff={abs(loss_k.item() - loss_r.item()):.6f} pred_match={match_rate:.4f} dH_rel={dh_rel:.5f}")
+
+    # 2. 2D l2_clip + unweighted_rms_norm_bhld (both D=128 and D=16, transpose_out True/False).
+    for d_dim, use_tau in ((128, True), (16, False)):
+        x0 = torch.randn((4, 193, 12, d_dim), device=DEV, dtype=torch.bfloat16, generator=g) * 3.0
+        sc0 = torch.randn((12, d_dim), device=DEV, dtype=torch.bfloat16, generator=g) * 0.8 + 1.0
+        tau0 = (torch.rand((4, 193), device=DEV, dtype=torch.float32, generator=g) + 0.5) if use_tau else None
+        dy0 = torch.randn((4, 12, 193, d_dim), device=DEV, dtype=torch.bfloat16, generator=g)
+        xk, sck = x0.clone().requires_grad_(True), sc0.clone().requires_grad_(True)
+        yk = fused_l2_clip(xk, 5.0, scale=sck, tau=tau0, transpose_out=True)
+        yk.backward(dy0)
+        xr, scr = x0.clone().double().requires_grad_(True), sc0.clone().double().requires_grad_(True)
+        vr = xr * scr
+        nr = vr.norm(dim=-1, keepdim=True)
+        yr = vr * (5.0 / (nr + 1e-6)).clamp(max=1.0)
+        if tau0 is not None:
+            yr = yr * tau0.double()[:, :, None, None]
+        yr = yr.transpose(1, 2)
+        yr.backward(dy0.double())
+        assert (yk.double() - yr).norm().item() / yr.norm().item() < 1e-2
+        assert (xk.grad.double() - xr.grad).norm().item() / xr.grad.norm().item() < 2e-2
+        assert (sck.grad.double() - scr.grad).norm().item() / scr.grad.norm().item() < 2e-2
+    xv0 = torch.randn((4, 193, 8, 128), device=DEV, dtype=torch.bfloat16, generator=g)
+    dyv = torch.randn((4, 8, 193, 128), device=DEV, dtype=torch.bfloat16, generator=g)
+    xvk = xv0.clone().requires_grad_(True)
+    yvk = fused_unweighted_rms_norm_bhld(xvk, 1e-6)
+    yvk.backward(dyv)
+    xvr = xv0.clone().double().requires_grad_(True)
+    yvr = (xvr * torch.rsqrt(xvr.square().mean(-1, keepdim=True) + 1e-6)).transpose(1, 2)
+    yvr.backward(dyv.double())
+    assert (yvk.double() - yvr).norm().item() / yvr.norm().item() < 1e-2
+    assert (xvk.grad.double() - xvr.grad).norm().item() / xvr.grad.norm().item() < 1e-2
+    log("  [l2_clip + rms_norm_bhld 2D] PASS")
+
+    # 3. 2-pass triple_message_gate_norm_cast at exact H=2304.
+    n_m, h_m, z_m = 64, 2304, 64
+    hm0 = torch.randn((n_m, h_m), device=DEV, dtype=torch.float32, generator=g) * 0.5
+    mq0, mk0, mv0 = (torch.randn((n_m, h_m), device=DEV, dtype=torch.float32, generator=g) * 0.5 for _ in range(3))
+    zq0, zk0, zv0 = (torch.randn((n_m, z_m), device=DEV, dtype=torch.bfloat16, generator=g) * 0.3 for _ in range(3))
+    wq0, wk0, wv0 = (torch.randn((2 * h_m, z_m), device=DEV, dtype=torch.bfloat16, generator=g) * 0.1 for _ in range(3))
+    nw0 = torch.randn((h_m,), device=DEV, dtype=torch.bfloat16, generator=g) * 0.2 + 1.0
+    dyq, dyk, dyv_g = (torch.randn((n_m, h_m), device=DEV, dtype=torch.bfloat16, generator=g) for _ in range(3))
+    in_k = [t.clone().requires_grad_(True) for t in (hm0, mq0, mk0, mv0, zq0, zk0, zv0)]
+    oq, ok, ov = fused_triple_message_gate_norm_cast(*in_k, wq0, wk0, wv0, nw0, 1e-6, torch.bfloat16)
+    torch.autograd.backward((oq, ok, ov), (dyq, dyk, dyv_g))
+    in_r = [t.clone().requires_grad_(True) for t in (hm0, mq0, mk0, mv0, zq0, zk0, zv0)]
+    outs_r = []
+    for m_r, z_r, w_r in zip(in_r[1:4], in_r[4:7], (wq0, wk0, wv0), strict=True):
+        fg = F.linear(z_r, w_r).float()
+        mix = (1.0 - torch.tanh(fg[:, :h_m])) * in_r[0] + torch.tanh(fg[:, h_m:]) * m_r
+        outs_r.append((nw0.float() * mix * torch.rsqrt(mix.square().mean(-1, keepdim=True) + 1e-6)).to(torch.bfloat16))
+    torch.autograd.backward(tuple(outs_r), (dyq, dyk, dyv_g))
+    for a, b_t in zip((oq, ok, ov, *(t.grad for t in in_k)), (*outs_r, *(t.grad for t in in_r)), strict=True):
+        rel = (a.float() - b_t.float()).norm().item() / (b_t.float().norm().item() + 1e-8)
+        assert rel < 2e-2, f"triple_gate rel_l2={rel:.5f}"
+    log("  [triple_message_gate_norm_cast H=2304 2-pass] PASS")
+
+    # 4. Token-centric MoEGatherPermute + MoEWeightedUnpermute (weight_grad=False & True).
+    nt_p, top_k, hp = 256, 8, 2304
+    eids = torch.randint(0, 32, (nt_p, top_k), device=DEV, generator=g)
+    flat_tok = torch.arange(nt_p, device=DEV).unsqueeze(1).expand(-1, top_k).reshape(-1)
+    order = torch.argsort(eids.reshape(-1), stable=True)
+    sorted_tok = flat_tok[order].contiguous()
+    inv_map = build_inv_map(sorted_tok, nt_p, top_k)
+    toks = torch.randn((nt_p, hp), device=DEV, dtype=torch.bfloat16, generator=g)
+    got_perm = MoEGatherPermute.apply(toks, sorted_tok, inv_map)
+    assert torch.equal(got_perm, toks.index_select(0, sorted_tok)), "scatter permute not bit-exact!"
+    eo = torch.randn((nt_p * top_k, hp), device=DEV, dtype=torch.bfloat16, generator=g)
+    rw = torch.rand((nt_p * top_k,), device=DEV, dtype=torch.float32, generator=g)
+    go_u = torch.randn((nt_p, hp), device=DEV, dtype=torch.bfloat16, generator=g)
+    eo_k = eo.clone().requires_grad_(True)
+    out_u = MoEWeightedUnpermute.apply(eo_k, rw.detach(), sorted_tok, inv_map)
+    out_u.backward(go_u)
+    ref_eo_g = go_u.index_select(0, sorted_tok).float() * rw[:, None]
+    assert (eo_k.grad.float() - ref_eo_g).norm().item() / ref_eo_g.norm().item() < 1e-2
+    log("  [MoEGatherPermute scatter + MoEWeightedUnpermute no_wgrad] PASS")
+
+    # 5. fused_attention_residual with extra_block (zero-cat) AND q=4 load-once.
+    bs_r = torch.randn((2, 64, 5, 2304), device=DEV, dtype=torch.bfloat16, generator=g) * 0.5
+    ex_r = torch.randn((2, 64, 2304), device=DEV, dtype=torch.bfloat16, generator=g) * 0.5
+    pa_r = torch.randn((2, 64, 2304), device=DEV, dtype=torch.float32, generator=g) * 0.5
+    q1_r = torch.randn((1, 2304), device=DEV, dtype=torch.bfloat16, generator=g) * 0.5
+    q4_r = torch.randn((4, 2304), device=DEV, dtype=torch.bfloat16, generator=g) * 0.5
+    dy1 = torch.randn((2, 64, 1, 2304), device=DEV, dtype=torch.float32, generator=g)
+    dy4 = torch.randn((2, 64, 4, 2304), device=DEV, dtype=torch.float32, generator=g)
+
+    bk, ek, pk, q1k = (t.clone().requires_grad_(True) for t in (bs_r, ex_r, pa_r, q1_r))
+    o1k = fused_attention_residual(bk, pk, q1k, 1e-6, extra_block=ek)
+    o1k.backward(dy1)
+    br, er, pr, q1rr = (t.clone().requires_grad_(True) for t in (bs_r, ex_r, pa_r, q1_r))
+    o1r = _eager_attention_residual(br, pr, q1rr, 1e-6, extra_block=er)
+    o1r.backward(dy1)
+    for a, b_t in zip((o1k, bk.grad, ek.grad, pk.grad, q1k.grad), (o1r, br.grad, er.grad, pr.grad, q1rr.grad), strict=True):
+        assert (a.float() - b_t.float()).norm().item() / (b_t.float().norm().item() + 1e-8) < 1e-2
+
+    bk4, pk4, q4k = (t.clone().requires_grad_(True) for t in (bs_r, pa_r, q4_r))
+    o4k = fused_attention_residual(bk4, pk4, q4k, 1e-6)
+    o4k.backward(dy4)
+    br4, pr4, q4rr = (t.clone().requires_grad_(True) for t in (bs_r, pa_r, q4_r))
+    o4r = _eager_attention_residual(br4, pr4, q4rr, 1e-6)
+    o4r.backward(dy4)
+    for a, b_t in zip((o4k, bk4.grad, pk4.grad, q4k.grad), (o4r, br4.grad, pr4.grad, q4rr.grad), strict=True):
+        assert (a.float() - b_t.float()).norm().item() / (b_t.float().norm().item() + 1e-8) < 1e-2
+    log("  [attention_residual extra_block + q=4 load-once] PASS")
+
+
 @gpu_test_main(exact_world_size=1, prefix="inkling2_wave5_parity", partial_state=False)
 def run(ctx) -> dict:
     checks: dict[str, bool] = {}
     record_check(checks, "factorized_rel_attn_with_sink_oracle", check_factorized_rel_attn_with_sink_oracle)
     record_check(checks, "factorized_rel_attn_near_oracle", check_factorized_rel_attn_near_oracle)
+    record_check(checks, "batched_near_far_fa4_4096x7_parity", check_batched_near_far_fa4_4096x7_parity)
+    record_check(checks, "wave6a_kernel_parity", check_wave6a_kernel_parity)
     record_check(checks, "end_to_end_wave5a_and_two_tier_gc", check_end_to_end_wave5a_and_two_tier_gc)
     if not os.environ.get("SKIP_MICROBENCH"):
         record_check(checks, "b200_exact_shape_microbench", check_b200_exact_shape_microbench)

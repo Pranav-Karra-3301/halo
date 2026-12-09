@@ -12,10 +12,8 @@ import triton.language as tl
 _CLIP_EPS = tl.constexpr(1e-6)
 
 
-def _row_block(block_d: int) -> int:
+def _time_block(block_d: int) -> int:
     if block_d >= 128:
-        return 16
-    if block_d >= 64:
         return 32
     return 64
 
@@ -33,13 +31,12 @@ def _as_bt_strided_4d(x: torch.Tensor) -> tuple[torch.Tensor, int]:
     return x_c, num_heads * head_dim
 
 
-@triton.jit(do_not_specialize=["n_rows", "seq_len", "x_stride_bt", "tau_stride_b"])
+@triton.jit(do_not_specialize=["seq_len", "x_stride_bt", "tau_stride_b"])
 def _l2_clip_fwd_kernel(
     x_ptr,
     scale_ptr,
     tau_ptr,
     y_ptr,
-    n_rows,
     seq_len,
     num_heads,
     head_dim,
@@ -49,24 +46,27 @@ def _l2_clip_fwd_kernel(
     HAS_SCALE: tl.constexpr,
     HAS_TAU: tl.constexpr,
     TRANSPOSE_OUT: tl.constexpr,
-    BLOCK_R: tl.constexpr,
+    BLOCK_T: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid = tl.program_id(0).to(tl.int64)
-    rows = pid * BLOCK_R + tl.arange(0, BLOCK_R).to(tl.int64)
-    mask_r = rows < n_rows
+    pid_t = tl.program_id(0).to(tl.int64)
+    pid_bh = tl.program_id(1).to(tl.int64)
+    b = pid_bh // num_heads
+    h = pid_bh - b * num_heads
+
+    offs_t = pid_t * BLOCK_T + tl.arange(0, BLOCK_T).to(tl.int64)
+    mask_t = offs_t < seq_len
     offs_d = tl.arange(0, BLOCK_D)
     mask_d = offs_d < head_dim
-    mask = mask_r[:, None] & mask_d[None, :]
+    mask = mask_t[:, None] & mask_d[None, :]
 
-    h = rows % num_heads
-    bt = rows // num_heads
-
-    x_row_off = bt * x_stride_bt + h * head_dim
-    x = tl.load(x_ptr + x_row_off[:, None] + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+    bt = b * seq_len + offs_t
+    x = tl.load(x_ptr + bt[:, None] * x_stride_bt + h * head_dim + offs_d[None, :], mask=mask, other=0.0).to(
+        tl.float32
+    )
     if HAS_SCALE:
-        sc = tl.load(scale_ptr + h[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
-        v = x * sc
+        sc = tl.load(scale_ptr + h * head_dim + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+        v = x * sc[None, :]
     else:
         v = x
 
@@ -74,25 +74,21 @@ def _l2_clip_fwd_kernel(
     factor = tl.minimum(threshold / (norm + _CLIP_EPS), 1.0)
     clipped = v * factor[:, None]
 
-    if HAS_TAU or TRANSPOSE_OUT:
-        b = bt // seq_len
-        t = bt - b * seq_len
     if HAS_TAU:
         # Reproduce Inkling2LogScaledL2Clip's cast to input_dtype before multiplying by fp32 tau.
         clipped = clipped.to(y_ptr.dtype.element_ty).to(tl.float32)
-        tau = tl.load(tau_ptr + b * tau_stride_b + t, mask=mask_r, other=1.0).to(tl.float32)
+        tau = tl.load(tau_ptr + b * tau_stride_b + offs_t, mask=mask_t, other=1.0).to(tl.float32)
         out = clipped * tau[:, None]
     else:
         out = clipped
 
     if TRANSPOSE_OUT:
-        out_row = (b * num_heads + h) * seq_len + t
-        tl.store(y_ptr + out_row[:, None] * head_dim + offs_d[None, :], out, mask=mask)
+        tl.store(y_ptr + (pid_bh * seq_len + offs_t[:, None]) * head_dim + offs_d[None, :], out, mask=mask)
     else:
-        tl.store(y_ptr + rows[:, None] * head_dim + offs_d[None, :], out, mask=mask)
+        tl.store(y_ptr + (bt[:, None] * num_heads + h) * head_dim + offs_d[None, :], out, mask=mask)
 
 
-@triton.jit(do_not_specialize=["n_rows", "seq_len", "x_stride_bt", "tau_stride_b"])
+@triton.jit(do_not_specialize=["seq_len", "x_stride_bt", "tau_stride_b"])
 def _l2_clip_bwd_dx_kernel(
     x_ptr,
     scale_ptr,
@@ -100,7 +96,6 @@ def _l2_clip_bwd_dx_kernel(
     dy_ptr,
     dx_ptr,
     dv_ptr,
-    n_rows,
     seq_len,
     num_heads,
     head_dim,
@@ -111,37 +106,39 @@ def _l2_clip_bwd_dx_kernel(
     HAS_TAU: tl.constexpr,
     TRANSPOSE_OUT: tl.constexpr,
     SAVE_DV: tl.constexpr,
-    BLOCK_R: tl.constexpr,
+    BLOCK_T: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid = tl.program_id(0).to(tl.int64)
-    rows = pid * BLOCK_R + tl.arange(0, BLOCK_R).to(tl.int64)
-    mask_r = rows < n_rows
+    pid_t = tl.program_id(0).to(tl.int64)
+    pid_bh = tl.program_id(1).to(tl.int64)
+    b = pid_bh // num_heads
+    h = pid_bh - b * num_heads
+
+    offs_t = pid_t * BLOCK_T + tl.arange(0, BLOCK_T).to(tl.int64)
+    mask_t = offs_t < seq_len
     offs_d = tl.arange(0, BLOCK_D)
     mask_d = offs_d < head_dim
-    mask = mask_r[:, None] & mask_d[None, :]
+    mask = mask_t[:, None] & mask_d[None, :]
 
-    h = rows % num_heads
-    bt = rows // num_heads
-    if HAS_TAU or TRANSPOSE_OUT:
-        b = bt // seq_len
-        t = bt - b * seq_len
-
-    x_row_off = bt * x_stride_bt + h * head_dim
-    x = tl.load(x_ptr + x_row_off[:, None] + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+    bt = b * seq_len + offs_t
+    x = tl.load(x_ptr + bt[:, None] * x_stride_bt + h * head_dim + offs_d[None, :], mask=mask, other=0.0).to(
+        tl.float32
+    )
+    blhd_off = (bt[:, None] * num_heads + h) * head_dim + offs_d[None, :]
     if TRANSPOSE_OUT:
-        dy_row = (b * num_heads + h) * seq_len + t
-        dy = tl.load(dy_ptr + dy_row[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+        dy = tl.load(dy_ptr + (pid_bh * seq_len + offs_t[:, None]) * head_dim + offs_d[None, :], mask=mask, other=0.0).to(
+            tl.float32
+        )
     else:
-        dy = tl.load(dy_ptr + rows[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+        dy = tl.load(dy_ptr + blhd_off, mask=mask, other=0.0).to(tl.float32)
 
     if HAS_TAU:
-        tau = tl.load(tau_ptr + b * tau_stride_b + t, mask=mask_r, other=1.0).to(tl.float32)
+        tau = tl.load(tau_ptr + b * tau_stride_b + offs_t, mask=mask_t, other=1.0).to(tl.float32)
         dy = (dy * tau[:, None]).to(dy_ptr.dtype.element_ty).to(tl.float32)
 
     if HAS_SCALE:
-        sc = tl.load(scale_ptr + h[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
-        v = x * sc
+        sc = tl.load(scale_ptr + h * head_dim + offs_d, mask=mask_d, other=0.0).to(tl.float32)
+        v = x * sc[None, :]
     else:
         v = x
 
@@ -155,11 +152,11 @@ def _l2_clip_bwd_dx_kernel(
     dv = tl.where((threshold <= denom)[:, None], dv_clipped, dy)
 
     if SAVE_DV:
-        tl.store(dv_ptr + rows[:, None] * head_dim + offs_d[None, :], dv, mask=mask)
+        tl.store(dv_ptr + blhd_off, dv, mask=mask)
     if HAS_SCALE:
-        tl.store(dx_ptr + rows[:, None] * head_dim + offs_d[None, :], dv * sc, mask=mask)
+        tl.store(dx_ptr + blhd_off, dv * sc[None, :], mask=mask)
     else:
-        tl.store(dx_ptr + rows[:, None] * head_dim + offs_d[None, :], dv, mask=mask)
+        tl.store(dx_ptr + blhd_off, dv, mask=mask)
 
 
 @triton.jit(do_not_specialize=["n_bt", "chunk_size", "x_stride_bt"])
@@ -214,13 +211,12 @@ class _FusedL2Clip(torch.autograd.Function):
 
         if n_rows > 0:
             block_d = max(16, triton.next_power_of_2(head_dim))
-            block_r = _row_block(block_d)
-            _l2_clip_fwd_kernel[(triton.cdiv(n_rows, block_r),)](
+            block_t = _time_block(block_d)
+            _l2_clip_fwd_kernel[(triton.cdiv(seq_len, block_t), batch * num_heads)](
                 x_c,
                 sc_c if has_scale else x_c,
                 tau_c if has_tau else x_c,
                 y,
-                n_rows,
                 seq_len,
                 num_heads,
                 head_dim,
@@ -230,7 +226,7 @@ class _FusedL2Clip(torch.autograd.Function):
                 HAS_SCALE=has_scale,
                 HAS_TAU=has_tau,
                 TRANSPOSE_OUT=transpose_out,
-                BLOCK_R=block_r,
+                BLOCK_T=block_t,
                 BLOCK_D=block_d,
                 num_warps=4,
             )
@@ -260,15 +256,14 @@ class _FusedL2Clip(torch.autograd.Function):
 
         if n_rows > 0:
             block_d = max(16, triton.next_power_of_2(head_dim))
-            block_r = _row_block(block_d)
-            _l2_clip_bwd_dx_kernel[(triton.cdiv(n_rows, block_r),)](
+            block_t = _time_block(block_d)
+            _l2_clip_bwd_dx_kernel[(triton.cdiv(seq_len, block_t), batch * num_heads)](
                 x_c,
                 sc_c if has_scale else x_c,
                 tau_c if has_tau else x_c,
                 dy_c,
                 dx,
                 dv,
-                n_rows,
                 seq_len,
                 num_heads,
                 head_dim,
@@ -279,7 +274,7 @@ class _FusedL2Clip(torch.autograd.Function):
                 HAS_TAU=has_tau,
                 TRANSPOSE_OUT=ctx.transpose_out,
                 SAVE_DV=needs_scale,
-                BLOCK_R=block_r,
+                BLOCK_T=block_t,
                 BLOCK_D=block_d,
                 num_warps=4,
             )
@@ -302,73 +297,73 @@ class _FusedL2Clip(torch.autograd.Function):
         return dx if ctx.needs_input_grad[0] else None, dscale, None, None, None
 
 
-@triton.jit(do_not_specialize=["n_rows", "seq_len"])
+@triton.jit(do_not_specialize=["seq_len"])
 def _unweighted_rms_norm_bhld_fwd_kernel(
     x_ptr,
     y_ptr,
     rstd_ptr,
-    n_rows,
     seq_len,
     num_heads,
     head_dim,
     eps,
-    BLOCK_R: tl.constexpr,
+    BLOCK_T: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid = tl.program_id(0).to(tl.int64)
-    rows = pid * BLOCK_R + tl.arange(0, BLOCK_R).to(tl.int64)
-    mask_r = rows < n_rows
+    pid_t = tl.program_id(0).to(tl.int64)
+    pid_bh = tl.program_id(1).to(tl.int64)
+    b = pid_bh // num_heads
+    h = pid_bh - b * num_heads
+
+    offs_t = pid_t * BLOCK_T + tl.arange(0, BLOCK_T).to(tl.int64)
+    mask_t = offs_t < seq_len
     offs_d = tl.arange(0, BLOCK_D)
     mask_d = offs_d < head_dim
-    mask = mask_r[:, None] & mask_d[None, :]
+    mask = mask_t[:, None] & mask_d[None, :]
 
-    h = rows % num_heads
-    bt = rows // num_heads
-    b = bt // seq_len
-    t = bt - b * seq_len
-
-    x = tl.load(x_ptr + rows[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+    bt = b * seq_len + offs_t
+    x = tl.load(x_ptr + (bt[:, None] * num_heads + h) * head_dim + offs_d[None, :], mask=mask, other=0.0).to(
+        tl.float32
+    )
     rstd = tl.rsqrt(tl.sum(x * x, axis=1) / head_dim + eps)
-    tl.store(rstd_ptr + rows, rstd, mask=mask_r)
+    bh_t = pid_bh * seq_len + offs_t
+    tl.store(rstd_ptr + bh_t, rstd, mask=mask_t)
+    tl.store(y_ptr + bh_t[:, None] * head_dim + offs_d[None, :], x * rstd[:, None], mask=mask)
 
-    out_row = (b * num_heads + h) * seq_len + t
-    tl.store(y_ptr + out_row[:, None] * head_dim + offs_d[None, :], x * rstd[:, None], mask=mask)
 
-
-@triton.jit(do_not_specialize=["n_rows", "seq_len"])
+@triton.jit(do_not_specialize=["seq_len"])
 def _unweighted_rms_norm_bhld_bwd_kernel(
     x_ptr,
     rstd_ptr,
     dy_ptr,
     dx_ptr,
-    n_rows,
     seq_len,
     num_heads,
     head_dim,
-    BLOCK_R: tl.constexpr,
+    BLOCK_T: tl.constexpr,
     BLOCK_D: tl.constexpr,
 ):
-    pid = tl.program_id(0).to(tl.int64)
-    rows = pid * BLOCK_R + tl.arange(0, BLOCK_R).to(tl.int64)
-    mask_r = rows < n_rows
+    pid_t = tl.program_id(0).to(tl.int64)
+    pid_bh = tl.program_id(1).to(tl.int64)
+    b = pid_bh // num_heads
+    h = pid_bh - b * num_heads
+
+    offs_t = pid_t * BLOCK_T + tl.arange(0, BLOCK_T).to(tl.int64)
+    mask_t = offs_t < seq_len
     offs_d = tl.arange(0, BLOCK_D)
     mask_d = offs_d < head_dim
-    mask = mask_r[:, None] & mask_d[None, :]
+    mask = mask_t[:, None] & mask_d[None, :]
 
-    h = rows % num_heads
-    bt = rows // num_heads
-    b = bt // seq_len
-    t = bt - b * seq_len
-
-    x = tl.load(x_ptr + rows[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
-    rstd = tl.load(rstd_ptr + rows, mask=mask_r, other=0.0)
-    dy_row = (b * num_heads + h) * seq_len + t
-    dy = tl.load(dy_ptr + dy_row[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
+    bt = b * seq_len + offs_t
+    blhd_off = (bt[:, None] * num_heads + h) * head_dim + offs_d[None, :]
+    x = tl.load(x_ptr + blhd_off, mask=mask, other=0.0).to(tl.float32)
+    bh_t = pid_bh * seq_len + offs_t
+    rstd = tl.load(rstd_ptr + bh_t, mask=mask_t, other=0.0)
+    dy = tl.load(dy_ptr + bh_t[:, None] * head_dim + offs_d[None, :], mask=mask, other=0.0).to(tl.float32)
 
     dot = tl.sum(dy * x, axis=1)
     c = (dot * rstd * rstd) / head_dim
     dx = rstd[:, None] * (dy - c[:, None] * x)
-    tl.store(dx_ptr + rows[:, None] * head_dim + offs_d[None, :], dx, mask=mask)
+    tl.store(dx_ptr + blhd_off, dx, mask=mask)
 
 
 class _FusedUnweightedRMSNormBHLD(torch.autograd.Function):
@@ -378,20 +373,19 @@ class _FusedUnweightedRMSNormBHLD(torch.autograd.Function):
         batch, seq_len, num_heads, head_dim = x_c.shape
         n_rows = batch * seq_len * num_heads
         y = torch.empty((batch, num_heads, seq_len, head_dim), device=x_c.device, dtype=x_c.dtype)
-        rstd = torch.empty((n_rows,), device=x_c.device, dtype=torch.float32)
+        rstd = torch.empty((batch, num_heads, seq_len), device=x_c.device, dtype=torch.float32)
         if n_rows > 0:
             block_d = max(16, triton.next_power_of_2(head_dim))
-            block_r = _row_block(block_d)
-            _unweighted_rms_norm_bhld_fwd_kernel[(triton.cdiv(n_rows, block_r),)](
+            block_t = _time_block(block_d)
+            _unweighted_rms_norm_bhld_fwd_kernel[(triton.cdiv(seq_len, block_t), batch * num_heads)](
                 x_c,
                 y,
                 rstd,
-                n_rows,
                 seq_len,
                 num_heads,
                 head_dim,
                 float(eps),
-                BLOCK_R=block_r,
+                BLOCK_T=block_t,
                 BLOCK_D=block_d,
                 num_warps=4,
             )
@@ -407,17 +401,16 @@ class _FusedUnweightedRMSNormBHLD(torch.autograd.Function):
         dx = torch.empty_like(x_c)
         if n_rows > 0:
             block_d = max(16, triton.next_power_of_2(head_dim))
-            block_r = _row_block(block_d)
-            _unweighted_rms_norm_bhld_bwd_kernel[(triton.cdiv(n_rows, block_r),)](
+            block_t = _time_block(block_d)
+            _unweighted_rms_norm_bhld_bwd_kernel[(triton.cdiv(seq_len, block_t), batch * num_heads)](
                 x_c,
                 rstd,
                 dy_c,
                 dx,
-                n_rows,
                 seq_len,
                 num_heads,
                 head_dim,
-                BLOCK_R=block_r,
+                BLOCK_T=block_t,
                 BLOCK_D=block_d,
                 num_warps=4,
             )

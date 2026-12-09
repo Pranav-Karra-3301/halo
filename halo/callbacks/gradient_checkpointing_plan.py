@@ -586,7 +586,11 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
         layers = plan_layers(model)
         can_two_tier = (
             bool(layers)
-            and all(isinstance(getattr(layer, "mlp", None), torch.nn.Module) for layer in layers)
+            and all(
+                isinstance(getattr(layer, "mlp", None), torch.nn.Module)
+                and getattr(getattr(layer, "_gradient_checkpointing_func", None), "_ep_scoped", False)
+                for layer in layers
+            )
             and any(b > 0 for b in mlp_bytes)
         )
         if can_two_tier:
@@ -675,6 +679,7 @@ def build_single_gpu_adaptive_checkpointing_callback(
     if (
         getattr(training_config, "torch_compile", False)
         or getattr(training_config, "auto_find_batch_size", False)
+        or getattr(training_config, "gradient_accumulation_steps", 1) > 1
         or getattr(trainer_cls, "SYNCS_TO_EXTERNAL_GENERATOR", False)
     ):
         return None

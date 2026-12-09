@@ -323,3 +323,20 @@ def install_packed_inkling2_projections(model: nn.Module) -> int:
             f"{packed_kv} dynamic-KV, {packed_gates} message-gate group(s)"
         )
     return total
+
+
+def unpack_inkling2_projections(model: nn.Module) -> int:
+    """Restore independent contiguous storages for any packed Inkling 2 frozen base weights (safe before full-model
+    serialization or ``merge_and_unload``). Idempotent."""
+    unpacked = 0
+    for module in model.modules():
+        for attr in (PACKED_Q6_ATTR, PACKED_Q4_ATTR, PACKED_KV_DYN_ATTR, PACKED_FM_ATTR):
+            group: PackedProjectionGroup | None = getattr(module, attr, None)
+            if group is None:
+                continue
+            for param, exp_ptr in zip(group.expected_params, group.expected_ptrs, strict=True):
+                if param.data_ptr() == exp_ptr:
+                    param.data = param.detach().clone()
+            delattr(module, attr)
+            unpacked += 1
+    return unpacked

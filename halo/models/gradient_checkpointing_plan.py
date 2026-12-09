@@ -369,11 +369,11 @@ def restore_call_prefix_checkpointing_policy(model: torch.nn.Module) -> None:
     orig_funcs, orig_mlp_forwards, hook_handle = state
     for layer, orig_fn in orig_funcs.items():
         layer._gradient_checkpointing_func = orig_fn
-    for mlp, (had_instance_fwd, orig_mlp_fwd) in orig_mlp_forwards.items():
+    for module, (had_instance_fwd, orig_mlp_fwd) in orig_mlp_forwards.items():
         if had_instance_fwd:
-            mlp.forward = orig_mlp_fwd
-        elif "forward" in mlp.__dict__:
-            delattr(mlp, "forward")
+            module.forward = orig_mlp_fwd
+        elif "forward" in module.__dict__:
+            delattr(module, "forward")
     if hook_handle is not None:
         hook_handle.remove()
     delattr(backbone, _PASS_POLICY_STATE_ATTR)
@@ -463,11 +463,11 @@ def apply_two_tier_checkpointing_policy(
             layer._gradient_checkpointing_func = _pass_dispatch
 
         if has_moe:
-            mlp = getattr(layer, "mlp", None)
-            if isinstance(mlp, torch.nn.Module) and orig_gc is not None:
-                had_instance_fwd = "forward" in mlp.__dict__
-                orig_mlp_fwd = mlp.forward
-                orig_mlp_forwards[mlp] = (had_instance_fwd, orig_mlp_fwd)
+            module = getattr(layer, "mlp", None)
+            if isinstance(module, torch.nn.Module) and orig_gc is not None and getattr(orig_gc, "_ep_scoped", False):
+                had_instance_fwd = "forward" in module.__dict__
+                orig_mlp_fwd = module.forward
+                orig_mlp_forwards[module] = (had_instance_fwd, orig_mlp_fwd)
                 mlp_cursor = [0]
                 cursors.append(mlp_cursor)
                 mode_tuple = tuple(modes)
@@ -497,12 +497,15 @@ def apply_two_tier_checkpointing_policy(
                     if (
                         idx < len(_modes)
                         and _modes[idx] == 1
-                        and (_non_reentrant or any(isinstance(a, torch.Tensor) and a.requires_grad for a in args))
+                        and (
+                            _non_reentrant
+                            or (not kwargs and any(isinstance(a, torch.Tensor) and a.requires_grad for a in args))
+                        )
                     ):
                         return _orig_gc(_orig_mlp, *args, **kwargs)
                     return _orig_mlp(*args, **kwargs)
 
-                mlp.forward = _mlp_pass_dispatch
+                module.forward = _mlp_pass_dispatch
 
     if orig_funcs or orig_mlp_forwards:
         def _reset_cursors(_module, _args):

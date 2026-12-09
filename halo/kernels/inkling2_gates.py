@@ -13,7 +13,7 @@ from triton.language.extra.libdevice import tanh
 
 from halo.kernels.attention_residual import as_2d_tokens as _as_2d
 
-_SINGLE_PASS_MAX_HIDDEN = 4096
+_SINGLE_PASS_MAX_HIDDEN = 2048
 
 
 @triton.jit(do_not_specialize=["n_elem"])
@@ -772,7 +772,7 @@ class _FusedMessageGateNormCast(torch.autograd.Function):
         rstd = torch.empty((n_tokens,), device=h_2d.device, dtype=torch.float32)
         if n_tokens > 0:
             single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
-            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 1024
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 512
             _message_mix_rms_norm_cast_fwd_kernel[(n_tokens,)](
                 h_2d,
                 m_2d,
@@ -788,7 +788,7 @@ class _FusedMessageGateNormCast(torch.autograd.Function):
                 float(eps),
                 SINGLE_PASS=single_pass,
                 BLOCK_H=block_h,
-                num_warps=8,
+                num_warps=8 if single_pass and block_h >= 1024 else 4,
             )
         fg_dtype = fg.dtype
         del fg
@@ -814,7 +814,7 @@ class _FusedMessageGateNormCast(torch.autograd.Function):
             with torch.amp.autocast("cuda", enabled=ac_enabled, dtype=ac_dtype):
                 fg = F.linear(z_2d.to(w_fm.dtype), w_fm)
             single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
-            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 1024
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 512
             _message_mix_rms_norm_cast_bwd_kernel[(n_tokens,)](
                 h_2d,
                 m_2d,
@@ -835,7 +835,7 @@ class _FusedMessageGateNormCast(torch.autograd.Function):
                 SINGLE_PASS=single_pass,
                 WRITE_YMIX=need_nw,
                 BLOCK_H=block_h,
-                num_warps=8,
+                num_warps=8 if single_pass and block_h >= 1024 else 4,
             )
             del fg
 
@@ -1102,7 +1102,7 @@ class _FusedTripleDualRMSNormCat(torch.autograd.Function):
         rstd = torch.empty((n_tokens, 4), device=h.device, dtype=torch.float32)
         if n_tokens > 0:
             single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
-            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 1024
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 512
             _triple_dual_rms_norm_cat_fwd_kernel[(n_tokens,)](
                 h_2d,
                 mq_2d,
@@ -1121,7 +1121,7 @@ class _FusedTripleDualRMSNormCat(torch.autograd.Function):
                 float(eps),
                 SINGLE_PASS=single_pass,
                 BLOCK_H=block_h,
-                num_warps=8,
+                num_warps=8 if single_pass and block_h >= 1024 else 4,
             )
         ctx.save_for_backward(h_2d, mq_2d, mk_2d, mv_2d, rstd)
         ctx.prefix = prefix
@@ -1141,7 +1141,7 @@ class _FusedTripleDualRMSNormCat(torch.autograd.Function):
         dmv = torch.empty((n_tokens, hidden), device=mv_2d.device, dtype=mv_2d.dtype)
         if n_tokens > 0:
             single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
-            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 1024
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 512
             _triple_dual_rms_norm_cat_bwd_kernel[(n_tokens,)](
                 h_2d,
                 mq_2d,
@@ -1163,7 +1163,7 @@ class _FusedTripleDualRMSNormCat(torch.autograd.Function):
                 mv_2d.stride(0),
                 SINGLE_PASS=single_pass,
                 BLOCK_H=block_h,
-                num_warps=8,
+                num_warps=8 if single_pass and block_h >= 1024 else 4,
             )
         return (
             dh.view(*prefix, hidden) if ctx.needs_input_grad[0] else None,
@@ -1197,46 +1197,104 @@ def _triple_message_mix_rms_norm_cast_fwd_kernel(
     stride_mv,
     stride_fg,
     eps,
+    SINGLE_PASS: tl.constexpr,
     BLOCK_H: tl.constexpr,
 ):
-    """Single-pass fused Q/K/V message-mix + shared weighted RMSNorm + cast reading ``h`` and ``w`` once."""
+    """Fused Q/K/V message-mix + shared weighted RMSNorm + cast reading ``h`` and ``w`` once per tile."""
     n = tl.program_id(0).to(tl.int64)
     if n >= n_tokens:
         return
-    offs = tl.arange(0, BLOCK_H)
-    mask = offs < hidden
-    h = tl.load(h_ptr + n * stride_hn + offs, mask=mask, other=0.0).to(tl.float32)
-    w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    h_base = n * stride_hn
+    mq_base = n * stride_mq
+    mk_base = n * stride_mk
+    mv_base = n * stride_mv
     f_base = n * stride_fg
     g_base = f_base + hidden
     y_base = n * hidden
 
-    # Q
-    mq = tl.load(mq_ptr + n * stride_mq + offs, mask=mask, other=0.0).to(tl.float32)
-    fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
-    gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
-    yq = (1.0 - fq) * h + gq * mq
-    rstd_q = tl.rsqrt(tl.sum(yq * yq, axis=0) / hidden + eps)
-    tl.store(rstd_ptr + n * 3 + 0, rstd_q)
-    tl.store(out_q_ptr + y_base + offs, yq * rstd_q * w, mask=mask)
+    if SINGLE_PASS:
+        offs = tl.arange(0, BLOCK_H)
+        mask = offs < hidden
+        h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+        w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
 
-    # K
-    mk = tl.load(mk_ptr + n * stride_mk + offs, mask=mask, other=0.0).to(tl.float32)
-    fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
-    gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
-    yk = (1.0 - fk) * h + gk * mk
-    rstd_k = tl.rsqrt(tl.sum(yk * yk, axis=0) / hidden + eps)
-    tl.store(rstd_ptr + n * 3 + 1, rstd_k)
-    tl.store(out_k_ptr + y_base + offs, yk * rstd_k * w, mask=mask)
+        mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+        fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+        gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+        yq = (1.0 - fq) * h + gq * mq
+        rstd_q = tl.rsqrt(tl.sum(yq * yq, axis=0) / hidden + eps)
+        tl.store(rstd_ptr + n * 3 + 0, rstd_q)
+        tl.store(out_q_ptr + y_base + offs, yq * rstd_q * w, mask=mask)
 
-    # V
-    mv = tl.load(mv_ptr + n * stride_mv + offs, mask=mask, other=0.0).to(tl.float32)
-    fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
-    gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
-    yv = (1.0 - fv) * h + gv * mv
-    rstd_v = tl.rsqrt(tl.sum(yv * yv, axis=0) / hidden + eps)
-    tl.store(rstd_ptr + n * 3 + 2, rstd_v)
-    tl.store(out_v_ptr + y_base + offs, yv * rstd_v * w, mask=mask)
+        mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+        fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+        gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+        yk = (1.0 - fk) * h + gk * mk
+        rstd_k = tl.rsqrt(tl.sum(yk * yk, axis=0) / hidden + eps)
+        tl.store(rstd_ptr + n * 3 + 1, rstd_k)
+        tl.store(out_k_ptr + y_base + offs, yk * rstd_k * w, mask=mask)
+
+        mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+        fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+        gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+        yv = (1.0 - fv) * h + gv * mv
+        rstd_v = tl.rsqrt(tl.sum(yv * yv, axis=0) / hidden + eps)
+        tl.store(rstd_ptr + n * 3 + 2, rstd_v)
+        tl.store(out_v_ptr + y_base + offs, yv * rstd_v * w, mask=mask)
+    else:
+        sq_q = 0.0
+        sq_k = 0.0
+        sq_v = 0.0
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+
+            mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            yq = (1.0 - fq) * h + gq * mq
+            sq_q += tl.sum(yq * yq, axis=0)
+
+            mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            yk = (1.0 - fk) * h + gk * mk
+            sq_k += tl.sum(yk * yk, axis=0)
+
+            mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            yv = (1.0 - fv) * h + gv * mv
+            sq_v += tl.sum(yv * yv, axis=0)
+
+        rstd_q = tl.rsqrt(sq_q / hidden + eps)
+        rstd_k = tl.rsqrt(sq_k / hidden + eps)
+        rstd_v = tl.rsqrt(sq_v / hidden + eps)
+        tl.store(rstd_ptr + n * 3 + 0, rstd_q)
+        tl.store(rstd_ptr + n * 3 + 1, rstd_k)
+        tl.store(rstd_ptr + n * 3 + 2, rstd_v)
+
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+
+            mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            tl.store(out_q_ptr + y_base + offs, ((1.0 - fq) * h + gq * mq) * rstd_q * w, mask=mask)
+
+            mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            tl.store(out_k_ptr + y_base + offs, ((1.0 - fk) * h + gk * mk) * rstd_k * w, mask=mask)
+
+            mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            tl.store(out_v_ptr + y_base + offs, ((1.0 - fv) * h + gv * mv) * rstd_v * w, mask=mask)
 
 
 @triton.jit(do_not_specialize=["n_tokens"])
@@ -1270,61 +1328,140 @@ def _triple_message_mix_rms_norm_cast_bwd_kernel(
     stride_dyq,
     stride_dyk,
     stride_dyv,
+    SINGLE_PASS: tl.constexpr,
     BLOCK_H: tl.constexpr,
 ):
     n = tl.program_id(0).to(tl.int64)
     if n >= n_tokens:
         return
-    offs = tl.arange(0, BLOCK_H)
-    mask = offs < hidden
-    h = tl.load(h_ptr + n * stride_hn + offs, mask=mask, other=0.0).to(tl.float32)
-    w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    h_base = n * stride_hn
+    mq_base = n * stride_mq
+    mk_base = n * stride_mk
+    mv_base = n * stride_mv
     f_base = n * stride_fg
     g_base = f_base + hidden
+    dyq_base = n * stride_dyq
+    dyk_base = n * stride_dyk
+    dyv_base = n * stride_dyv
     out_base = n * hidden
     df_base = n * (2 * hidden)
     dg_base = df_base + hidden
-
-    # Q
     rstd_q = tl.load(rstd_ptr + n * 3 + 0)
-    mq = tl.load(mq_ptr + n * stride_mq + offs, mask=mask, other=0.0).to(tl.float32)
-    fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
-    gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
-    dyq_w = tl.load(dy_q_ptr + n * stride_dyq + offs, mask=mask, other=0.0).to(tl.float32) * w
-    yq = (1.0 - fq) * h + gq * mq
-    dy_mix_q = rstd_q * (dyq_w - ((tl.sum(dyq_w * yq, axis=0) * rstd_q * rstd_q) / hidden) * yq)
-    dh_acc = dy_mix_q * (1.0 - fq)
-    tl.store(dmq_ptr + out_base + offs, dy_mix_q * gq, mask=mask)
-    tl.store(dfg_q_ptr + df_base + offs, -dy_mix_q * h * (1.0 - fq * fq), mask=mask)
-    tl.store(dfg_q_ptr + dg_base + offs, dy_mix_q * mq * (1.0 - gq * gq), mask=mask)
-
-    # K
     rstd_k = tl.load(rstd_ptr + n * 3 + 1)
-    mk = tl.load(mk_ptr + n * stride_mk + offs, mask=mask, other=0.0).to(tl.float32)
-    fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
-    gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
-    dyk_w = tl.load(dy_k_ptr + n * stride_dyk + offs, mask=mask, other=0.0).to(tl.float32) * w
-    yk = (1.0 - fk) * h + gk * mk
-    dy_mix_k = rstd_k * (dyk_w - ((tl.sum(dyk_w * yk, axis=0) * rstd_k * rstd_k) / hidden) * yk)
-    dh_acc = dh_acc + dy_mix_k * (1.0 - fk)
-    tl.store(dmk_ptr + out_base + offs, dy_mix_k * gk, mask=mask)
-    tl.store(dfg_k_ptr + df_base + offs, -dy_mix_k * h * (1.0 - fk * fk), mask=mask)
-    tl.store(dfg_k_ptr + dg_base + offs, dy_mix_k * mk * (1.0 - gk * gk), mask=mask)
-
-    # V
     rstd_v = tl.load(rstd_ptr + n * 3 + 2)
-    mv = tl.load(mv_ptr + n * stride_mv + offs, mask=mask, other=0.0).to(tl.float32)
-    fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
-    gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
-    dyv_w = tl.load(dy_v_ptr + n * stride_dyv + offs, mask=mask, other=0.0).to(tl.float32) * w
-    yv = (1.0 - fv) * h + gv * mv
-    dy_mix_v = rstd_v * (dyv_w - ((tl.sum(dyv_w * yv, axis=0) * rstd_v * rstd_v) / hidden) * yv)
-    dh_acc = dh_acc + dy_mix_v * (1.0 - fv)
-    tl.store(dmv_ptr + out_base + offs, dy_mix_v * gv, mask=mask)
-    tl.store(dfg_v_ptr + df_base + offs, -dy_mix_v * h * (1.0 - fv * fv), mask=mask)
-    tl.store(dfg_v_ptr + dg_base + offs, dy_mix_v * mv * (1.0 - gv * gv), mask=mask)
 
-    tl.store(dh_ptr + out_base + offs, dh_acc, mask=mask)
+    if SINGLE_PASS:
+        offs = tl.arange(0, BLOCK_H)
+        mask = offs < hidden
+        h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+        w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+
+        mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+        fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+        gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+        dyq_w = tl.load(dy_q_ptr + dyq_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+        yq = (1.0 - fq) * h + gq * mq
+        dy_mix_q = rstd_q * (dyq_w - ((tl.sum(dyq_w * yq, axis=0) * rstd_q * rstd_q) / hidden) * yq)
+        dh_acc = dy_mix_q * (1.0 - fq)
+        tl.store(dmq_ptr + out_base + offs, dy_mix_q * gq, mask=mask)
+        tl.store(dfg_q_ptr + df_base + offs, -dy_mix_q * h * (1.0 - fq * fq), mask=mask)
+        tl.store(dfg_q_ptr + dg_base + offs, dy_mix_q * mq * (1.0 - gq * gq), mask=mask)
+
+        mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+        fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+        gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+        dyk_w = tl.load(dy_k_ptr + dyk_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+        yk = (1.0 - fk) * h + gk * mk
+        dy_mix_k = rstd_k * (dyk_w - ((tl.sum(dyk_w * yk, axis=0) * rstd_k * rstd_k) / hidden) * yk)
+        dh_acc = dh_acc + dy_mix_k * (1.0 - fk)
+        tl.store(dmk_ptr + out_base + offs, dy_mix_k * gk, mask=mask)
+        tl.store(dfg_k_ptr + df_base + offs, -dy_mix_k * h * (1.0 - fk * fk), mask=mask)
+        tl.store(dfg_k_ptr + dg_base + offs, dy_mix_k * mk * (1.0 - gk * gk), mask=mask)
+
+        mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+        fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+        gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+        dyv_w = tl.load(dy_v_ptr + dyv_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+        yv = (1.0 - fv) * h + gv * mv
+        dy_mix_v = rstd_v * (dyv_w - ((tl.sum(dyv_w * yv, axis=0) * rstd_v * rstd_v) / hidden) * yv)
+        dh_acc = dh_acc + dy_mix_v * (1.0 - fv)
+        tl.store(dmv_ptr + out_base + offs, dy_mix_v * gv, mask=mask)
+        tl.store(dfg_v_ptr + df_base + offs, -dy_mix_v * h * (1.0 - fv * fv), mask=mask)
+        tl.store(dfg_v_ptr + dg_base + offs, dy_mix_v * mv * (1.0 - gv * gv), mask=mask)
+
+        tl.store(dh_ptr + out_base + offs, dh_acc, mask=mask)
+    else:
+        dot_q = 0.0
+        dot_k = 0.0
+        dot_v = 0.0
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+
+            mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            dyq_w = tl.load(dy_q_ptr + dyq_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+            dot_q += tl.sum(dyq_w * ((1.0 - fq) * h + gq * mq), axis=0)
+
+            mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            dyk_w = tl.load(dy_k_ptr + dyk_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+            dot_k += tl.sum(dyk_w * ((1.0 - fk) * h + gk * mk), axis=0)
+
+            mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            dyv_w = tl.load(dy_v_ptr + dyv_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+            dot_v += tl.sum(dyv_w * ((1.0 - fv) * h + gv * mv), axis=0)
+
+        c_q = (dot_q * rstd_q * rstd_q) / hidden
+        c_k = (dot_k * rstd_k * rstd_k) / hidden
+        c_v = (dot_v * rstd_v * rstd_v) / hidden
+
+        for h0 in range(0, hidden, BLOCK_H):
+            offs = h0 + tl.arange(0, BLOCK_H)
+            mask = offs < hidden
+            h = tl.load(h_ptr + h_base + offs, mask=mask, other=0.0).to(tl.float32)
+            w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+
+            mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fq = tanh(tl.load(fg_q_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gq = tanh(tl.load(fg_q_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            dyq_w = tl.load(dy_q_ptr + dyq_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+            yq = (1.0 - fq) * h + gq * mq
+            dy_mix_q = rstd_q * (dyq_w - c_q * yq)
+            dh_acc = dy_mix_q * (1.0 - fq)
+            tl.store(dmq_ptr + out_base + offs, dy_mix_q * gq, mask=mask)
+            tl.store(dfg_q_ptr + df_base + offs, -dy_mix_q * h * (1.0 - fq * fq), mask=mask)
+            tl.store(dfg_q_ptr + dg_base + offs, dy_mix_q * mq * (1.0 - gq * gq), mask=mask)
+
+            mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fk = tanh(tl.load(fg_k_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gk = tanh(tl.load(fg_k_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            dyk_w = tl.load(dy_k_ptr + dyk_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+            yk = (1.0 - fk) * h + gk * mk
+            dy_mix_k = rstd_k * (dyk_w - c_k * yk)
+            dh_acc = dh_acc + dy_mix_k * (1.0 - fk)
+            tl.store(dmk_ptr + out_base + offs, dy_mix_k * gk, mask=mask)
+            tl.store(dfg_k_ptr + df_base + offs, -dy_mix_k * h * (1.0 - fk * fk), mask=mask)
+            tl.store(dfg_k_ptr + dg_base + offs, dy_mix_k * mk * (1.0 - gk * gk), mask=mask)
+
+            mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
+            fv = tanh(tl.load(fg_v_ptr + f_base + offs, mask=mask, other=0.0).to(tl.float32))
+            gv = tanh(tl.load(fg_v_ptr + g_base + offs, mask=mask, other=0.0).to(tl.float32))
+            dyv_w = tl.load(dy_v_ptr + dyv_base + offs, mask=mask, other=0.0).to(tl.float32) * w
+            yv = (1.0 - fv) * h + gv * mv
+            dy_mix_v = rstd_v * (dyv_w - c_v * yv)
+            dh_acc = dh_acc + dy_mix_v * (1.0 - fv)
+            tl.store(dmv_ptr + out_base + offs, dy_mix_v * gv, mask=mask)
+            tl.store(dfg_v_ptr + df_base + offs, -dy_mix_v * h * (1.0 - fv * fv), mask=mask)
+            tl.store(dfg_v_ptr + dg_base + offs, dy_mix_v * mv * (1.0 - gv * gv), mask=mask)
+
+            tl.store(dh_ptr + out_base + offs, dh_acc, mask=mask)
 
 
 class _FusedTripleMessageGateNormCast(torch.autograd.Function):
@@ -1372,7 +1509,8 @@ class _FusedTripleMessageGateNormCast(torch.autograd.Function):
         out_v = torch.empty((n_tokens, hidden), device=h_2d.device, dtype=out_dtype)
         rstd = torch.empty((n_tokens, 3), device=h_2d.device, dtype=torch.float32)
         if n_tokens > 0:
-            block_h = max(64, triton.next_power_of_2(hidden))
+            single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 512
             _triple_message_mix_rms_norm_cast_fwd_kernel[(n_tokens,)](
                 h_2d,
                 mq_2d,
@@ -1394,8 +1532,9 @@ class _FusedTripleMessageGateNormCast(torch.autograd.Function):
                 mv_2d.stride(0),
                 fg_q.stride(0),
                 float(eps),
+                SINGLE_PASS=single_pass,
                 BLOCK_H=block_h,
-                num_warps=16 if block_h >= 4096 else 8,
+                num_warps=8 if single_pass and block_h >= 1024 else 4,
             )
         fg_dtype = fg_q.dtype
         del fg_q, fg_k, fg_v
@@ -1426,7 +1565,8 @@ class _FusedTripleMessageGateNormCast(torch.autograd.Function):
                 fg_q = F.linear(zq_2d.to(w_q.dtype), w_q)
                 fg_k = F.linear(zk_2d.to(w_k.dtype), w_k)
                 fg_v = F.linear(zv_2d.to(w_v.dtype), w_v)
-            block_h = max(64, triton.next_power_of_2(hidden))
+            single_pass = hidden <= _SINGLE_PASS_MAX_HIDDEN
+            block_h = max(64, triton.next_power_of_2(hidden)) if single_pass else 512
             _triple_message_mix_rms_norm_cast_bwd_kernel[(n_tokens,)](
                 h_2d,
                 mq_2d,
@@ -1457,8 +1597,9 @@ class _FusedTripleMessageGateNormCast(torch.autograd.Function):
                 dy_q.stride(0),
                 dy_k.stride(0),
                 dy_v.stride(0),
+                SINGLE_PASS=single_pass,
                 BLOCK_H=block_h,
-                num_warps=16 if block_h >= 4096 else 8,
+                num_warps=8 if single_pass and block_h >= 1024 else 4,
             )
             del fg_q, fg_k, fg_v
 
@@ -1546,7 +1687,6 @@ def fused_triple_message_gate_norm_cast(
     """Fused 3-way Q/K/V message-mix + shared frozen weighted RMSNorm + cast."""
     if (
         hidden.is_cuda
-        and hidden.shape[-1] <= _SINGLE_PASS_MAX_HIDDEN
         and not norm_weight.requires_grad
         and not (w_fm_q.requires_grad or w_fm_k.requires_grad or w_fm_v.requires_grad)
         and w_fm_q.dtype == w_fm_k.dtype == w_fm_v.dtype

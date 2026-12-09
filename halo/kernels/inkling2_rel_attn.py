@@ -1,9 +1,6 @@
 """Fused factorized rank-``d_rel`` relative-bias sliding/near FlashAttention in Triton for Inkling 2 / Inkling-2-Mini.
-
-Eliminates HBM materialization of ``[B, H, S, W]`` relative-position logits (800 MB/call at 16k tokens) by computing
-``rel_states @ proj`` inside a persistent L2-resident per-CTA scratch buffer (zero atomics, deterministic, CUDA Graph
-safe), optionally fusing query-conditioned attention sinks and token-major ``[B, S, H, D]`` output layout directly in
-the forward/backward epilogue, and supporting ``grad_lse`` for Blackwell Near+Far FA4 splits."""
+Computes ``rel_states @ proj`` inside a persistent L2-resident per-CTA scratch buffer (zero atomics, CUDA Graph safe)
+with optional fused query sinks, token-major output transpose, and ``grad_lse`` support for Near+Far FA4 splits."""
 
 from __future__ import annotations
 
@@ -23,34 +20,41 @@ _SUPPORTED_HEAD_DIMS = (64, 128)
 _BLOCK_M = 64
 _BLOCK_N = 128
 _KV_BLOCK_M = 64
-_KV_BLOCK_N = 64
+_KV_BLOCK_N = 128
 
 # Persistent per-device L2-resident scratch buffers reused across all attention calls (zero per-layer VRAM overhead).
 # Forward and bwd_dq use [num_slots, 64, window]; bwd_dk_dv reuses [num_slots, 2, KV_BLOCK_M, WIN_WIDTH] cleanly.
-_BIAS_SCRATCH_CACHE: dict[tuple[int, torch.dtype, int, int], torch.Tensor] = {}
-_NUM_SLOTS_CACHE: dict[int, int] = {}
+_bias_scratch_cache: dict[tuple[int, torch.dtype, int, int], torch.Tensor] = {}
+_num_slots_cache: dict[int, int] = {}
 
 
 def factorized_rel_attn_enabled() -> bool:
     return env_flag("HALO_FACTORIZED_REL_ATTN", True)
 
 
+def _device_index(device: torch.device) -> int:
+    return device.index if device.index is not None else torch.cuda.current_device()
+
+
 def _num_slots(device: torch.device) -> int:
-    idx = device.index if device.index is not None else torch.cuda.current_device()
-    cached = _NUM_SLOTS_CACHE.get(idx)
+    idx = _device_index(device)
+    cached = _num_slots_cache.get(idx)
     if cached is None:
         props = torch.cuda.get_device_properties(idx)
         cached = max(1, int(props.multi_processor_count) * 2)
-        _NUM_SLOTS_CACHE[idx] = cached
+        _num_slots_cache[idx] = cached
     return cached
 
 
 def _get_bias_scratch(device: torch.device, dtype: torch.dtype, num_slots: int, elems_per_slot: int) -> torch.Tensor:
-    key = (device.index if device.index is not None else 0, dtype, num_slots, elems_per_slot)
-    buf = _BIAS_SCRATCH_CACHE.get(key)
-    if buf is None:
-        buf = torch.empty((num_slots, elems_per_slot), device=device, dtype=dtype)
-        _BIAS_SCRATCH_CACHE[key] = buf
+    key = (_device_index(device), dtype, num_slots, elems_per_slot)
+    buf = _bias_scratch_cache.get(key)
+    if buf is not None:
+        return buf
+    if torch.cuda.is_current_stream_capturing():
+        return torch.empty((num_slots, elems_per_slot), device=device, dtype=dtype)
+    buf = torch.empty((num_slots, elems_per_slot), device=device, dtype=dtype)
+    _bias_scratch_cache[key] = buf
     return buf
 
 
@@ -472,7 +476,6 @@ def _rel_attn_bwd_dk_dv_kernel(
     stride_dos,
     scale,
     H_Q: tl.constexpr,
-    H_KV: tl.constexpr,
     GQA: tl.constexpr,
     HEAD_DIM: tl.constexpr,
     D_REL: tl.constexpr,
@@ -483,12 +486,13 @@ def _rel_attn_bwd_dk_dv_kernel(
     BLOCK_N: tl.constexpr,
     WIN_WIDTH: tl.constexpr,
 ):
+    """Query-head-parallel dK/dV backward (one CTA per ``(b, h_q, n_tile)`` with ``BLOCK_N=128``)."""
     slot = tl.program_id(0)
     if slot >= total_kv_tiles:
         return
 
     slot64 = slot.to(tl.int64)
-    bh_kv_total = batch_size * H_KV
+    bh_total = batch_size * H_Q
     offs_local_m = tl.arange(0, BLOCK_M)
     offs_local_n = tl.arange(0, BLOCK_N)
     offs_d = tl.arange(0, HEAD_DIM)
@@ -502,11 +506,12 @@ def _rel_attn_bwd_dk_dv_kernel(
     scale_log2 = scale * _LOG2E
 
     for work_id in range(slot, total_kv_tiles, NUM_SLOTS):
-        n_tile = work_id // bh_kv_total
-        bh_kv = work_id - n_tile * bh_kv_total
-        b = (bh_kv // H_KV).to(tl.int64)
-        h_kv = (bh_kv - (bh_kv // H_KV) * H_KV).to(tl.int64)
-        bh_kv64 = bh_kv.to(tl.int64)
+        n_tile = work_id // bh_total
+        bh = work_id - n_tile * bh_total
+        b = (bh // H_Q).to(tl.int64)
+        h = (bh - (bh // H_Q) * H_Q).to(tl.int64)
+        h_kv = h // GQA
+        bh64 = bh.to(tl.int64)
         n0 = n_tile * BLOCK_N
         offs_n = n0 + offs_local_n
         mask_n = offs_n < seq_len
@@ -526,82 +531,112 @@ def _rel_attn_bwd_dk_dv_kernel(
         dk = tl.zeros([BLOCK_N, HEAD_DIM], dtype=tl.float32)
         dv = tl.zeros([BLOCK_N, HEAD_DIM], dtype=tl.float32)
 
+        q_base = b * stride_qb + h * stride_qh
+        rel_base = b * stride_rb + h * stride_rh
+        do_base = b * stride_dob + h * stride_doh
         m_end = tl.minimum(seq_len, n0 + BLOCK_N + WINDOW - 1)
         parity = 0
-        for g in range(0, GQA):
-            h = h_kv * GQA + g
-            bh = b * H_Q + h
-            q_base = b * stride_qb + h * stride_qh
-            rel_base = b * stride_rb + h * stride_rh
-            do_base = b * stride_dob + h * stride_doh
 
-            for m0 in range(n0, m_end, BLOCK_M):
-                offs_m = m0 + offs_local_m
-                mask_m = offs_m < seq_len
-                buf_base = kv_slot_base + parity * buf_stride
-                parity = 1 - parity
+        for m0 in range(n0, m_end, BLOCK_M):
+            offs_m = m0 + offs_local_m
+            mask_m = offs_m < seq_len
+            buf_base = kv_slot_base + parity * buf_stride
+            parity = 1 - parity
 
-                # One tensor-core dot produces all distances d in [m0 - n0 - (BLOCK_N - 1), m0 - n0 + BLOCK_M - 1].
-                d_start = (m0 - n0) - (BLOCK_N - 1)
-                d_proj = d_start + offs_win
-                mask_proj = (d_proj >= 0) & (d_proj < WINDOW)
-                rel_q = tl.load(
-                    rel_ptr + rel_base + offs_m[:, None] * stride_rs + offs_r[None, :],
-                    mask=mask_m[:, None] & mask_r[None, :],
-                    other=0.0,
-                )
-                p_win = tl.load(
-                    proj_ptr + offs_r[:, None] * WINDOW + d_proj[None, :],
-                    mask=mask_r[:, None] & mask_proj[None, :],
-                    other=0.0,
-                )
-                b_win = tl.dot(rel_q, p_win).to(kv_scratch_ptr.dtype.element_ty)
-                tl.store(
-                    kv_scratch_ptr + buf_base + offs_local_m[:, None] * WIN_WIDTH + offs_win[None, :],
-                    b_win,
-                )
+            # One tensor-core dot produces all distances d in [m0 - n0 - (BLOCK_N - 1), m0 - n0 + BLOCK_M - 1].
+            d_start = (m0 - n0) - (BLOCK_N - 1)
+            d_proj = d_start + offs_win
+            mask_proj = (d_proj >= 0) & (d_proj < WINDOW)
+            rel_q = tl.load(
+                rel_ptr + rel_base + offs_m[:, None] * stride_rs + offs_r[None, :],
+                mask=mask_m[:, None] & mask_r[None, :],
+                other=0.0,
+            )
+            p_win = tl.load(
+                proj_ptr + offs_r[:, None] * WINDOW + d_proj[None, :],
+                mask=mask_r[:, None] & mask_proj[None, :],
+                other=0.0,
+            )
+            b_win = tl.dot(rel_q, p_win).to(kv_scratch_ptr.dtype.element_ty)
+            tl.store(
+                kv_scratch_ptr + buf_base + offs_local_m[:, None] * WIN_WIDTH + offs_win[None, :],
+                b_win,
+            )
 
-                # Hide L1 scratch store latency behind Q/dO loads and both forward/dp tensor-core GEMMs.
-                q = tl.load(
-                    q_ptr + q_base + offs_m[:, None] * stride_qs + offs_d[None, :],
-                    mask=mask_m[:, None],
-                    other=0.0,
-                )
-                do = tl.load(
-                    do_ptr + do_base + offs_m[:, None] * stride_dos + offs_d[None, :],
-                    mask=mask_m[:, None],
-                    other=0.0,
-                )
-                lse_log2 = tl.load(lse_ptr + bh * seq_len + offs_m, mask=mask_m, other=0.0).to(tl.float32) * _LOG2E
-                delta_eff = tl.load(delta_ptr + bh * seq_len + offs_m, mask=mask_m, other=0.0).to(tl.float32)
-                qk_log2 = tl.dot(q, tl.trans(k)) * scale_log2
-                dp = tl.dot(do, tl.trans(v))
+            # Hide L1 scratch store latency behind Q/dO loads and both forward/dp tensor-core GEMMs.
+            q = tl.load(
+                q_ptr + q_base + offs_m[:, None] * stride_qs + offs_d[None, :],
+                mask=mask_m[:, None],
+                other=0.0,
+            )
+            do = tl.load(
+                do_ptr + do_base + offs_m[:, None] * stride_dos + offs_d[None, :],
+                mask=mask_m[:, None],
+                other=0.0,
+            )
+            lse_log2 = tl.load(lse_ptr + bh64 * seq_len + offs_m, mask=mask_m, other=0.0).to(tl.float32) * _LOG2E
+            delta_eff = tl.load(delta_ptr + bh64 * seq_len + offs_m, mask=mask_m, other=0.0).to(tl.float32)
+            qk_log2 = tl.dot(q, tl.trans(k)) * scale_log2
+            dp = tl.dot(do, tl.trans(v))
 
-                tl.debug_barrier()
-                dist = offs_m[:, None] - offs_n[None, :]
-                valid = mask_m[:, None] & mask_n[None, :] & (dist >= 0) & (dist < WINDOW)
-                bias_ij = tl.load(
-                    kv_scratch_ptr + buf_base + offs_local_m[:, None] * WIN_WIDTH + col_idx,
-                    mask=valid,
-                    other=0.0,
-                ).to(tl.float32)
+            tl.debug_barrier()
+            dist = offs_m[:, None] - offs_n[None, :]
+            valid = mask_m[:, None] & mask_n[None, :] & (dist >= 0) & (dist < WINDOW)
+            bias_ij = tl.load(
+                kv_scratch_ptr + buf_base + offs_local_m[:, None] * WIN_WIDTH + col_idx,
+                mask=valid,
+                other=0.0,
+            ).to(tl.float32)
 
-                p = tl.math.exp2(tl.where(valid, qk_log2 + bias_ij * _LOG2E - lse_log2[:, None], float("-inf")))
-                ds = tl.where(valid, p * (dp - delta_eff[:, None]), 0.0)
-                dv += tl.dot(tl.trans(p.to(do.dtype)), do)
-                dk += tl.dot(tl.trans(ds.to(q.dtype)), q)
+            p = tl.math.exp2(tl.where(valid, qk_log2 + bias_ij * _LOG2E - lse_log2[:, None], float("-inf")))
+            ds = tl.where(valid, p * (dp - delta_eff[:, None]), 0.0)
+            dv += tl.dot(tl.trans(p.to(do.dtype)), do)
+            dk += tl.dot(tl.trans(ds.to(q.dtype)), q)
 
         tl.store(
-            dk_ptr + bh_kv64 * (seq_len * HEAD_DIM) + offs_n[:, None] * HEAD_DIM + offs_d[None, :],
+            dk_ptr + bh64 * (seq_len * HEAD_DIM) + offs_n[:, None] * HEAD_DIM + offs_d[None, :],
             (dk * scale).to(dk_ptr.dtype.element_ty),
             mask=mask_n[:, None],
         )
         tl.store(
-            dv_ptr + bh_kv64 * (seq_len * HEAD_DIM) + offs_n[:, None] * HEAD_DIM + offs_d[None, :],
+            dv_ptr + bh64 * (seq_len * HEAD_DIM) + offs_n[:, None] * HEAD_DIM + offs_d[None, :],
             dv.to(dv_ptr.dtype.element_ty),
             mask=mask_n[:, None],
         )
         tl.debug_barrier()
+
+
+@triton.jit(do_not_specialize=["seq_len", "n_s_tiles"])
+def _gqa_reduce_dk_dv_kernel(
+    dk_q_ptr,
+    dv_q_ptr,
+    dk_ptr,
+    dv_ptr,
+    seq_len,
+    n_s_tiles,
+    GQA: tl.constexpr,
+    HEAD_DIM: tl.constexpr,
+    BLOCK_S: tl.constexpr,
+):
+    """Deterministic atomic-free fp32 reduction of per-query-head ``(dK_q, dV_q)`` into ``(dK, dV)``."""
+    pid = tl.program_id(0).to(tl.int64)
+    bh_kv = pid // n_s_tiles
+    s_tile = pid - bh_kv * n_s_tiles
+    offs_s = (s_tile * BLOCK_S + tl.arange(0, BLOCK_S)).to(tl.int64)
+    mask_s = offs_s < seq_len
+    offs_d = tl.arange(0, HEAD_DIM)
+    bh_q_base = bh_kv * GQA
+
+    acc_k = tl.zeros([BLOCK_S, HEAD_DIM], dtype=tl.float32)
+    acc_v = tl.zeros([BLOCK_S, HEAD_DIM], dtype=tl.float32)
+    for g in tl.static_range(GQA):
+        base = ((bh_q_base + g) * seq_len + offs_s[:, None]) * HEAD_DIM + offs_d[None, :]
+        acc_k += tl.load(dk_q_ptr + base, mask=mask_s[:, None], other=0.0).to(tl.float32)
+        acc_v += tl.load(dv_q_ptr + base, mask=mask_s[:, None], other=0.0).to(tl.float32)
+
+    out_base = (bh_kv * seq_len + offs_s[:, None]) * HEAD_DIM + offs_d[None, :]
+    tl.store(dk_ptr + out_base, acc_k.to(dk_ptr.dtype.element_ty), mask=mask_s[:, None])
+    tl.store(dv_ptr + out_base, acc_v.to(dv_ptr.dtype.element_ty), mask=mask_s[:, None])
 
 
 def supports_factorized_rel_attn(
@@ -683,7 +718,8 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
             num_slots = _num_slots(q.device)
             block_n = _BLOCK_N if window >= 128 else 64
             kv_block_m = _KV_BLOCK_M
-            win_width = triton.next_power_of_2(kv_block_m + _KV_BLOCK_N)
+            kv_block_n = _KV_BLOCK_N if window >= 128 else 64
+            win_width = triton.next_power_of_2(kv_block_m + kv_block_n)
             elems_per_slot = max(_BLOCK_M * window, 2 * kv_block_m * win_width)
             scratch = _get_bias_scratch(q.device, q.dtype, num_slots, elems_per_slot)
             n_m_tiles = triton.cdiv(seq_len, _BLOCK_M)
@@ -756,7 +792,7 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
 
         do = grad_out if grad_out.stride(-1) == 1 else grad_out.contiguous()
         has_dlse = (not fuse_sink) and (grad_lse is not None)
-        dlse = (grad_lse.contiguous() if grad_lse.stride(-1) != 1 else grad_lse) if has_dlse else lse
+        dlse = (grad_lse.contiguous() if not grad_lse.is_contiguous() else grad_lse) if has_dlse else lse
 
         need_dq, need_dk, need_dv, need_drel, need_dproj, need_dsink = ctx.needs_input_grad[:6]
         dq = torch.empty((batch, h_q, seq_len, head_dim), device=q.device, dtype=q.dtype)
@@ -780,7 +816,8 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
 
         block_n = _BLOCK_N if window >= 128 else 64
         kv_block_m = _KV_BLOCK_M
-        win_width = triton.next_power_of_2(kv_block_m + _KV_BLOCK_N)
+        kv_block_n = _KV_BLOCK_N if window >= 128 else 64
+        win_width = triton.next_power_of_2(kv_block_m + kv_block_n)
         elems_per_slot = max(_BLOCK_M * window, 2 * kv_block_m * win_width)
         scratch = _get_bias_scratch(q.device, q.dtype, num_slots, elems_per_slot) if batch * seq_len > 0 else lse
 
@@ -853,12 +890,14 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
         dk = torch.empty((batch, h_kv, seq_len, head_dim), device=q.device, dtype=k.dtype) if (need_dk or need_dv) else None
         dv = torch.empty((batch, h_kv, seq_len, head_dim), device=q.device, dtype=v.dtype) if (need_dk or need_dv) else None
         if (need_dk or need_dv) and batch * seq_len > 0:
-            n_n_tiles = triton.cdiv(seq_len, _KV_BLOCK_N)
-            total_kv_tiles = batch * h_kv * n_n_tiles
+            n_n_tiles = triton.cdiv(seq_len, kv_block_n)
+            total_kv_tiles = batch * h_q * n_n_tiles
             grid_kv = min(total_kv_tiles, num_slots)
             stride_dob = do.stride(0)
             stride_doh = do.stride(2) if transpose_out else do.stride(1)
             stride_dos = do.stride(1) if transpose_out else do.stride(2)
+            dk_out = torch.empty((batch, h_q, seq_len, head_dim), device=q.device, dtype=k.dtype) if gqa > 1 else dk
+            dv_out = torch.empty((batch, h_q, seq_len, head_dim), device=q.device, dtype=v.dtype) if gqa > 1 else dv
             _rel_attn_bwd_dk_dv_kernel[(grid_kv,)](
                 q,
                 k,
@@ -868,8 +907,8 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
                 lse,
                 delta,
                 do,
-                dk,
-                dv,
+                dk_out,
+                dv_out,
                 scratch,
                 batch,
                 seq_len,
@@ -891,7 +930,6 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
                 stride_dos,
                 float(scaling),
                 H_Q=h_q,
-                H_KV=h_kv,
                 GQA=gqa,
                 HEAD_DIM=head_dim,
                 D_REL=d_rel,
@@ -899,11 +937,27 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
                 WINDOW=window,
                 NUM_SLOTS=num_slots,
                 BLOCK_M=kv_block_m,
-                BLOCK_N=_KV_BLOCK_N,
+                BLOCK_N=kv_block_n,
                 WIN_WIDTH=win_width,
-                num_warps=4,
+                num_warps=8 if kv_block_n >= 128 else 4,
                 num_stages=2,
             )
+            if gqa > 1:
+                block_s = 32 if head_dim <= 128 else 16
+                n_s_tiles = triton.cdiv(seq_len, block_s)
+                _gqa_reduce_dk_dv_kernel[(batch * h_kv * n_s_tiles,)](
+                    dk_out,
+                    dv_out,
+                    dk,
+                    dv,
+                    seq_len,
+                    n_s_tiles,
+                    GQA=gqa,
+                    HEAD_DIM=head_dim,
+                    BLOCK_S=block_s,
+                    num_warps=8,
+                )
+                del dk_out, dv_out
 
         dproj = dproj_partial.sum(dim=0).to(p_mat.dtype) if need_dproj else None
         return (

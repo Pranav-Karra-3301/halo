@@ -131,6 +131,12 @@ def _unweighted_rms_norm_forward(self, hidden_states: torch.Tensor) -> torch.Ten
     return F.rms_norm(hidden_states, (hidden_states.shape[-1],), None, self.eps)
 
 
+_BLOCK_ATTN_RES_CLASSES = (
+    inkling2_modeling.Inkling2BlockAttentionResidual,
+    inkling2_loop_modeling.Inkling2LoopBlockAttentionResidual,
+)
+
+
 def _block_attention_residual_forward(self, block_states, partial_block_states):
     """Each position's queries attend over its finished blocks and partial block through the fused Triton residual
     kernel, saving only input aliases and compact softmax statistics for backward."""
@@ -139,6 +145,34 @@ def _block_attention_residual_forward(self, block_states, partial_block_states):
     return fused_attention_residual(
         block_states, partial_block_states, queries, getattr(self.norm, "eps", 1e-6)
     ).unbind(-2)
+
+
+def _mlp_input_with_extra_block(
+    mlp_input: nn.Module,
+    block_states: torch.Tensor,
+    extra_block: torch.Tensor,
+    partial_block_states: torch.Tensor,
+) -> torch.Tensor:
+    """Fuse ``mlp_input(cat([block_states, extra_block.unsqueeze(-2)], -2), partial)`` without copying ``block_states``."""
+    if (
+        isinstance(mlp_input, _BLOCK_ATTN_RES_CLASSES)
+        and _has_no_hooks(mlp_input)
+        and _is_plain_tensor(mlp_input.query)
+        and _is_plain_tensor(block_states)
+        and _is_plain_tensor(extra_block)
+        and _is_plain_tensor(partial_block_states)
+    ):
+        hidden_size = partial_block_states.shape[-1]
+        queries = mlp_input.query.view(-1, hidden_size)
+        return fused_attention_residual(
+            block_states,
+            partial_block_states,
+            queries,
+            getattr(mlp_input.norm, "eps", 1e-6),
+            extra_block=extra_block,
+        ).unbind(-2)[0]
+    joined = torch.cat([block_states, extra_block.unsqueeze(-2)], dim=-2)
+    return mlp_input(joined, partial_block_states)[0]
 
 
 def _gate_projection(linear: nn.Module, inputs: torch.Tensor) -> torch.Tensor:
@@ -845,11 +879,10 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
 
             if self.is_block_boundary:
                 residual = hidden_states = hidden_states.float()
-                block_states = torch.cat([block_states, block_residual.unsqueeze(-2)], dim=-2)
+                hidden_states = _mlp_input_with_extra_block(self.mlp_input, block_states, block_residual, hidden_states)
             else:
                 residual = hidden_states = fused_add_cast(block_residual, hidden_states, torch.float32)
-
-            hidden_states = self.mlp_input(block_states, hidden_states)[0]
+                hidden_states = self.mlp_input(block_states, hidden_states)[0]
             if messages is not None:
                 mlp_in = _message_gate_norm_cast(
                     self.mlp_message_gate, self.post_attention_layernorm, hidden_states, mlp_message, dtype
