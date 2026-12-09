@@ -158,7 +158,9 @@ class LocalMistralPEFTEngine:
         adapter_path: str | None = None,
         device: str = "cuda",
         attn_implementation: str | None = None,
+        revision: str | None = None,
     ) -> None:
+        from pathlib import Path
         import torch
         from peft import PeftModel
         from transformers import AutoModelForImageTextToText, AutoTokenizer
@@ -166,16 +168,23 @@ class LocalMistralPEFTEngine:
         self.base_model_id = base_model_id
         self.adapter_path = adapter_path
         self.device = device
+        self.revision = (revision or "").strip() or None
 
-        self.tokenizer = AutoTokenizer.from_pretrained(base_model_id)
+        hub_kwargs: dict[str, Any] = {}
+        if self.revision and not Path(base_model_id).exists():
+            hub_kwargs["revision"] = self.revision
+
+        self.tokenizer = AutoTokenizer.from_pretrained(base_model_id, **hub_kwargs)
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token_id = self.tokenizer.eos_token_id
         self.tokenizer.padding_side = "left"
 
-        load_kwargs: dict[str, Any] = {"dtype": torch.bfloat16}
+        load_kwargs: dict[str, Any] = {"dtype": torch.bfloat16, **hub_kwargs}
         if attn_implementation:
             load_kwargs["attn_implementation"] = attn_implementation
         base = AutoModelForImageTextToText.from_pretrained(base_model_id, **load_kwargs).to(device)
+        if getattr(base, "generation_config", None) is not None:
+            base.generation_config.max_length = None
         base.eval()
 
         self.has_adapter = False
@@ -207,7 +216,7 @@ class LocalMistralPEFTEngine:
         import torch
 
         prompts = [self.render_prompt(msgs, tools) for msgs, tools in conversations]
-        results: list[dict[str, Any]] = []
+        results: list[dict[str, Any]] = [None] * len(prompts)  # type: ignore[list-item]
 
         ctx = (
             self.model.disable_adapter()
@@ -216,9 +225,17 @@ class LocalMistralPEFTEngine:
         )
         do_sample = temperature > 0.0
 
+        # For greedy decoding with multiple chunks, sort by prompt char length so short prompts
+        # don't pay padding/KV cost of the longest multi-turn prompts, then restore original order.
+        if not do_sample and len(prompts) > batch_size:
+            order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
+        else:
+            order = list(range(len(prompts)))
+
         with torch.inference_mode(), ctx:
-            for start in range(0, len(prompts), batch_size):
-                chunk = prompts[start : start + batch_size]
+            for start in range(0, len(order), batch_size):
+                idx_chunk = order[start : start + batch_size]
+                chunk = [prompts[i] for i in idx_chunk]
                 enc = self.tokenizer(
                     chunk,
                     return_tensors="pt",
@@ -239,13 +256,13 @@ class LocalMistralPEFTEngine:
                     gen_kwargs["top_p"] = 0.95
 
                 out_ids = self.model.generate(**enc, **gen_kwargs)
-                for row_idx in range(len(chunk)):
+                for row_idx, orig_idx in enumerate(idx_chunk):
                     gen_tokens = out_ids[row_idx, input_len:]
                     raw_text = self.tokenizer.decode(gen_tokens, skip_special_tokens=False)
                     parsed = parse_mistral3_output(raw_text)
                     parsed["raw_text"] = raw_text
                     parsed["prompt_tokens"] = int(enc["attention_mask"][row_idx].sum().item())
                     parsed["completion_tokens"] = int((gen_tokens != self.tokenizer.pad_token_id).sum().item())
-                    results.append(parsed)
+                    results[orig_idx] = parsed
 
         return results

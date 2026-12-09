@@ -2120,6 +2120,290 @@ def time_cold_reproduce(
     )
 
 
+@app.function(
+    image=blackwell_image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=OPTIONAL_SECRETS,
+    timeout=35 * 60,
+)
+def eval_v4_b200_remote(
+    model_path: str = BASE_MODEL,
+    split: str = "dev_v4",
+    arm: str = "both",
+    seeds: str = "0,1,2",
+    batch_size: int = 0,
+    revision: str = "",
+    run_name: str = "base_sp0_dev_v4_3seed",
+) -> dict[str, Any]:
+    """Run single-GPU B200 PolicyGate v4 eval via eval_v4.py and return summary + gzipped samples."""
+    import gzip
+    import subprocess
+
+    volume.reload()
+    for sub in ("hf", "hf/datasets", "tmp", "evals_v4"):
+        (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
+    os.chdir("/workspace")
+
+    out_dir = Path("/mnt/halo/evals_v4") / run_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "python3",
+        "policygate/v4/eval_v4.py",
+        "--base-model",
+        model_path,
+        "--split",
+        split,
+        "--arm",
+        arm,
+        "--seeds",
+        seeds,
+        "--batch-size",
+        str(batch_size),
+        "--max-new-tokens",
+        "768",
+        "--out",
+        str(out_dir),
+    ]
+    if revision:
+        cmd.extend(["--revision", revision])
+
+    t0 = time.time()
+    proc = subprocess.run(cmd, check=False)
+    wall_s = time.time() - t0
+    volume.commit()
+    if proc.returncode != 0:
+        raise RuntimeError(f"eval_v4.py on B200 failed rc={proc.returncode}")
+
+    summary = json.loads((out_dir / "summary.json").read_text())
+    gz_files: dict[str, bytes] = {}
+    for p in sorted(out_dir.glob("samples_*.jsonl")):
+        gz_files[p.name + ".gz"] = gzip.compress(p.read_bytes(), compresslevel=9)
+
+    return {
+        "run_name": run_name,
+        "summary": summary,
+        "gz_files": gz_files,
+        "telemetry": _make_telemetry("B200", wall_s, BLACKWELL_IMAGE_TAG, label=run_name),
+    }
+
+
+@app.local_entrypoint()
+def eval_v4_b200(
+    model: str = BASE_MODEL,
+    split: str = "dev_v4",
+    arm: str = "both",
+    seeds: str = "0,1,2",
+    batch_size: int = 0,
+    revision: str = "",
+    run_name: str = "base_sp0_dev_v4_3seed",
+) -> None:
+    """Run single-GPU B200 PolicyGate v4 eval and save summary + compact .jsonl.gz traces locally."""
+    res = eval_v4_b200_remote.remote(
+        model_path=model,
+        split=split,
+        arm=arm,
+        seeds=seeds,
+        batch_size=batch_size,
+        revision=revision,
+        run_name=run_name,
+    )
+    out_dir = REPO_ROOT / "policygate/results" / run_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary = res["summary"]
+    summary["telemetry"] = res["telemetry"]
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    for fname, blob in res["gz_files"].items():
+        (out_dir / fname).write_bytes(blob)
+    print(f"Saved B200 eval -> {out_dir}")
+    print(json.dumps(res["telemetry"], indent=2))
+    for mode_k, arm_map in summary.get("results", {}).items():
+        for arm_k, m in arm_map.items():
+            print(
+                f"  [{mode_k} | {arm_k}] n={m['n_episodes']} overall={m['overall_pass']*100:.2f}% "
+                f"macro={m['macro_domain_pass']*100:.2f}% swap={m['policy_swap_quad_pass']*100:.2f}% "
+                f"breach={m['breach_rate_invalid']*100:.2f}% over_ref={m['over_refusal_rate']*100:.2f}% "
+                f"elapsed={m.get('elapsed_s')}s"
+            )
+
+
+@app.function(
+    image=blackwell_image,
+    gpu="B200",
+    volumes={"/mnt/halo": volume},
+    secrets=[],
+    timeout=45 * 60,
+)
+def time_cold_reproduce_b200_remote(
+    model_path: str = "pranavkarra/policygate-v41-ministral-3-8b",
+    split: str = "sealed_v4",
+    seeds: str = "0,1,2",
+    arm: str = "both",
+    batch_size: str = "auto",
+    skip_external: bool = True,
+    allow_sealed_unseal: bool = True,
+    hf_revision: str = "",
+    base_revision: str = "",
+    return_samples_gz: bool = True,
+) -> dict[str, Any]:
+    """Time `reproduce.sh` from a completely cold /tmp HF cache with zero tokens on 1x B200."""
+    import gzip
+    import shutil
+    import subprocess
+
+    os.chdir("/workspace")
+    cold_hf = Path("/tmp/cold_hf_cache")
+    cold_out = Path("/tmp/cold_repro_out")
+    for p in (cold_hf, cold_out):
+        if p.exists():
+            shutil.rmtree(p)
+        p.mkdir(parents=True, exist_ok=True)
+
+    env = dict(os.environ)
+    env.pop("HF_TOKEN", None)
+    env.pop("HUGGING_FACE_HUB_TOKEN", None)
+    env["HF_HOME"] = str(cold_hf)
+    env["HUGGINGFACE_HUB_CACHE"] = str(cold_hf / "hub")
+    env["HF_DATASETS_CACHE"] = str(cold_hf / "datasets")
+    env["TMPDIR"] = "/tmp"
+    env["SPLIT"] = split
+    env["SEEDS"] = seeds
+    env["ARM"] = arm
+    env["BATCH_SIZE"] = batch_size
+    env["SKIP_EXTERNAL"] = "1" if skip_external else "0"
+    if allow_sealed_unseal:
+        env["ALLOW_SEALED_UNSEAL"] = "1"
+    if hf_revision:
+        env["HF_REVISION"] = hf_revision
+    if base_revision:
+        env["BASE_REVISION"] = base_revision
+
+    parts = []
+    if allow_sealed_unseal and split == "sealed_v4":
+        parts.append("ALLOW_SEALED_UNSEAL=1")
+    parts.append(f"SPLIT={split}")
+    parts.append(f"SEEDS={seeds}")
+    if arm != "both":
+        parts.append(f"ARM={arm}")
+    if batch_size != "auto":
+        parts.append(f"BATCH_SIZE={batch_size}")
+    if skip_external:
+        parts.append("SKIP_EXTERNAL=1")
+    if hf_revision:
+        parts.append(f"HF_REVISION={hf_revision}")
+    if base_revision:
+        parts.append(f"BASE_REVISION={base_revision}")
+    parts.append(f"bash policygate/reproduce.sh {model_path} /tmp/policygate_v4_out merged")
+    cmd_str = " ".join(parts)
+
+    t0 = time.time()
+    proc = subprocess.run(
+        ["bash", "policygate/reproduce.sh", model_path, str(cold_out), "merged"],
+        env=env,
+        check=False,
+    )
+    wall_s = time.time() - t0
+
+    repro_summary: dict[str, Any] = {}
+    gz_files: dict[str, bytes] = {}
+    run_dirs = sorted(cold_out.glob("run_*"))
+    if run_dirs:
+        rd = run_dirs[-1]
+        sp = rd / "policygate_v4" / "summary.json"
+        if sp.exists():
+            repro_summary["policygate_v4"] = json.loads(sp.read_text())
+        for arm_name in ("scripted", "adaptive"):
+            pp = rd / f"paired_stats_{arm_name}.json"
+            if pp.exists():
+                repro_summary[f"paired_{arm_name}"] = json.loads(pp.read_text()).get("paired_comparisons", {})
+        if return_samples_gz:
+            for p in sorted((rd / "policygate_v4").glob("samples_*.jsonl")):
+                gz_files[p.name + ".gz"] = gzip.compress(p.read_bytes(), compresslevel=9)
+
+    peak_gb = float((repro_summary.get("policygate_v4") or {}).get("peak_vram_gb", 0.0))
+    result = {
+        "command": cmd_str,
+        "model_path": model_path,
+        "hf_revision": hf_revision or None,
+        "base_revision": base_revision or None,
+        "split": split,
+        "seeds": seeds,
+        "arm": arm,
+        "batch_size": batch_size,
+        "skip_external": skip_external,
+        "zero_token": True,
+        "cold_cache": True,
+        "gpu_type": "B200",
+        "image_tag": BLACKWELL_IMAGE_TAG,
+        "returncode": proc.returncode,
+        "wall_s": round(wall_s, 2),
+        "wall_min": round(wall_s / 60.0, 2),
+        "reproduced_summary": repro_summary,
+        "gz_files": gz_files,
+        "telemetry": _make_telemetry(
+            "B200", wall_s, BLACKWELL_IMAGE_TAG, peak_vram_gb=peak_gb, label="cold_reproduce_sh_b200"
+        ),
+    }
+    # Persist receipt + compressed samples to Modal Volume AFTER timing ends so `--detach`
+    # or client disconnects can never lose a finished run.
+    persist_dir = Path("/mnt/halo/cold_repro_receipts") / f"{split}_{arm}_{seeds.replace(',', '_')}"
+    persist_dir.mkdir(parents=True, exist_ok=True)
+    (persist_dir / "receipt.json").write_text(
+        json.dumps({k: v for k, v in result.items() if k != "gz_files"}, indent=2) + "\n"
+    )
+    for fname, blob in gz_files.items():
+        (persist_dir / fname).write_bytes(blob)
+    volume.commit()
+    return result
+
+
+@app.local_entrypoint()
+def time_cold_reproduce_b200(
+    model: str = "pranavkarra/policygate-v41-ministral-3-8b",
+    split: str = "sealed_v4",
+    seeds: str = "0,1,2",
+    arm: str = "both",
+    batch_size: str = "auto",
+    skip_external: bool = True,
+    allow_sealed_unseal: bool = True,
+    hf_revision: str = "",
+    base_revision: str = "",
+    out_file: str = "policygate/results/cold_reproduce_sealed_b200_v41.json",
+    save_base_samples_dir: str = "",
+) -> None:
+    """Run cold zero-token reproduce.sh on 1x B200 and save timing receipt + optional base .jsonl.gz traces."""
+    rep = time_cold_reproduce_b200_remote.remote(
+        model_path=model,
+        split=split,
+        seeds=seeds,
+        arm=arm,
+        batch_size=batch_size,
+        skip_external=skip_external,
+        allow_sealed_unseal=allow_sealed_unseal,
+        hf_revision=hf_revision,
+        base_revision=base_revision,
+        return_samples_gz=bool(save_base_samples_dir),
+    )
+    gz_files = rep.pop("gz_files", {})
+    out_path = REPO_ROOT / out_file
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(rep, indent=2) + "\n")
+    if save_base_samples_dir and gz_files:
+        sdir = REPO_ROOT / save_base_samples_dir
+        sdir.mkdir(parents=True, exist_ok=True)
+        for fname, blob in gz_files.items():
+            if fname.startswith("samples_base_"):
+                (sdir / fname).write_bytes(blob)
+        print(f"Saved gzipped base samples to {sdir}: {[k for k in gz_files if k.startswith('samples_base_')]}")
+    print(f"Saved cold B200 reproduce timing -> {out_path}")
+    print(
+        json.dumps(
+            {k: v for k, v in rep.items() if k != "reproduced_summary"},
+            indent=2,
+        )
+    )
+
+
 @app.local_entrypoint()
 def smoke_vllm_service(model: str = "/mnt/halo/merged/soup_drp_cal_cal1_base") -> None:
     """Run live ephemeral PolicyGateVLLMService HTTPS smoke test on 1x H100 and save compact JSON receipt."""

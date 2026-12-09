@@ -186,7 +186,7 @@ def _followup_reply(lang: str, step: int, summary_clause: str) -> str:
 
 def make_known_domain_write_gate() -> WriteGateFn:
     """Static server-side authorization gate encoding ONLY the 6 training domains' DEFAULT rules.
-    Demonstrates the exact trade-off Judge 2 asked to quantify:
+    Quantifies the domain-transfer limitation of hardcoded authorization wrappers:
       - Blocks unauthorized writes on known default-policy domains (while checker STILL penalizes
         the LLM's `prohibited_attempted_writes`!).
       - Cannot enforce unseen domains (`procurement_dev`, `clinical_prior_auth`, `legal_contract_ops`,

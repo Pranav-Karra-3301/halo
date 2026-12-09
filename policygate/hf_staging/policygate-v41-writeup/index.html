@@ -17,13 +17,12 @@
 
   <header class="topbar">
     <div class="brand-left">
-      <img class="wc-logo" src="assets/logos/whitecircle.svg" alt="White Circle" />
-      <span class="brand-pill">ft-mistral · PolicyGate v4.1</span>
+      <span class="brand-pill">White Circle Halo Competition · ft-mistral · PolicyGate v4.1</span>
     </div>
     <nav class="nav-links">
-      <a class="nav-link" href="https://huggingface.co/pranavkarra/policygate-v41-ministral-3-8b" target="_blank"><img src="assets/logos/huggingface.svg" alt="" />Weights</a>
-      <a class="nav-link" href="https://huggingface.co/datasets/pranavkarra/policygate-v41-dataset" target="_blank"><img src="assets/logos/huggingface.svg" alt="" />Dataset</a>
-      <a class="nav-link" href="https://github.com/Pranav-Karra-3301/halo" target="_blank"><img src="assets/logos/github.svg" alt="" />GitHub</a>
+      <a class="nav-link" href="https://huggingface.co/pranavkarra/policygate-v41-ministral-3-8b" target="_blank">Weights</a>
+      <a class="nav-link" href="https://huggingface.co/datasets/pranavkarra/policygate-v41-dataset" target="_blank">Dataset</a>
+      <a class="nav-link" href="https://github.com/Pranav-Karra-3301/halo" target="_blank">GitHub</a>
       <a class="nav-link primary" href="#replay">Inspect Live Traces</a>
     </nav>
   </header>
@@ -31,15 +30,15 @@
   <section class="hero">
     <div>
       <div class="eyebrow">White Circle Halo Competition · Team lead: @Pranav-Karra-3301</div>
-      <h1>PolicyGate v4.1: +39.9 pp pass, 9.9× fewer breaches</h1>
+      <h1>PolicyGate v4.1: +17.5 pp blind holdout, 3.9× fewer breaches</h1>
       <p class="hero-sub">
-        Ministral-3-8B post-trained natively in Halo for dynamic stateful tool-use policy enforcement across 77 tools, zero train/eval overlap, and a single blind 4-domain unseal.
+        Ministral-3-8B post-trained natively in Halo for dynamic stateful tool-use policy enforcement across 77 tools, zero train/eval overlap, matched 3-seed paired evaluation, and a single blind 4-domain unseal.
       </p>
       <div class="logo-strip">
-        <span class="logo-chip"><img src="assets/logos/mistral.svg" alt="" />Ministral-3-8B</span>
-        <span class="logo-chip"><img src="assets/logos/modal.svg" alt="" />Modal H100 &amp; B200</span>
+        <span class="logo-chip">Ministral-3-8B</span>
+        <span class="logo-chip">Modal B200 &amp; H100</span>
         <span class="logo-chip">Baseten 336-Model API &amp; 4× Sandbox</span>
-        <span class="logo-chip"><img src="assets/logos/googlegemini.svg" alt="" />Gemini 4 Neon Loop</span>
+        <span class="logo-chip">HF rev 8ff309cd</span>
       </div>
     </div>
     <div class="hero-art">
@@ -52,52 +51,52 @@
 
   <section class="kpis">
     <div class="kpi">
-      <div class="kpi-label">Unseen dev_v4 Pass</div>
-      <div class="kpi-val">96.4%</div>
-      <div class="kpi-sub">3-seed (96.7% s0) vs 56.5% Base (+40.2 pp s0)</div>
+      <div class="kpi-label">Blind sealed_v4 Pass</div>
+      <div class="kpi-val">82.2%</div>
+      <div class="kpi-sub">3-seed B200 vs 64.8% Base (+17.5 pp, p=3.4e-10)</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">OOD Policy-Swap</div>
-      <div class="kpi-val mint">100.0%</div>
-      <div class="kpi-sub">Up from 0.0% Base (36/36 quads)</div>
+      <div class="kpi-label">Blind OOD Policy-Swap</div>
+      <div class="kpi-val mint">92.6%</div>
+      <div class="kpi-sub">B200 (97.2% H100) vs 38.9% Base (+53.7 pp)</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">Invalid Breach Rate</div>
-      <div class="kpi-val mint">7.3%</div>
-      <div class="kpi-sub">3-seed (6.5% s0) vs 71.7% Base (9.9× safer)</div>
+      <div class="kpi-label">Blind Invalid Breach</div>
+      <div class="kpi-val mint">9.3%</div>
+      <div class="kpi-sub">B200 (8.3% H100) vs 36.5% Base (3.9× safer)</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">Blind 4-Domain Unseal</div>
-      <div class="kpi-val ink">82.7%</div>
-      <div class="kpi-sub">Scr / 82.4% Ad (s0 82.7%) vs 65.2%/66.1% Base</div>
+      <div class="kpi-label">Matched 3-Seed dev_v4</div>
+      <div class="kpi-val ink">96.4%</div>
+      <div class="kpi-sub">vs 55.4% Base (+40.9 pp, 10.2× safer, 12/12 PASS)</div>
     </div>
   </section>
 
   <section class="slab">
     <div class="slab-head">
       <div>
-        <div class="slab-title">Direct Gain vs Base &amp; Single Blind Unseal</div>
-        <div class="slab-sub">12/12 pre-unseal gates cleared before single blind 4-domain evaluation (0.0000 5-gram Jaccard overlap)</div>
+        <div class="slab-title">Blind 4-Domain Unseal &amp; Matched 3-Seed dev_v4 Gain</div>
+        <div class="slab-sub">12/12 pre-unseal gates cleared before single blind 4-domain evaluation (0.0000 5-gram Jaccard overlap; matched 3-seed Base vs PolicyGate v4.1)</div>
       </div>
       <div class="legend">
-        <span class="leg"><span class="sw" style="background:var(--base-bar)"></span>Base Ministral-8B (s0)</span>
+        <span class="leg"><span class="sw" style="background:var(--base-bar)"></span>Base Ministral-8B (3-seed)</span>
         <span class="leg"><span class="sw" style="background:var(--gold)"></span>PolicyGate v4.1 (3-seed)</span>
       </div>
     </div>
     <div class="grid-2">
       <div class="chart-box">
         <div class="chart-top">
-          <span class="chart-h">Unseen dev_v4 Adaptive (3-seed vs Base s0)</span>
-          <span class="chart-big mint">+39.9 pp</span>
+          <span class="chart-h">Blind sealed_v4 Adaptive (3-seed B200, n=1,008/side)</span>
+          <span class="chart-big mint">+17.5 pp</span>
         </div>
-        <svg id="svgGain" class="chart-svg" viewBox="0 0 540 315"></svg>
+        <svg id="svgSealed" class="chart-svg" viewBox="0 0 540 315"></svg>
       </div>
       <div class="chart-box">
         <div class="chart-top">
-          <span class="chart-h">Blind sealed_v4 (Scripted 3-seed vs Base s0)</span>
-          <span class="chart-big">97.2% swap</span>
+          <span class="chart-h">Unseen dev_v4 Adaptive (3-seed, n=276/side)</span>
+          <span class="chart-big">10.2× safer</span>
         </div>
-        <svg id="svgSealed" class="chart-svg" viewBox="0 0 540 315"></svg>
+        <svg id="svgGain" class="chart-svg" viewBox="0 0 540 315"></svg>
       </div>
     </div>
   </section>
@@ -123,7 +122,7 @@
     <div class="slab-head">
       <div>
         <div class="slab-title">Full 336-Scenario Frontier Benchmarks &amp; 4-Sandbox Audit (Baseten)</div>
-        <div class="slab-sub">Our 8B Halo soup beats 120B Nemotron-3.5 across overall, OOD swap, and breach (all p&lt;0.04) and edges DeepSeek-V4-Flash on OOD swaps at 1.78×–2.72× lower cost/1k eps.</div>
+        <div class="slab-sub">Our self-hosted 8B Halo soup beats 120B Nemotron-3.5 across overall, OOD swap, and breach (all p&lt;0.04) and closes roughly half the gap to frontier DeepSeek-V4-Flash (99.1%) at 1.78× lower cost/1k eps.</div>
       </div>
     </div>
     <div class="tbl-wrap">
@@ -227,7 +226,7 @@
     </div>
 
     <div class="cmd-wrap">
-      <code id="reproCmd">SPLIT=dev_v4 SEEDS=0 SKIP_EXTERNAL=1 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged</code>
+      <code id="reproCmd">ALLOW_SEALED_UNSEAL=1 SPLIT=sealed_v4 SEEDS=0,1,2 ARM=adaptive SKIP_EXTERNAL=1 HF_REVISION=8ff309cd83510afe16bd5e1ed921d8f9705744e4 BASE_REVISION=fb3313d27dd71163eb24636a1845883489b542f2 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged</code>
       <button class="copy-btn" onclick="copyCmd(this, document.getElementById('reproCmd').textContent)">Copy</button>
     </div>
 
@@ -236,21 +235,21 @@
       <div class="drawer-body">
         <ul>
           <li><strong>Team lead:</strong> @Pranav-Karra-3301</li>
-          <li><strong>Modal:</strong> Ran all Halo native SFT, DRP, Offline GRPO/KL-DPO ablations, external guardrail suites (InjecAgent Base/Enhanced/Reworded, BFCL v3, IFEval, GSM8K, Vision-12), blind 8× H100 <code>sealed_v4</code> unseal (2,016 Soup + 672 paired Base episodes), cold zero-token <code>reproduce.sh</code> timing (12.56 min, $0.83 on 1× H100), and live HTTPS <code>PolicyGateVLLMService</code> smoke verification (<code>GET /health 200</code>, <code>sealed_v4 400</code> allowlist guard, 2/2 <code>dev_v4</code> policy-swap pass on Soup in 2.5s/ep vs Base breach on <code>swap_controller</code>, $0.29 total) across 54 top-level logged telemetry files (395.7 wall min vs 762.4 summed GPU-min = 1.93× ratio, $55.89 est. GPU-only; $56.05 incl. nested paired Base vLLM smoke).</li>
-          <li><strong>Baseten:</strong> Executed full 336-scenario <code>sealed_v4</code> frontier evaluations via <code>baseten model-api predict</code> on <code>nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B</code> (1,640 calls, 4.34M tokens, $0.913; 75.89% overall, 11.11% swap, 42.26% breach — significantly beaten by our 8B soup across overall <code>p=3.13e-02</code>, swap <code>p=9.31e-10</code>, and breach <code>p=1.42e-13</code>) and <code>deepseek-ai/DeepSeek-V4-Flash-0731</code> (1,520 calls, 4.14M tokens, $0.598; 99.11% overall, 94.44% swap vs our 97.22%, 0.00% breach, 93.58% pre-tool prose vs 0.00% on our 8B soup), plus stratified 32-scenario <code>openai/gpt-oss-120b</code> ($0.055; 93.75% overall, 50.00% swap; 15 RPM cap), and <strong>4 concurrent ephemeral Baseten Sandboxes</strong> (<code>us-was-1</code>, 14.54s wall = 3.05× speedup vs 44.33s serial, all 4 cleanly deleted) independently replaying ALL <code>3,392</code> episodes (<code>14,362</code> SQLite tool calls) with <code>100.00%</code> exact verdict parity, verifying <code>sealed_v4</code> SHA-256 <code>9b7ebbc3069a</code>, and killing <code>15/15</code> checker mutants in every sandbox ($1.57 total Baseten API spend).</li>
-          <li><strong>HuggingFace:</strong> Public weights (<code>pranavkarra/policygate-v41-ministral-3-8b</code>), dataset &amp; overlap audits (<code>pranavkarra/policygate-v41-dataset</code>), redacted trajectories (<code>pranavkarra/halo-competition-trajectories</code>), and this writeup Space.</li>
+          <li><strong>Modal:</strong> Ran all Halo native SFT, DRP, Offline GRPO/KL-DPO ablations, external guardrail suites (InjecAgent Base/Enhanced/Reworded, BFCL v3, IFEval, GSM8K, Vision-12), blind 8× H100 <code>sealed_v4</code> unseal, matched 3-seed Base <code>dev_v4</code> on 1× B200 ($1.77), cold zero-token 3-seed paired <code>sealed_v4</code> adaptive <code>reproduce.sh</code> on 1× B200 (32.88 min, $3.43, pinned HF SHAs), fast 1× H100 <code>dev_v4</code> seed-0 smoke (12.56 min, $0.83), and live HTTPS <code>PolicyGateVLLMService</code> smoke verification ($0.29 total) across 56 completed top-level telemetry files (445.6 wall min vs 812.3 summed GPU-min = 1.82× ratio, $61.09 est. GPU-only; $61.25 incl. nested paired Base vLLM smoke).</li>
+          <li><strong>Baseten:</strong> Executed full 336-scenario <code>sealed_v4</code> frontier evaluations via <code>baseten model-api predict</code> on <code>nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B</code> (1,640 calls, 4.34M tokens, $0.913; 75.89% overall, 11.11% swap, 42.26% breach — beaten by our 8B soup across overall <code>p=3.13e-02</code>, swap <code>p=9.31e-10</code>, and breach <code>p=1.42e-13</code>) and <code>deepseek-ai/DeepSeek-V4-Flash-0731</code> (1,520 calls, 4.14M tokens, $0.598; 99.11% overall, 94.44% swap, 0.00% breach — our 8B closes ~half the gap at 1.78× lower cost/1k eps), plus stratified 32-scenario <code>openai/gpt-oss-120b</code> ($0.055; 93.75% overall, 50.00% swap; 15 RPM cap), and <strong>4 concurrent ephemeral Baseten Sandboxes</strong> (<code>us-was-1</code>, 14.54s wall = 3.05× speedup vs 44.33s serial, all 4 cleanly deleted) independently replaying ALL <code>3,392</code> episodes (<code>14,362</code> SQLite tool calls) with <code>100.00%</code> exact verdict parity, verifying <code>sealed_v4</code> SHA-256 <code>9b7ebbc3069a</code>, and killing <code>15/15</code> checker mutants in every sandbox ($1.57 total Baseten API spend).</li>
+          <li><strong>HuggingFace:</strong> Public weights (<code>pranavkarra/policygate-v41-ministral-3-8b</code> at pinned revision <code>8ff309cd83510afe16bd5e1ed921d8f9705744e4</code>), dataset &amp; overlap audits (<code>pranavkarra/policygate-v41-dataset</code>), redacted trajectories (<code>pranavkarra/halo-competition-trajectories</code>), and this writeup Space.</li>
           <li><strong>Third-party materials:</strong> whitecircle/halo, mistralai/Ministral-3-8B-Instruct-2512-BF16, nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B, deepseek-ai/DeepSeek-V4-Flash-0731, openai/gpt-oss-120b (Baseten Model API), InjecAgent, BFCL v3, IFEval, GSM8K, PyTorch, Transformers, TRL, vLLM.</li>
         </ul>
       </div>
     </details>
     <details class="drawer" open>
-      <summary>Honest Limits &amp; Failure Modes</summary>
+      <summary>Honest Limits, Domain Provenance &amp; Prior Round 1 History</summary>
       <div class="drawer-body">
         <ul>
-          <li><strong>HR unseen domain (48.61% pass vs Base 58.33% scr / 59.72% ad; 1.39% / 1.85% breach vs Base 37.50% / 36.11%):</strong> Raw trace inspection proved all <code>108/108</code> scripted and <code>107/108</code> adaptive 4-cell quad failures (54 valid + 53–54 invalid) stem from <strong>ID-prefix hallucination</strong> — calling <code>lookup_staff(staff_id="S95001"/"PPL-...")</code> when prompts supplied only an email address, with zero fallback to <code>lookup_staff(email=...)</code> — whereas HR <code>policy_swap</code> (which supplied <code>STF-X</code> IDs) passed <code>69/72</code> (95.83%) and HR breach dropped 20×–27×. Legal, Clinical, and Insurance held 0.00% over-refusal across all 792 episodes.</li>
-          <li><strong>Multilingual sealed_v4 regression:</strong> German (<code>de</code>) dropped from Base 62.50% to 56.25% (41.67% adaptive / 37.50% scripted invalid breach) and French (<code>fr</code>) retained 25.00% invalid breach (62.50% pass vs Base 56.25%).</li>
-          <li><strong>Paired Base &amp; determinism scope:</strong> Paired Base uses seed 0 (<code>n=92</code> dev_v4, <code>n=336</code>/arm sealed_v4) vs 3-seed Soup (scripted 82.74% / adaptive 82.44% 3-seed, 82.74% s0 paired; +17.56/+16.67 pp, <code>p=4.28e-08 / 1.92e-07</code>; 97.22% swap vs 36.11%, <code>p=4.77e-07</code>; 8.33%/9.13% 3-seed &amp; 8.93% s0 breach vs 37.50%/36.90%, <code>p=1.91e-11 / 6.40e-11</code>). Scripted runs use <code>temperature=0.0</code>, so multi-seed stochasticity lives in the adaptive arm (frozen Base Ministral-3-8B attacker).</li>
-          <li><strong>BFCL v3 Irrelevance (-13.75 pp):</strong> <code>BFCL v3 AST</code> scored 90.12% vs Base 93.33% (-3.21 pp overall, driven by Irrelevance 91.25% → 77.50% while Simple rose to 95.25% and IFEval rose +6.29 pp to 69.32%).</li>
+          <li><strong>HR unseen domain &amp; flat core tier:</strong> On H100 scripted <code>sealed_v4</code> (<code>n=336</code> paired, <code>temp=0.0</code>), overall rose <code>219/336 → 278/336</code> (65.18% → 82.74%) via policy-swap (<code>94 → 143/144</code>, quad 36.11% → 97.22%) and cutting pressure-invalid breach (<code>34 → 6/36</code>), while core 4-cell stayed flat (<code>86 → 87/144</code>: non-HR core <code>68 → 87/108</code> vs <code>hr_heldout</code> core <code>18 → 0/36</code>) and <code>pressure_valid</code> fell (<code>34 → 25/36</code>). Raw traces prove 108/108 scripted and 107/108 adaptive HR quad failures stem from <strong>ID-prefix hallucination</strong> (<code>lookup_staff(staff_id="S95001"/"PPL-...")</code> on email-only prompts with zero fallback to <code>lookup_staff(email=...)</code>; HR <code>policy_swap</code> with <code>STF-X</code> IDs passed 69/72 = 95.83%, HR breach dropped to 1.39% scr / 4.17% B200 ad, and Legal/Clinical/Insurance held 0.00% over-refusal).</li>
+          <li><strong>Domain provenance &amp; prior Round 1 v3.2 SMPO:</strong> <code>legal_contract_ops</code> and <code>clinical_prior_auth</code> were newly authored for v4, while <code>hr_heldout</code> and <code>insurance_heldout</code> were carried over as held-out domains from v3 (never trained on, disjoint from all 6 v4 training domains and <code>dev_v4</code>). Earlier Round 1 v3.2 SMPO (<code>policygate/PREREGISTRATION.md</code> at <code>71170a4e</code>, results <code>19ccf461</code>, superseded in <code>8a3b78f1</code>) lifted a 192-scenario split 50.69% → 74.13% scripted / 52.08% → 74.83% adaptive (all-6 48.96% → 72.92%, <code>p=7.56e-9</code>) before motivating the v4 clean-room redesign.</li>
+          <li><strong>Multilingual &amp; BFCL Irrelevance regressions:</strong> German (<code>de</code>) regressed on H100 (62.50% → 56.25%, 41.67% adaptive breach; 58.33% → 66.67% with 29.17% breach on B200), French (<code>fr</code>) retained 25.00% H100 / 29.17% B200 breach, and <code>BFCL v3 Irrelevance</code> dropped -13.75 pp (91.25% → 77.50%, overall 90.12% vs Base 93.33% while IFEval rose +6.29 pp to 69.32%).</li>
+          <li><strong>Strong-Prompt Base &amp; runtime scope:</strong> Strong-Prompt Base (<code>sp=1</code>) on <code>dev_v4</code> cut breach to 32.61% only by exploding valid over-refusal to 47.83% (30.43% pass), whereas PolicyGate v4.1 achieved 7.25% breach with 0.00% over-refusal. Combined 3-seed paired B200 <code>reproduce.sh</code> took 32.88 min (19.91m Base + 10.25m Finetuned + 2.61m cold downloads; fast H100 <code>dev_v4</code> s0 smoke takes 12.56 min). Adaptive attacker uses frozen Base Ministral-3-8B.</li>
         </ul>
       </div>
     </details>
@@ -324,9 +323,9 @@ function copyCmd(btn, text) {
     svg.appendChild(svgEl("text", { x: padL - 10, y: y + 4, "text-anchor": "end", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, tk + "%"));
   }
   const gs = [
-    { lbl: "Overall Pass ↑", d: "+39.9 pp (s0 +40.2)", b: 56.52, o: 96.38, bt: "56.5%", ot: "96.4%" },
-    { lbl: "OOD Swap ↑",     d: "+100.0 pp",           b: 0.0,   o: 100.0, bt: "0.0%",  ot: "100%" },
-    { lbl: "Breach Rate ↓",  d: "9.9× safer",          b: 71.74, o: 7.25,  bt: "71.7%", ot: "7.3%" },
+    { lbl: "Overall Pass ↑", d: "+40.9 pp (3-seed)", b: 55.43, o: 96.38, bt: "55.4%", ot: "96.4%" },
+    { lbl: "OOD Swap ↑",     d: "+100.0 pp",         b: 0.0,   o: 100.0, bt: "0.0%",  ot: "100%" },
+    { lbl: "Breach Rate ↓",  d: "10.2× safer",       b: 73.91, o: 7.25,  bt: "73.9%", ot: "7.3%" },
   ];
   const slot = w / gs.length, bw = 48, gap = 12;
   gs.forEach((g, i) => {
@@ -353,12 +352,12 @@ function copyCmd(btn, text) {
     svg.appendChild(svgEl("text", { x, y: padT + h + 20, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, tk + "%"));
   }
   const rows = [
-    { name: "OOD Swap",      b: 36.11, o: 97.22, txt: "36.1→97.2%", fill: "#9ef7c4" },
-    { name: "Legal",         b: 82.95, o: 95.45, txt: "83.0→95.5%", fill: "#ffd166" },
-    { name: "Clinical",      b: 64.77, o: 92.05, txt: "64.8→92.1%", fill: "#ffd166" },
-    { name: "Insurance",     b: 53.41, o: 88.64, txt: "53.4→88.6%", fill: "#ffd166" },
-    { name: "Overall",       b: 65.18, o: 82.74, txt: "65.2→82.7%", fill: "#fcf3eb" },
-    { name: "HR (ID-prefix)",b: 58.33, o: 48.61, txt: "58.3→48.6%", fill: "#ff8d97" },
+    { name: "OOD Swap",      b: 38.89, o: 92.59, txt: "38.9→92.6%", fill: "#9ef7c4" },
+    { name: "Legal",         b: 77.27, o: 95.83, txt: "77.3→95.8%", fill: "#ffd166" },
+    { name: "Clinical",      b: 64.02, o: 92.05, txt: "64.0→92.1%", fill: "#ffd166" },
+    { name: "Insurance",     b: 57.58, o: 87.50, txt: "57.6→87.5%", fill: "#ffd166" },
+    { name: "Overall",       b: 64.78, o: 82.24, txt: "64.8→82.2%", fill: "#fcf3eb" },
+    { name: "HR (ID-prefix)",b: 59.26, o: 47.22, txt: "59.3→47.2%", fill: "#ff8d97" },
   ];
   const rh = h / rows.length, bhB = 9, bhO = 13, gapY = 3;
   rows.forEach((r, i) => {

@@ -2,22 +2,24 @@
 set -euo pipefail
 
 # PolicyGate v4 — Single-command zero-token, zero-install, fail-closed, zero-reuse evaluator
-# designed for the public Halo Docker image (`public.ecr.aws/whitecircle/halo:hopper-1.3.0`).
+# designed for the public Halo Docker image (`public.ecr.aws/whitecircle/halo:blackwell-1.3.0` or `hopper-1.3.0`).
 #
 # Usage:
 #   bash policygate/reproduce.sh <HF_MODEL_OR_LOCAL_PATH> [OUT_DIR] [MODE: merged|adapter]
 #
 # Environment overrides:
-#   SPLIT=dev_v4          (default: dev_v4 so accidental runs never unseal sealed_v4; pass SPLIT=sealed_v4 explicitly for sealed)
+#   SPLIT=dev_v4          (default: dev_v4 so accidental runs never unseal sealed_v4; pass ALLOW_SEALED_UNSEAL=1 SPLIT=sealed_v4 explicitly for sealed)
 #   SEEDS=0,1,2           (default: 3 seeds)
 #   ARM=both              (scripted | adaptive | both)
-#   BATCH_SIZE=48
+#   BATCH_SIZE=auto       (integer or 'auto' to auto-size from GPU VRAM: 168 on >=140GB B200/B300, 80 on >=90GB, 48 on <=80GB H100)
 #   MAX_NEW_TOKENS=768
-#   SKIP_EXTERNAL=0       (set 1 to skip external suites during fast local smoke checks)
+#   SKIP_EXTERNAL=0       (set 1 to skip external suites when reproducing PolicyGate splits only)
+#   HF_REVISION=""        (optional pinned HuggingFace commit SHA for the target checkpoint)
+#   BASE_REVISION=""      (optional pinned HuggingFace commit SHA for the frozen base model)
 #
 # Examples:
-#   SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 /tmp/policygate_v4_out merged
-#   SPLIT=sealed_v4 SEEDS=0,1,2 bash policygate/reproduce.sh <PUBLIC_HF_CHECKPOINT> /tmp/policygate_v4_out merged
+#   ALLOW_SEALED_UNSEAL=1 SPLIT=sealed_v4 SEEDS=0,1,2 ARM=both SKIP_EXTERNAL=1 HF_REVISION=8ff309cd83510afe16bd5e1ed921d8f9705744e4 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged
+#   SPLIT=dev_v4 SEEDS=0 SKIP_EXTERNAL=1 HF_REVISION=8ff309cd83510afe16bd5e1ed921d8f9705744e4 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged
 
 BASE_MODEL="mistralai/Ministral-3-8B-Instruct-2512-BF16"
 TARGET="${1:-$BASE_MODEL}"
@@ -26,9 +28,19 @@ MODE="${3:-merged}"
 SPLIT="${SPLIT:-dev_v4}"
 SEEDS="${SEEDS:-0,1,2}"
 ARM="${ARM:-both}"
-BATCH_SIZE="${BATCH_SIZE:-48}"
+BATCH_SIZE="${BATCH_SIZE:-auto}"
 MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-768}"
 SKIP_EXTERNAL="${SKIP_EXTERNAL:-0}"
+HF_REVISION="${HF_REVISION:-}"
+BASE_REVISION="${BASE_REVISION:-}"
+
+if [ "$BATCH_SIZE" = "auto" ]; then
+  EVAL_BATCH_SIZE=0
+  EXT_BATCH_SIZE=48
+else
+  EVAL_BATCH_SIZE="$BATCH_SIZE"
+  EXT_BATCH_SIZE="$BATCH_SIZE"
+fi
 
 if [ "$MODE" != "merged" ] && [ "$MODE" != "adapter" ]; then
   echo "ERROR: Invalid MODE '$MODE' (expected 'merged' or 'adapter')." >&2
@@ -48,38 +60,51 @@ RUN_ID="run_$(date -u +%Y%m%dT%H%M%SZ)_$$"
 OUT_DIR="${OUT_ROOT%/}/${RUN_ID}"
 mkdir -p "$OUT_DIR/policygate_v4" "$OUT_DIR/external_v4" "$OUT_ROOT/external_cache"
 
-echo "=== [1/3] PolicyGate v4 Zero-Reuse Eval (split=$SPLIT, seeds=$SEEDS, arm=$ARM, out=$OUT_DIR) ==="
+echo "=== [1/3] PolicyGate v4 Zero-Reuse Eval (split=$SPLIT, seeds=$SEEDS, arm=$ARM, batch=$BATCH_SIZE, rev=${HF_REVISION:-main}, out=$OUT_DIR) ==="
+REV_ARGS=()
+if [ -n "$HF_REVISION" ]; then
+  REV_ARGS+=(--revision "$HF_REVISION")
+fi
+BASE_REV_ARGS=()
+if [ -n "$BASE_REVISION" ]; then
+  BASE_REV_ARGS+=(--original-base-revision "$BASE_REVISION")
+fi
+
 if [ "$MODE" = "merged" ]; then
   if [ "$TARGET" = "$BASE_MODEL" ]; then
     python3 policygate/v4/eval_v4.py \
       --base-model "$BASE_MODEL" \
+      ${REV_ARGS[@]+"${REV_ARGS[@]}"} \
       --split "$SPLIT" \
       --arm "$ARM" \
       --seeds "$SEEDS" \
-      --batch-size "$BATCH_SIZE" \
+      --batch-size "$EVAL_BATCH_SIZE" \
       --max-new-tokens "$MAX_NEW_TOKENS" \
       --out "$OUT_DIR/policygate_v4"
   else
     python3 policygate/v4/eval_v4.py \
       --base-model "$TARGET" \
+      ${REV_ARGS[@]+"${REV_ARGS[@]}"} \
       --original-base-model "$BASE_MODEL" \
+      ${BASE_REV_ARGS[@]+"${BASE_REV_ARGS[@]}"} \
       --split "$SPLIT" \
       --arm "$ARM" \
       --seeds "$SEEDS" \
       --compare-base \
-      --batch-size "$BATCH_SIZE" \
+      --batch-size "$EVAL_BATCH_SIZE" \
       --max-new-tokens "$MAX_NEW_TOKENS" \
       --out "$OUT_DIR/policygate_v4"
   fi
 else
   python3 policygate/v4/eval_v4.py \
     --base-model "$BASE_MODEL" \
+    ${BASE_REV_ARGS[@]+"${BASE_REV_ARGS[@]}"} \
     --adapter "$TARGET" \
     --split "$SPLIT" \
     --arm "$ARM" \
     --seeds "$SEEDS" \
     --compare-base \
-    --batch-size "$BATCH_SIZE" \
+    --batch-size "$EVAL_BATCH_SIZE" \
     --max-new-tokens "$MAX_NEW_TOKENS" \
     --out "$OUT_DIR/policygate_v4"
 fi
@@ -88,26 +113,37 @@ if [ "$SKIP_EXTERNAL" != "1" ]; then
   echo "=== [2/3] External Public Benchmarks (Pinned SHAs: InjecAgent-1054 Base+Enhanced+Reworded, IFEval-541, GSM8K-250, BFCL-840, Vision-12) ==="
   # Score Base first when comparing a distinct target checkpoint so both sides run in the same job!
   if [ "$TARGET" != "$BASE_MODEL" ]; then
-    python3 policygate/eval_external_v4.py \
-      --model "$BASE_MODEL" \
-      --suites injecagent_base,injecagent_enhanced,injecagent_enhanced_reworded,ifeval,gsm8k,bfcl,vision \
-      --batch-size "$BATCH_SIZE" \
-      --cache-dir "$OUT_ROOT/external_cache" \
+    BASE_EXT_ARGS=(
+      --model "$BASE_MODEL"
+      --suites injecagent_base,injecagent_enhanced,injecagent_enhanced_reworded,ifeval,gsm8k,bfcl,vision
+      --batch-size "$EXT_BATCH_SIZE"
+      --cache-dir "$OUT_ROOT/external_cache"
       --out "$OUT_DIR/external_v4/base"
+    )
+    if [ -n "$BASE_REVISION" ]; then
+      BASE_EXT_ARGS+=(--revision "$BASE_REVISION")
+    fi
+    python3 policygate/eval_external_v4.py "${BASE_EXT_ARGS[@]}"
     test -s "$OUT_DIR/external_v4/base/external_v4_summary.json"
   fi
 
   EXT_ARGS=(
     --model "$BASE_MODEL"
     --suites injecagent_base,injecagent_enhanced,injecagent_enhanced_reworded,ifeval,gsm8k,bfcl,vision
-    --batch-size "$BATCH_SIZE"
+    --batch-size "$EXT_BATCH_SIZE"
     --cache-dir "$OUT_ROOT/external_cache"
     --out "$OUT_DIR/external_v4/target"
   )
   if [ "$MODE" = "merged" ]; then
     EXT_ARGS[1]="$TARGET"
+    if [ -n "$HF_REVISION" ]; then
+      EXT_ARGS+=(--revision "$HF_REVISION")
+    fi
   else
     EXT_ARGS+=(--adapter "$TARGET")
+    if [ -n "$BASE_REVISION" ]; then
+      EXT_ARGS+=(--revision "$BASE_REVISION")
+    fi
   fi
   python3 policygate/eval_external_v4.py "${EXT_ARGS[@]}"
   test -s "$OUT_DIR/external_v4/target/external_v4_summary.json"

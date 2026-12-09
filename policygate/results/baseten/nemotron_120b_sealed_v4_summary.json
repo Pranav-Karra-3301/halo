@@ -6,7 +6,7 @@
   "n_scenarios": 336,
   "arm": "scripted",
   "seed_idx": 0,
-  "raw_samples_path": "/Users/pranav/developer/whitecircle-halo-notes/baseten_raw_traces/nemotron_120b_sealed_v4_samples.jsonl",
+  "raw_samples_path": "archived_off_repo/baseten_raw_traces/nemotron_120b_sealed_v4_samples.jsonl",
   "wall_s": 868.84,
   "usage": {
     "api_calls": 1640,

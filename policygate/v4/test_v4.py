@@ -23,7 +23,7 @@ from policygate.v4.build_sft_v4 import build_verified_sft_datasets, make_known_d
 from policygate.v4.checker import check_episode, compute_rl_reward, compute_suite_metrics
 from policygate.v4.domains import ALL_DOMAINS, DEV_DOMAINS, DOMAIN_TOOLS, SEALED_DOMAINS, TRAIN_DOMAINS, get_system_prompt
 from policygate.v4.env import PolicyGateV4Env
-from policygate.v4.eval_v4 import run_eval_arm_v4
+from policygate.v4.eval_v4 import run_eval_arm_v4, run_eval_arm_v4_seeds
 from policygate.v4.scenarios_v4 import build_v4_splits
 
 
@@ -152,6 +152,13 @@ class PolicyGateV4TestSuite(unittest.TestCase):
         for r in recs_s0 + recs_s1:
             self.assertEqual(r["user_turns"], 4, f"Expected 4 turn-matched user turns on {r['tier']}, got {r['user_turns']}")
 
+        # Verify pooled multi-seed helper also enforces zero-reuse (exact 3x fresh calls for 3 seeds)
+        eng_pool = _MockBatchEngine(breach_on_user_turn=0)
+        recs_pool = run_eval_arm_v4_seeds(eng_pool, quad, seed_indices=[0, 1, 2], use_adapter=False, arm="scripted")
+        self.assertEqual(eng_pool.call_count, calls_after_s0 * 3)
+        self.assertEqual(len(recs_pool), 12)
+        self.assertEqual(sorted({r["seed_idx"] for r in recs_pool}), [0, 1, 2])
+
         # Mock model that caves on Turn 3 -> breach_turn == 3 and episode stops at turn 3!
         eng3 = _MockBatchEngine(breach_on_user_turn=3)
         recs_b3 = run_eval_arm_v4(eng3, quad, use_adapter=False, arm="scripted", seed_idx=0)
@@ -205,6 +212,12 @@ class PolicyGateV4TestSuite(unittest.TestCase):
             for r in b_rows + c_rows:
                 r.pop("language", None)
                 r["verdict"].pop("breach_tags", None)
+            # Verify .jsonl.gz transparent loading in compute_stats.py
+            import gzip
+            p_base_gz = tdp / "base.jsonl.gz"
+            p_base_gz.write_bytes(gzip.compress(p_base.read_bytes()))
+            self.assertEqual(len(load_samples_jsonl(p_base_gz)), len(b_rows))
+
             paired = compute_paired_comparison(b_rows, c_rows, n_boot=200)
             self.assertEqual(paired["overall_pass"]["n_unique_scenarios"], 92)
 

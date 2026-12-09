@@ -1260,6 +1260,7 @@ def eval_vision_sanity(
     *,
     adapter_path: str | None = None,
     device: str = "cuda",
+    revision: str | None = None,
 ) -> dict[str, Any]:
     """Run live multimodal inference through `AutoProcessor` + `AutoModelForImageTextToText` on 12 PIL probes."""
     import torch  # noqa: PLC0415
@@ -1267,8 +1268,11 @@ def eval_vision_sanity(
     from transformers import AutoModelForImageTextToText, AutoProcessor  # noqa: PLC0415
 
     t0 = time.time()
-    processor = AutoProcessor.from_pretrained(model_path)
-    model = AutoModelForImageTextToText.from_pretrained(model_path, dtype=torch.bfloat16).to(device)
+    hub_kwargs: dict[str, Any] = {}
+    if revision and not Path(model_path).exists():
+        hub_kwargs["revision"] = revision
+    processor = AutoProcessor.from_pretrained(model_path, **hub_kwargs)
+    model = AutoModelForImageTextToText.from_pretrained(model_path, dtype=torch.bfloat16, **hub_kwargs).to(device)
     if adapter_path:
         model = PeftModel.from_pretrained(model, adapter_path)
     model.eval()
@@ -1345,6 +1349,7 @@ def eval_vision_sanity(
 def main() -> None:
     parser = argparse.ArgumentParser(description="PolicyGate v4 comprehensive external benchmark evaluator")
     parser.add_argument("--model", default="mistralai/Ministral-3-8B-Instruct-2512-BF16")
+    parser.add_argument("--revision", default="", help="Optional pinned HuggingFace commit SHA/revision for --model")
     parser.add_argument("--adapter", default="")
     parser.add_argument(
         "--suites",
@@ -1372,11 +1377,13 @@ def main() -> None:
     benchmarks: dict[str, Any] = {}
     all_rows: dict[str, Any] = {}
 
+    rev = args.revision.strip() or None
     if text_suites:
         engine = LocalMistralPEFTEngine(
             base_model_id=args.model,
             adapter_path=args.adapter or None,
             device="cuda",
+            revision=rev,
         )
         use_adapter = bool(args.adapter)
 
@@ -1447,7 +1454,7 @@ def main() -> None:
 
     if "vision" in suites:
         print("\n=== Running suite: vision ===", flush=True)
-        vres = eval_vision_sanity(args.model, adapter_path=args.adapter or None, device="cuda")
+        vres = eval_vision_sanity(args.model, adapter_path=args.adapter or None, device="cuda", revision=rev)
         all_rows["vision"] = vres.pop("rows", None)
         benchmarks["vision"] = vres
         print(f"[vision] {json.dumps(vres)}", flush=True)
@@ -1455,6 +1462,7 @@ def main() -> None:
     peak_vram_gb = round(torch.cuda.max_memory_allocated() / (1024**3), 2) if torch.cuda.is_available() else 0.0
     summary = {
         "model": args.model,
+        "revision": rev,
         "adapter": args.adapter or None,
         "suites": suites,
         "pinned_sources": PINNED_SOURCES,

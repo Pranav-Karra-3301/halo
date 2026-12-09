@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import math
@@ -60,7 +61,12 @@ def mcnemar_exact_pvalue(base_passes: list[bool], ft_passes: list[bool]) -> dict
 
 
 def load_samples_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            text = f.read()
+    else:
+        text = path.read_text()
+    rows = [json.loads(line) for line in text.splitlines() if line.strip()]
     # Normalize minor v3.2/v4 optional fields cleanly
     for r in rows:
         r.setdefault("language", "en")
