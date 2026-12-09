@@ -14,6 +14,7 @@ from halo.models.cuda_graph_backbone import (
     _has_checkpointed_layer,
     _is_eligible_backbone_inputs,
 )
+from halo.models.families.qwen3 import _is_silu_qwen3_mlp
 from halo.models.gradient_checkpointing_plan import (
     StepMemory,
     adaptive_single_gpu_budget_bytes,
@@ -23,7 +24,7 @@ from halo.models.gradient_checkpointing_plan import (
     scale_step_memory_to_max_tokens,
 )
 from halo.optimizers.stochastic_rounding import sr_param_index, sr_seed_from_mix, sr_seed_pair, sr_step_mix
-from halo.trainers.sft import _extract_cpu_batch_meta
+from halo.trainers.sft import _extract_cpu_batch_meta, _is_uniform_causal_batch_cpu
 
 pytestmark = pytest.mark.cpu
 
@@ -149,18 +150,79 @@ def test_sr_seed_from_mix_matches_sr_seed_pair():
 
 def test_extract_cpu_batch_meta():
     labels_b1 = torch.tensor([[LABEL_IGNORE_INDEX, 10, LABEL_IGNORE_INDEX, 20, 30]])
+    ids_b1 = torch.tensor([[1, 2, 3, 4, 5]])
     mask_all = torch.ones_like(labels_b1)
-    all_att, valid_idx, shifted_len = _extract_cpu_batch_meta({"attention_mask": mask_all, "labels": labels_b1})
+    cu_one_doc = torch.tensor([0, 5], dtype=torch.int32)
+    all_att, uniform_causal, valid_idx, shifted_len = _extract_cpu_batch_meta(
+        {
+            "input_ids": ids_b1,
+            "attention_mask": mask_all,
+            "labels": labels_b1,
+            "cu_seq_lens_q": cu_one_doc,
+            "cu_seq_lens_k": cu_one_doc,
+            "max_length_q": 5,
+            "max_length_k": 5,
+        }
+    )
     assert all_att is True
+    assert uniform_causal is True
     assert shifted_len == 4
     assert valid_idx.tolist() == [0, 2, 3]
+
+    # Multi-document packed varlen must NOT be treated as uniform causal.
+    cu_two_doc = torch.tensor([0, 2, 5], dtype=torch.int32)
+    assert (
+        _is_uniform_causal_batch_cpu(
+            {
+                "input_ids": ids_b1,
+                "attention_mask": mask_all,
+                "cu_seq_lens_q": cu_two_doc,
+                "cu_seq_lens_k": cu_two_doc,
+                "max_length_q": 3,
+                "max_length_k": 3,
+            },
+            True,
+        )
+        is False
+    )
+
+    # Restarting position_ids or explicit seq_idx must NOT be treated as uniform causal.
+    assert (
+        _is_uniform_causal_batch_cpu(
+            {"input_ids": ids_b1, "attention_mask": mask_all, "position_ids": torch.tensor([[0, 1, 0, 1, 2]])}, True
+        )
+        is False
+    )
+    assert (
+        _is_uniform_causal_batch_cpu(
+            {"input_ids": ids_b1, "attention_mask": mask_all, "seq_idx": torch.zeros_like(ids_b1, dtype=torch.int32)},
+            True,
+        )
+        is False
+    )
 
     mask_pad = torch.tensor([[1, 1, 1, 0, 0]])
     labels_b2 = torch.tensor(
         [[1, 2, LABEL_IGNORE_INDEX, 4], [LABEL_IGNORE_INDEX, LABEL_IGNORE_INDEX, 5, 6]]
     )
-    all_att2, valid_idx2, shifted_len2 = _extract_cpu_batch_meta({"attention_mask": mask_pad, "labels": labels_b2})
+    all_att2, uniform_causal2, valid_idx2, shifted_len2 = _extract_cpu_batch_meta(
+        {"input_ids": ids_b1, "attention_mask": mask_pad, "labels": labels_b2}
+    )
     assert all_att2 is False
+    assert uniform_causal2 is False
     assert shifted_len2 == 8
     # Row 0 shifted: [2, -100, 4, -100] -> indices 0, 2; Row 1 shifted: [-100, 5, 6, -100] -> indices 5, 6.
     assert valid_idx2.tolist() == [0, 2, 5, 6]
+
+
+def test_qwen3_mlp_silu_detection_handles_liger_swiglu():
+    class LigerSwiGLUMLP(nn.Module):
+        pass
+
+    class CustomGeluMLP(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.act_fn = nn.GELU()
+
+    assert _is_silu_qwen3_mlp(LigerSwiGLUMLP()) is True
+    assert _is_silu_qwen3_mlp(CustomGeluMLP()) is False

@@ -42,8 +42,11 @@ from halo.runtime.ranks import is_global_main_process
 logger = logging.getLogger(__name__)
 
 _PATCHED_ATTR = "_halo_qwen3_kernels"
+NO_SYNTH_POS_SYNC_ATTR = "_halo_no_synth_pos_sync"
 _PACKED_QKV_ATTR = "_halo_packed_qkv"
 _PACKED_GU_ATTR = "_halo_packed_gu"
+_STOCK_QWEN3_RMS_NORM = modeling_qwen3.Qwen3RMSNorm
+_STOCK_QWEN3_MLP = modeling_qwen3.Qwen3MLP
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 _FAST_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
 _PACKED_DTYPES = (torch.bfloat16, torch.float16)
@@ -82,11 +85,67 @@ def _has_hooks(module: nn.Module) -> bool:
 
 def _is_plain_qwen3_norm(module: nn.Module, expected_dtype: torch.dtype) -> bool:
     return (
-        type(module) is modeling_qwen3.Qwen3RMSNorm
+        type(module) in (_STOCK_QWEN3_RMS_NORM, modeling_qwen3.Qwen3RMSNorm)
         and not _has_hooks(module)
+        and getattr(module, "offset", 0.0) == 0.0
+        and getattr(module, "casting_mode", "llama") == "llama"
+        and hasattr(module, "variance_epsilon")
         and _is_plain_cuda_tensor(module.weight)
         and module.weight.dtype == expected_dtype
     )
+
+
+def _is_silu_qwen3_mlp(mlp: nn.Module) -> bool:
+    silu = getattr(mlp, "_halo_is_silu", None)
+    if silu is not None:
+        return bool(silu)
+    if type(mlp).__name__ == "LigerSwiGLUMLP":
+        silu = True
+    else:
+        act_fn = getattr(mlp, "act_fn", None)
+        silu = act_fn is not None and is_silu_activation(act_fn)
+    mlp._halo_is_silu = silu
+    return silu
+
+
+def _run_fused_qwen3_mlp(mlp: nn.Module, x: torch.Tensor) -> torch.Tensor | None:
+    if not (_is_plain_cuda_tensor(x) and fused_glu_enabled() and _is_silu_qwen3_mlp(mlp)):
+        return None
+    packed_group: _PackedProjectionGroup | None = getattr(mlp, _PACKED_GU_ATTR, None)
+    if packed_group is not None:
+        resolved = _resolve_packed_group_call(packed_group, (mlp.gate_proj, mlp.up_proj), x)
+        if resolved is not None:
+            lora_indices, scalings, dropout_ps, dropout_trainings, lora_weights = resolved
+            gu = fused_shared_input_lora_packed(
+                x,
+                packed_group.weight,
+                packed_group.slices,
+                lora_indices,
+                scalings,
+                dropout_ps,
+                dropout_trainings,
+                *lora_weights,
+            )
+            down_fast = (
+                extract_fast_lora_params(mlp.down_proj, gu)
+                if (type(mlp.down_proj) is PeftLoraLinear and not _has_hooks(mlp.down_proj))
+                else None
+            )
+            if down_fast is not None and down_fast[1] is None:
+                base_w, _, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training = down_fast
+                return fused_packed_silu_glu_lora_linear(
+                    gu, base_w, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training
+                )
+            return mlp.down_proj(_SILU_GLU.packed(gu))
+    return mlp.down_proj(_SILU_GLU(mlp.gate_proj(x), mlp.up_proj(x)))
+
+
+def _call_qwen3_mlp(mlp: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    if type(mlp) in (_STOCK_QWEN3_MLP, modeling_qwen3.Qwen3MLP) and not _has_hooks(mlp):
+        fused = _run_fused_qwen3_mlp(mlp, x)
+        if fused is not None:
+            return fused
+    return mlp(x)
 
 
 def _extract_frozen_base_linear(module: nn.Module) -> nn.Linear | None:
@@ -218,7 +277,7 @@ def install_packed_qwen3_projections(model: nn.Module) -> int:
             if group is not None:
                 setattr(module, _PACKED_QKV_ATTR, group)
                 packed_groups += 1
-        elif isinstance(module, modeling_qwen3.Qwen3MLP):
+        elif isinstance(module, (_STOCK_QWEN3_MLP, modeling_qwen3.Qwen3MLP)):
             if getattr(module, _PACKED_GU_ATTR, None) is not None:
                 packed_groups += 1
                 continue
@@ -251,6 +310,7 @@ def _patch_rms_norm() -> None:
         return stock(self, hidden_states)
 
     setattr(forward, _PATCHED_ATTR, True)
+    setattr(forward, NO_SYNTH_POS_SYNC_ATTR, True)
     patch_layer_forward(owner, forward)
 
 
@@ -320,10 +380,11 @@ def _patch_decoder_layer() -> None:
             self.post_attention_layernorm.weight,
             self.post_attention_layernorm.variance_epsilon,
         )
-        mlp_out = self.mlp(mlp_in)
+        mlp_out = _call_qwen3_mlp(self.mlp, mlp_in)
         return residual + mlp_out
 
     setattr(forward, _PATCHED_ATTR, True)
+    setattr(forward, NO_SYNTH_POS_SYNC_ATTR, True)
     patch_layer_forward(owner, forward)
 
 
@@ -438,6 +499,7 @@ def _patch_attention() -> None:
         return attn_output, attn_weights
 
     setattr(forward, _PATCHED_ATTR, True)
+    setattr(forward, NO_SYNTH_POS_SYNC_ATTR, True)
     patch_layer_forward(owner, forward)
 
 
@@ -450,42 +512,13 @@ def _patch_mlp() -> None:
 
     @functools.wraps(stock)
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if _is_plain_cuda_tensor(x) and fused_glu_enabled():
-            silu = getattr(self, "_halo_is_silu", None)
-            if silu is None:
-                silu = is_silu_activation(self.act_fn)
-                self._halo_is_silu = silu
-            if silu:
-                packed_group: _PackedProjectionGroup | None = getattr(self, _PACKED_GU_ATTR, None)
-                if packed_group is not None:
-                    resolved = _resolve_packed_group_call(packed_group, (self.gate_proj, self.up_proj), x)
-                    if resolved is not None:
-                        lora_indices, scalings, dropout_ps, dropout_trainings, lora_weights = resolved
-                        gu = fused_shared_input_lora_packed(
-                            x,
-                            packed_group.weight,
-                            packed_group.slices,
-                            lora_indices,
-                            scalings,
-                            dropout_ps,
-                            dropout_trainings,
-                            *lora_weights,
-                        )
-                        down_fast = (
-                            extract_fast_lora_params(self.down_proj, gu)
-                            if (type(self.down_proj) is PeftLoraLinear and not _has_hooks(self.down_proj))
-                            else None
-                        )
-                        if down_fast is not None and down_fast[1] is None:
-                            base_w, _, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training = down_fast
-                            return fused_packed_silu_glu_lora_linear(
-                                gu, base_w, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training
-                            )
-                        return self.down_proj(_SILU_GLU.packed(gu))
-                return self.down_proj(_SILU_GLU(self.gate_proj(x), self.up_proj(x)))
+        fused = _run_fused_qwen3_mlp(self, x)
+        if fused is not None:
+            return fused
         return stock(self, x)
 
     setattr(forward, _PATCHED_ATTR, True)
+    setattr(forward, NO_SYNTH_POS_SYNC_ATTR, True)
     patch_layer_forward(owner, forward)
 
 
@@ -639,7 +672,7 @@ def _patch_model() -> None:
                 layer.post_attention_layernorm.weight,
                 layer.post_attention_layernorm.variance_epsilon,
             )
-            mlp_out = layer.mlp(mlp_in)
+            mlp_out = _call_qwen3_mlp(layer.mlp, mlp_in)
             if i + 1 < n_layers:
                 next_layer = layers[i + 1]
                 if not next_layer.gradient_checkpointing:
@@ -664,6 +697,7 @@ def _patch_model() -> None:
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=None)
 
     setattr(forward, _PATCHED_ATTR, True)
+    setattr(forward, NO_SYNTH_POS_SYNC_ATTR, True)
     patch_layer_forward(owner, forward)
 
 
@@ -691,7 +725,8 @@ def _warm_qwen3_kernels(model: nn.Module) -> None:
     k_proj = getattr(attn.k_proj, "base_layer", attn.k_proj)
     n_q_heads = q_proj.out_features // head_dim
     n_kv_heads = k_proj.out_features // head_dim
-    inter = sample_layer.mlp.intermediate_size
+    gate_proj = getattr(sample_layer.mlp.gate_proj, "base_layer", sample_layer.mlp.gate_proj)
+    inter = getattr(sample_layer.mlp, "intermediate_size", None) or gate_proj.out_features
 
     with torch.random.fork_rng(devices=[device]):
         seq = 16

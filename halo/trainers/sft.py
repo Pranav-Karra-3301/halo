@@ -31,7 +31,7 @@ from halo.model_loading.tokenizer_setup import resolve_tokenizer
 from halo.models.attention.backend_setup import ALL_ATTENDED_MEMO_ATTR
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
 from halo.models.cuda_graph_backbone import BackboneCudaGraphRunner, cuda_graph_backbone_enabled
-from halo.models.families.qwen3 import install_packed_qwen3_projections
+from halo.models.families.qwen3 import NO_SYNTH_POS_SYNC_ATTR, install_packed_qwen3_projections
 from halo.models.head_transform import resolve_head_transform
 from halo.models.introspection.module_tree import hidden_state_backbone
 from halo.models.introspection.unwrapping import base_transformers_model, find_peft_model
@@ -52,16 +52,72 @@ _CTOR_POSITIONS = resolve_ctor_positions(SFTTrainer, "model", "args", "data_coll
 _MULTIMODAL_INPUT_KEYS = ("pixel_values", "pixel_values_videos", "mm_encoder_outputs", "image_grid_thw", "video_grid_thw")
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 _VALID_TOKEN_IDX_ATTR = "_halo_valid_token_idx"
+_UNIFORM_CAUSAL_MEMO_ATTR = "_halo_uniform_causal"
+_REDUNDANT_UNIFORM_CAUSAL_KEYS = ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k", "position_ids")
 
 
-def _extract_cpu_batch_meta(inputs) -> tuple[bool | None, torch.Tensor | None, int]:
-    """Compute all-attended mask flag and shifted valid-target indices on CPU before H2D transfer (zero CUDA sync)."""
+def _cpu_scalar_int(value) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, torch.Tensor) and value.device.type == "cpu" and value.numel() == 1:
+        return int(value.item())
+    return None
+
+
+def _is_uniform_cu_seqlens_cpu(cu, bsz: int, seq_len: int) -> bool:
+    if not isinstance(cu, torch.Tensor) or cu.device.type != "cpu" or cu.ndim != 1 or cu.numel() != bsz + 1:
+        return False
+    if bsz == 1:
+        return int(cu[0]) == 0 and int(cu[1]) == seq_len
+    expected = torch.arange(0, (bsz + 1) * seq_len, seq_len, dtype=cu.dtype)
+    return bool((cu == expected).all())
+
+
+def _is_uniform_causal_batch_cpu(inputs: dict, all_attended: bool | None) -> bool | None:
+    """True when a CPU batch represents uniform unpadded single-document rows of length ``S`` (even if the collator
+    attached one-document varlen markers), else False; ``None`` when ``input_ids`` is not on CPU."""
+    input_ids = inputs.get("input_ids")
+    if not isinstance(input_ids, torch.Tensor) or input_ids.device.type != "cpu" or input_ids.ndim != 2:
+        return None
+    bsz, seq_len = int(input_ids.shape[0]), int(input_ids.shape[1])
+    if bsz < 1 or seq_len < 1:
+        return False
+    mask = inputs.get("attention_mask")
+    if mask is not None and (all_attended is not True or tuple(mask.shape) != (bsz, seq_len)):
+        return False
+    if inputs.get("seq_idx") is not None:
+        return False
+    pos = inputs.get("position_ids")
+    if pos is not None:
+        if not isinstance(pos, torch.Tensor) or pos.device.type != "cpu" or tuple(pos.shape) != (bsz, seq_len):
+            return False
+        expected_pos = torch.arange(seq_len, dtype=pos.dtype).unsqueeze(0)
+        if not bool((pos == expected_pos).all()):
+            return False
+    cu_q = inputs.get("cu_seq_lens_q")
+    cu_k = inputs.get("cu_seq_lens_k")
+    max_q = inputs.get("max_length_q")
+    max_k = inputs.get("max_length_k")
+    if cu_q is not None or cu_k is not None or max_q is not None or max_k is not None:
+        if _cpu_scalar_int(max_q) != seq_len or _cpu_scalar_int(max_k) != seq_len:
+            return False
+        if not _is_uniform_cu_seqlens_cpu(cu_q, bsz, seq_len):
+            return False
+        if cu_k is not cu_q and not _is_uniform_cu_seqlens_cpu(cu_k, bsz, seq_len):
+            return False
+    return True
+
+
+def _extract_cpu_batch_meta(inputs) -> tuple[bool | None, bool | None, torch.Tensor | None, int]:
+    """Compute all-attended mask flag, uniform-causal flag, and shifted valid-target indices on CPU before H2D
+    transfer (zero CUDA sync)."""
     if not isinstance(inputs, dict):
-        return None, None, 0
+        return None, None, None, 0
     all_attended: bool | None = None
     mask = inputs.get("attention_mask")
     if isinstance(mask, torch.Tensor) and mask.device.type == "cpu" and mask.ndim == 2:
         all_attended = bool(mask.all())
+    uniform_causal = _is_uniform_causal_batch_cpu(inputs, all_attended)
     valid_idx_cpu: torch.Tensor | None = None
     shifted_len = 0
     cpu_labels = inputs.get("labels")
@@ -74,11 +130,15 @@ def _extract_cpu_batch_meta(inputs) -> tuple[bool | None, torch.Tensor | None, i
         shifted = cpu_labels[0, 1:] if cpu_labels.shape[0] == 1 else shift_labels_left(cpu_labels).reshape(-1)
         shifted_len = int(shifted.numel())
         valid_idx_cpu = torch.nonzero(shifted != LABEL_IGNORE_INDEX, as_tuple=False).reshape(-1)
-    return all_attended, valid_idx_cpu, shifted_len
+    return all_attended, uniform_causal, valid_idx_cpu, shifted_len
 
 
 def _attach_cuda_batch_meta(
-    prepared, all_attended: bool | None, valid_idx_cpu: torch.Tensor | None, shifted_len: int
+    prepared,
+    all_attended: bool | None,
+    uniform_causal: bool | None,
+    valid_idx_cpu: torch.Tensor | None,
+    shifted_len: int,
 ) -> None:
     if not isinstance(prepared, dict):
         return
@@ -86,6 +146,10 @@ def _attach_cuda_batch_meta(
         cuda_mask = prepared.get("attention_mask")
         if isinstance(cuda_mask, torch.Tensor) and cuda_mask.is_cuda and not cuda_mask.is_inference():
             setattr(cuda_mask, ALL_ATTENDED_MEMO_ATTR, (cuda_mask._version, all_attended))
+    if uniform_causal is not None:
+        cuda_ids = prepared.get("input_ids")
+        if isinstance(cuda_ids, torch.Tensor) and cuda_ids.is_cuda and not cuda_ids.is_inference():
+            setattr(cuda_ids, _UNIFORM_CAUSAL_MEMO_ATTR, (cuda_ids._version, uniform_causal))
     if valid_idx_cpu is not None:
         cuda_labels = prepared.get("labels")
         if isinstance(cuda_labels, torch.Tensor) and cuda_labels.is_cuda and not cuda_labels.is_inference():
@@ -109,9 +173,9 @@ class _CpuMetaDataLoader:
 
     def __iter__(self):
         for batch in self._loader:
-            all_attended, valid_idx_cpu, shifted_len = _extract_cpu_batch_meta(batch)
+            all_attended, uniform_causal, valid_idx_cpu, shifted_len = _extract_cpu_batch_meta(batch)
             cuda_batch = send_to_device(batch, self._target_device, non_blocking=self._non_blocking)
-            _attach_cuda_batch_meta(cuda_batch, all_attended, valid_idx_cpu, shifted_len)
+            _attach_cuda_batch_meta(cuda_batch, all_attended, uniform_causal, valid_idx_cpu, shifted_len)
             yield cuda_batch
 
     def __len__(self):
@@ -345,9 +409,9 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             )
 
     def _prepare_inputs(self, inputs):
-        all_attended, valid_idx_cpu, shifted_len = _extract_cpu_batch_meta(inputs)
+        all_attended, uniform_causal, valid_idx_cpu, shifted_len = _extract_cpu_batch_meta(inputs)
         prepared = super()._prepare_inputs(inputs)
-        _attach_cuda_batch_meta(prepared, all_attended, valid_idx_cpu, shifted_len)
+        _attach_cuda_batch_meta(prepared, all_attended, uniform_causal, valid_idx_cpu, shifted_len)
         return prepared
 
     def _install_adaptive_single_gpu_gc(self) -> None:
@@ -478,6 +542,13 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
     def _compute_fused_head_loss(self, model, inputs, labels, num_items_in_batch):
         backbone, head, transform = self._resolve_fused_head_spec(model)
         backbone_inputs = {k: v for k, v in inputs.items() if k not in ("labels", "num_items_in_batch")}
+        if getattr(backbone.forward, NO_SYNTH_POS_SYNC_ATTR, False):
+            input_ids = backbone_inputs.get("input_ids")
+            if isinstance(input_ids, torch.Tensor):
+                uc_memo = getattr(input_ids, _UNIFORM_CAUSAL_MEMO_ATTR, None)
+                if uc_memo is not None and uc_memo[0] == input_ids._version and uc_memo[1]:
+                    for key in _REDUNDANT_UNIFORM_CAUSAL_KEYS:
+                        backbone_inputs.pop(key, None)
         runner = getattr(self, "_cuda_graph_runner", None)
         hidden: torch.Tensor | None = None
         all_attended = False

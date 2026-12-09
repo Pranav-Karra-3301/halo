@@ -40,7 +40,7 @@ class _CapturedBackbone:
     static_input_ids: torch.Tensor
     static_hidden: torch.Tensor
     static_grad_hidden: torch.Tensor
-    static_param_grads: tuple[torch.Tensor, ...]
+    static_param_grads: tuple[torch.Tensor | None, ...]
     fwd_graph: torch.cuda.CUDAGraph
     bwd_graph: torch.cuda.CUDAGraph
     pool: object
@@ -54,6 +54,9 @@ class _GraphedBackboneFn(torch.autograd.Function):
         input_ids: torch.Tensor,
         *trainable_params: torch.Tensor,
     ) -> torch.Tensor:
+        for p, g in zip(trainable_params, captured.static_param_grads, strict=True):
+            if g is not None and p.grad is g:
+                p.grad = g.clone()
         captured.static_input_ids.copy_(input_ids)
         captured.fwd_graph.replay()
         ctx.captured = captured
@@ -62,7 +65,8 @@ class _GraphedBackboneFn(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_hidden: torch.Tensor):
         captured: _CapturedBackbone = ctx.captured
-        captured.static_grad_hidden.copy_(grad_hidden)
+        if grad_hidden.data_ptr() != captured.static_grad_hidden.data_ptr():
+            captured.static_grad_hidden.copy_(grad_hidden)
         captured.bwd_graph.replay()
         return (None, None, *captured.static_param_grads)
 
@@ -185,9 +189,14 @@ class BackboneCudaGraphRunner:
                     with autocast_factory():
                         warm_hidden = backbone(**kw).last_hidden_state
                     warm_grad = torch.zeros_like(warm_hidden)
-                    warm_param_grads = torch.autograd.grad((warm_hidden,), trainable, (warm_grad,))
+                    warm_param_grads = torch.autograd.grad(
+                        (warm_hidden,), trainable, (warm_grad,), allow_unused=True
+                    )
                     del warm_hidden, warm_grad, warm_param_grads
                 capture_stream.synchronize()
+                # Release warmup activations from the default pool before graph capture reserves its private pool.
+                gc.collect()
+                torch.cuda.empty_cache()
 
                 pool = torch.cuda.graph_pool_handle()
                 # Verify allocator/driver graph capture with a 1-op probe before touching CUDA RNG state.
@@ -203,7 +212,9 @@ class BackboneCudaGraphRunner:
                 static_grad_hidden = torch.zeros_like(static_hidden)
                 bwd_graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(bwd_graph, pool=pool, stream=capture_stream):
-                    static_param_grads = torch.autograd.grad((static_hidden,), trainable, (static_grad_hidden,))
+                    static_param_grads = torch.autograd.grad(
+                        (static_hidden,), trainable, (static_grad_hidden,), allow_unused=True
+                    )
 
             torch.cuda.current_stream(device).wait_stream(capture_stream)
             captured = _CapturedBackbone(
@@ -213,7 +224,7 @@ class BackboneCudaGraphRunner:
                 static_input_ids=static_input_ids,
                 static_hidden=static_hidden.detach(),
                 static_grad_hidden=static_grad_hidden,
-                static_param_grads=tuple(g.detach() for g in static_param_grads),
+                static_param_grads=tuple(g.detach() if g is not None else None for g in static_param_grads),
                 fwd_graph=fwd_graph,
                 bwd_graph=bwd_graph,
                 pool=pool,
