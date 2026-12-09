@@ -10,6 +10,7 @@ from halo.callbacks.gradient_checkpointing_plan import AdaptiveSingleGpuCheckpoi
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
 from halo.models.cuda_graph_backbone import (
     BackboneCudaGraphRunner,
+    _has_active_dropout,
     _has_blocking_hooks,
     _has_checkpointed_layer,
     _is_eligible_backbone_inputs,
@@ -124,6 +125,17 @@ def test_cuda_graph_runner_guards():
     h_other = backbone.layers[0].register_forward_hook(lambda m, i, o: o)
     assert _has_blocking_hooks(backbone)
     h_other.remove()
+
+    # Active training-mode dropout disables CUDA graph capture; p=0 or eval dropout is allowed.
+    assert not _has_active_dropout(backbone)
+    backbone.drop = nn.Dropout(p=0.05)
+    backbone.train()
+    assert _has_active_dropout(backbone)
+    backbone.eval()
+    assert not _has_active_dropout(backbone)
+    backbone.train()
+    backbone.drop = nn.Dropout(p=0.0)
+    assert not _has_active_dropout(backbone)
 
     # CPU input_ids, position_ids, use_cache=True, and non-all-attended masks are rejected.
     cpu_ids = torch.zeros((1, 8), dtype=torch.long)

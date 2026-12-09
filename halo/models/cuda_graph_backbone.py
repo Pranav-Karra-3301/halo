@@ -81,6 +81,22 @@ def _has_checkpointed_layer(backbone: nn.Module) -> bool:
 _ALLOWED_EMBED_HOOK_NAMES = frozenset({"make_inputs_require_grad", "make_inputs_require_grads"})
 
 
+def _has_active_dropout(backbone: nn.Module) -> bool:
+    """True when any training-mode dropout is active inside ``backbone``.
+
+    PyTorch's ``CUDAGeneratorImpl`` can be left in an unrecoverable capture state if any CUDA graph capture fails
+    after an RNG op registers the default generator, so skip capture while active dropout is present.
+    """
+    for module in backbone.modules():
+        if not module.training:
+            continue
+        if isinstance(module, nn.Dropout) and module.p > 0.0:
+            return True
+        if getattr(module, "attention_dropout", 0.0) > 0.0:
+            return True
+    return False
+
+
 def _has_blocking_hooks(backbone: nn.Module) -> bool:
     """Allow PEFT/Transformers ``make_inputs_require_grad[s]`` hooks on the input embedding; reject any other hook."""
     embed = getattr(backbone, "embed_tokens", None)
@@ -156,7 +172,7 @@ class BackboneCudaGraphRunner:
         ):
             self._disabled_keys.add(key)
             return None
-        if _has_blocking_hooks(backbone):
+        if _has_blocking_hooks(backbone) or _has_active_dropout(backbone):
             self._disabled_keys.add(key)
             return None
 
