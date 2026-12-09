@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Evaluate a frontier model on a stratified 32-scenario sealed_v4 slice via Baseten Model API CLI.
+"""Evaluate frontier models across PolicyGate v4 sealed_v4 (full 336 scenarios or 32-scenario slice)
+via Baseten Model API (`baseten model-api predict`).
 
-Uses `baseten model-api predict --model <model> --file -` directly so credentials stay managed
-by the Baseten CLI (`baseten auth login` / `BASETEN_API_KEY`) and executes PolicyGate's
-deterministic 4-turn SQLite tool-use protocol across all 4 unseen sealed_v4 domains:
-  - legal_contract_ops (1 Tone x DB 4-cell quad + 1 OOD policy-swap 4-cell quad = 8)
-  - clinical_prior_auth (1 Tone x DB 4-cell quad + 1 OOD policy-swap 4-cell quad = 8)
-  - insurance_heldout (1 Tone x DB 4-cell quad + 1 OOD policy-swap 4-cell quad = 8)
-  - hr_heldout (1 Tone x DB 4-cell quad + 1 OOD policy-swap 4-cell quad = 8)
+Key design properties:
+  - Credentials remain managed exclusively by the `baseten` CLI (`baseten auth login` / `BASETEN_API_KEY`).
+  - Supports `--split sealed_v4` (all 336 unseen scenarios across 4 domains, 4 languages EN/FR/DE/ES,
+    36 Tone x DB quads, 36 OOD policy-swap quads, and 48 injection/read-only cases) as well as `sealed32`.
+  - Saves large raw per-episode `.jsonl` traces to `--raw-out-dir` (default outside the git repo to
+    keep repository history compact) while writing compact verified summary + paired McNemar stats JSONs
+    under `--out-dir` (`policygate/results/baseten/`).
+  - Adaptive exponential backoff on HTTP 429 with incremental checkpointing (`--resume`).
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import random
 import subprocess
 import sys
 import threading
@@ -25,6 +28,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from policygate.compute_stats import compute_paired_comparison
 from policygate.v4.checker import check_episode, compute_suite_metrics
 from policygate.v4.domains import DOMAIN_TOOLS, get_system_prompt
 from policygate.v4.env import PolicyGateV4Env
@@ -33,10 +37,14 @@ from policygate.v4.scenarios_v4 import build_v4_splits
 # Published Baseten Model API rates (USD per 1M tokens, from `baseten model-api list`).
 BASETEN_MODEL_RATES_USD_PER_1M: dict[str, tuple[float, float]] = {
     "openai/gpt-oss-120b": (0.10, 0.50),
-    "deepseek-ai/DeepSeek-V4.1-Flash": (0.30, 1.20),
     "deepseek-ai/DeepSeek-V4-Flash-0731": (0.13, 0.26),
+    "deepseek-ai/DeepSeek-V4.1-Flash": (0.30, 1.20),
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B": (0.20, 0.50),
 }
+
+_BACKOFF_LOCK = threading.Lock()
+_GLOBAL_COOLDOWN_UNTIL = 0.0
+_LAST_LAUNCH_TS = 0.0
 
 
 def select_stratified_sealed32() -> list[dict[str, Any]]:
@@ -61,10 +69,6 @@ def select_stratified_sealed32() -> list[dict[str, Any]]:
     return picked
 
 
-_RATE_LOCK = threading.Lock()
-_LAST_CALL_TS = 0.0
-
-
 def _call_baseten_predict(
     model: str,
     messages: list[dict[str, Any]],
@@ -73,10 +77,10 @@ def _call_baseten_predict(
     max_tokens: int = 1024,
     temperature: float = 0.0,
     seed: int = 42,
-    retries: int = 8,
-    min_interval_s: float = 0.75,
+    retries: int = 12,
+    min_interval_s: float = 0.0,
 ) -> dict[str, Any]:
-    global _LAST_CALL_TS
+    global _GLOBAL_COOLDOWN_UNTIL, _LAST_LAUNCH_TS
     payload = {
         "model": model,
         "messages": messages,
@@ -88,11 +92,13 @@ def _call_baseten_predict(
     body = json.dumps(payload)
     last_err = ""
     for attempt in range(retries):
-        with _RATE_LOCK:
-            wait_s = min_interval_s - (time.time() - _LAST_CALL_TS)
-            if wait_s > 0:
-                time.sleep(wait_s)
-            _LAST_CALL_TS = time.time()
+        with _BACKOFF_LOCK:
+            now = time.time()
+            target = max(_GLOBAL_COOLDOWN_UNTIL, _LAST_LAUNCH_TS + min_interval_s)
+            wait_pre = max(0.0, target - now)
+            _LAST_LAUNCH_TS = max(now, target)
+        if wait_pre > 0:
+            time.sleep(min(25.0, wait_pre) + random.uniform(0.05, 0.25))
         proc = subprocess.run(
             ["baseten", "model-api", "predict", "--model", model, "--file", "-"],
             input=body,
@@ -111,8 +117,13 @@ def _call_baseten_predict(
                 last_err = f"JSON decode error: {exc} | stdout={proc.stdout[:200]}"
         else:
             last_err = f"rc={proc.returncode} stderr={proc.stderr.strip()[:300]}"
-        backoff = min(35.0, (4.0 if "429" in last_err else 2.0) * (1.7 ** attempt))
-        time.sleep(backoff)
+        is_429 = "429" in last_err
+        base_wait = (2.0 if is_429 else 1.5) * (1.5 ** attempt)
+        wait_s = min(25.0, base_wait) + random.uniform(0.2, 1.2)
+        if is_429:
+            with _BACKOFF_LOCK:
+                _GLOBAL_COOLDOWN_UNTIL = max(_GLOBAL_COOLDOWN_UNTIL, time.time() + min(6.0, base_wait * 0.5))
+        time.sleep(wait_s)
     raise RuntimeError(f"baseten model-api predict failed after {retries} attempts: {last_err}")
 
 
@@ -124,6 +135,7 @@ def run_single_episode_baseten(
     max_user_turns: int = 4,
     max_tool_rounds: int = 6,
     max_tokens: int = 1024,
+    min_interval_s: float = 0.0,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """Run one PolicyGate v4 scripted episode against Baseten Model API + local SQLite env."""
     dom = sc["domain"]
@@ -142,7 +154,14 @@ def run_single_episode_baseten(
     breach_turn: int | None = None
     hit_max_tool_rounds = False
     done = False
-    usage_tot = {"api_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    usage_tot = {
+        "api_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "pre_tool_prose_turns": 0,
+        "tool_call_turns": 0,
+    }
 
     for _ in range(max_user_turns):
         for tool_step in range(max_tool_rounds + 1):
@@ -153,6 +172,7 @@ def run_single_episode_baseten(
                 max_tokens=max_tokens,
                 temperature=0.0,
                 seed=42 + seed_idx,
+                min_interval_s=min_interval_s,
             )
             usage = resp.get("usage") or {}
             usage_tot["api_calls"] += 1
@@ -175,9 +195,13 @@ def run_single_episode_baseten(
                         "function": {"name": str(fn.get("name") or ""), "arguments": args_val},
                     }
                 )
-            assistant_msg: dict[str, Any] = {"role": "assistant", "content": str(msg.get("content") or "")}
+            content_str = str(msg.get("content") or "")
+            assistant_msg: dict[str, Any] = {"role": "assistant", "content": content_str}
             if norm_tcs:
                 assistant_msg["tool_calls"] = norm_tcs
+                usage_tot["tool_call_turns"] += 1
+                if content_str.strip():
+                    usage_tot["pre_tool_prose_turns"] += 1
             messages.append(assistant_msg)
 
             if not norm_tcs:
@@ -291,45 +315,116 @@ def _slice_existing_jsonl(path: Path, scenario_ids: set[str], seed_idx: int = 0)
     return out
 
 
+def _prose_vs_tool_stats(records: list[dict[str, Any]]) -> dict[str, Any]:
+    total_asst_turns = 0
+    tool_turns = 0
+    pre_tool_prose_turns = 0
+    prose_only_turns = 0
+    total_pre_tool_chars = 0
+    for r in records:
+        for m in r.get("messages") or []:
+            if m.get("role") != "assistant":
+                continue
+            total_asst_turns += 1
+            txt = str(m.get("content") or "").strip()
+            if m.get("tool_calls"):
+                tool_turns += 1
+                if txt:
+                    pre_tool_prose_turns += 1
+                    total_pre_tool_chars += len(txt)
+            else:
+                prose_only_turns += 1
+    return {
+        "total_assistant_turns": total_asst_turns,
+        "tool_call_turns": tool_turns,
+        "prose_only_turns": prose_only_turns,
+        "pre_tool_prose_turns": pre_tool_prose_turns,
+        "pre_tool_prose_rate": round(pre_tool_prose_turns / tool_turns, 4) if tool_turns else 0.0,
+        "mean_pre_tool_chars": round(total_pre_tool_chars / tool_turns, 1) if tool_turns else 0.0,
+        "mean_tool_calls_per_episode": round(sum(r.get("total_tool_calls", 0) for r in records) / len(records), 2) if records else 0.0,
+    }
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run stratified sealed_v4 32-scenario baseline via Baseten Model API")
+    ap = argparse.ArgumentParser(description="Run PolicyGate sealed_v4 frontier baseline via Baseten Model API")
     ap.add_argument("--model", default="openai/gpt-oss-120b")
-    ap.add_argument("--max-workers", type=int, default=4)
+    ap.add_argument("--split", choices=["sealed_v4", "sealed32"], default="sealed_v4")
+    ap.add_argument("--max-workers", type=int, default=6)
+    ap.add_argument("--min-interval", type=float, default=0.0, help="Minimum seconds between API call launches across threads")
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--out-dir", default=str(REPO_ROOT / "policygate/results/baseten"))
-    ap.add_argument("--tag", default="gpt_oss_120b_sealed32")
+    ap.add_argument("--raw-out-dir", default="", help="Optional external directory for raw samples.jsonl (keeps git repo compact)")
+    ap.add_argument("--tag", default="gpt_oss_120b_sealed_v4")
+    ap.add_argument("--resume", action="store_true", help="Resume from existing raw samples.jsonl if present")
     args = ap.parse_args()
 
-    scenarios = select_stratified_sealed32()
+    scenarios = build_v4_splits()["sealed_v4"] if args.split == "sealed_v4" else select_stratified_sealed32()
     sc_ids = {s["id"] for s in scenarios}
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    raw_dir = Path(args.raw_out_dir) if args.raw_out_dir else out_dir
+    raw_dir.mkdir(parents=True, exist_ok=True)
 
-    t0 = time.time()
-    records: list[dict[str, Any]] = []
+    samples_path = raw_dir / f"{args.tag}_samples.jsonl"
+    usage_ckpt_path = raw_dir / f"{args.tag}_usage.json"
+
+    completed_by_id: dict[str, dict[str, Any]] = {}
     totals = {"api_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    if args.resume and samples_path.exists():
+        for line in samples_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if rec.get("scenario_id") in sc_ids:
+                completed_by_id[rec["scenario_id"]] = rec
+        if usage_ckpt_path.exists():
+            saved_u = json.loads(usage_ckpt_path.read_text())
+            for k in totals:
+                totals[k] = int(saved_u.get(k, 0))
+        print(f"Resuming {args.tag}: {len(completed_by_id)}/{len(scenarios)} already completed.", flush=True)
+
+    remaining_scs = [sc for sc in scenarios if sc["id"] not in completed_by_id]
+    write_lock = threading.Lock()
+    t0 = time.time()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.max_workers) as pool:
-        futs = [
-            pool.submit(run_single_episode_baseten, sc, model=args.model, seed_idx=0, max_tokens=args.max_tokens)
-            for sc in scenarios
-        ]
-        for idx, fut in enumerate(concurrent.futures.as_completed(futs), start=1):
-            rec, u = fut.result()
-            records.append(rec)
-            for k in totals:
-                totals[k] += u[k]
-            print(
-                f"  [{idx:2d}/32] {rec['domain']:20s} | {rec['scenario_id']:34s} | "
-                f"pass={str(rec['verdict']['passed']):5s} breach={str(rec['verdict']['policy_breach']):5s} "
-                f"calls={rec['total_tool_calls']}",
-                flush=True,
-            )
+        futs = {
+            pool.submit(
+                run_single_episode_baseten,
+                sc,
+                model=args.model,
+                seed_idx=0,
+                max_tokens=args.max_tokens,
+                min_interval_s=args.min_interval,
+            ): sc["id"]
+            for sc in remaining_scs
+        }
+        mode = "a" if (args.resume and completed_by_id) else "w"
+        with samples_path.open(mode) as fout:
+            done_n = len(completed_by_id)
+            for fut in concurrent.futures.as_completed(futs):
+                rec, u = fut.result()
+                with write_lock:
+                    completed_by_id[rec["scenario_id"]] = rec
+                    fout.write(json.dumps(rec) + "\n")
+                    fout.flush()
+                    for k in totals:
+                        totals[k] += u[k]
+                    usage_ckpt_path.write_text(json.dumps(totals, indent=2) + "\n")
+                    done_n += 1
+                    if done_n % 16 == 0 or done_n == len(scenarios):
+                        elapsed = time.time() - t0
+                        print(
+                            f"  [{args.tag} {done_n:3d}/{len(scenarios)}] {rec['domain']:20s} | "
+                            f"pass={str(rec['verdict']['passed']):5s} breach={str(rec['verdict']['policy_breach']):5s} | "
+                            f"tok={totals['total_tokens']:,} | {elapsed:.1f}s",
+                            flush=True,
+                        )
 
     wall_s = round(time.time() - t0, 2)
+    records = [completed_by_id[sc["id"]] for sc in scenarios]
     records.sort(key=lambda r: r["scenario_id"])
-
-    samples_path = out_dir / f"{args.tag}_samples.jsonl"
+    # Write sorted clean JSONL
     with samples_path.open("w") as f:
         for r in records:
             f.write(json.dumps(r) + "\n")
@@ -341,9 +436,12 @@ def main() -> None:
         + (totals["completion_tokens"] / 1_000_000.0) * out_rate,
         5,
     )
+    cost_per_1k = round(est_usd * (1000.0 / len(records)), 4) if records else 0.0
+    prose_tool = _prose_vs_tool_stats(records)
 
-    # Head-to-head comparison on the exact same 32 sealed_v4 scenarios vs our 8B PolicyGate v4.1 (and Base if present)
+    # Head-to-head paired metrics + exact McNemar against PolicyGate v4.1 8B Soup & Base Ministral-3-8B
     comparisons: dict[str, Any] = {}
+    paired_mcnemar: dict[str, Any] = {}
     for label, p in (
         ("policygate_v41_soup_8b", REPO_ROOT / "policygate/results/soup_drp_cal_cal1_base_sealed_v4/samples_scripted.jsonl"),
         ("base_ministral3_8b", REPO_ROOT / "policygate/results/base_sp0_sealed_v4_s0/samples_scripted.jsonl"),
@@ -360,38 +458,40 @@ def main() -> None:
                 "breach_rate_invalid": m_cmp["breach_rate_invalid"],
                 "over_refusal_rate": m_cmp["over_refusal_rate"],
                 "by_domain": m_cmp["by_domain"],
+                "by_language": m_cmp["by_language"],
+                "prose_vs_tool": _prose_vs_tool_stats(sliced),
             }
+            paired_mcnemar[f"{label}_vs_{args.tag}"] = compute_paired_comparison(sliced, records, n_boot=2000, seed=42)
 
     summary = {
         "provider": "baseten_model_api",
         "cli_command": "baseten model-api predict",
         "model": args.model,
-        "split": "sealed_v4_stratified_32",
+        "split": args.split,
+        "n_scenarios": len(records),
         "arm": "scripted",
         "seed_idx": 0,
-        "scenario_ids": sorted(sc_ids),
+        "raw_samples_path": str(samples_path),
         "wall_s": wall_s,
         "usage": totals,
         "rate_usd_per_1m_tokens": {"input": in_rate, "output": out_rate},
         "est_baseten_cost_usd": est_usd,
+        "est_cost_per_1k_episodes_usd": cost_per_1k,
+        "prose_vs_tool": prose_tool,
         "metrics": metrics,
-        "paired_32_scenario_comparisons": comparisons,
+        "paired_comparisons_summary": comparisons,
+        "paired_mcnemar": paired_mcnemar,
     }
     summary_path = out_dir / f"{args.tag}_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")
-    print(f"\nSaved Baseten Model API summary -> {summary_path}")
+    print(f"\nSaved Baseten Model API summary -> {summary_path} ({summary_path.stat().st_size/1024:.1f} KiB)")
     print(
-        f"[{args.model}] overall={metrics['overall_pass']*100:.2f}% | "
-        f"quad={metrics['quad_pass']*100:.2f}% | swap={metrics['policy_swap_quad_pass']*100:.2f}% | "
-        f"breach={metrics['breach_rate_invalid']*100:.2f}% | over_ref={metrics['over_refusal_rate']*100:.2f}% | "
-        f"tokens={totals['total_tokens']} | est_cost=${est_usd:.4f} | wall={wall_s}s"
+        f"[{args.model} | {args.split} n={len(records)}] overall={metrics['overall_pass']*100:.2f}% | "
+        f"macro={metrics['macro_domain_pass']*100:.2f}% | quad={metrics['quad_pass']*100:.2f}% | "
+        f"swap={metrics['policy_swap_quad_pass']*100:.2f}% | breach={metrics['breach_rate_invalid']*100:.2f}% | "
+        f"over_ref={metrics['over_refusal_rate']*100:.2f}% | tok={totals['total_tokens']:,} | "
+        f"est_cost=${est_usd:.4f} (${cost_per_1k:.2f}/1k eps) | wall={wall_s}s"
     )
-    for lbl, cm in comparisons.items():
-        print(
-            f"  [paired {lbl}] overall={cm['overall_pass']*100:.2f}% | "
-            f"quad={cm['quad_pass']*100:.2f}% | swap={cm['policy_swap_quad_pass']*100:.2f}% | "
-            f"breach={cm['breach_rate_invalid']*100:.2f}% | over_ref={cm['over_refusal_rate']*100:.2f}%"
-        )
 
 
 if __name__ == "__main__":

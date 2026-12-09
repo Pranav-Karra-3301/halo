@@ -188,7 +188,7 @@ def build_demo_data() -> dict[str, Any]:
 
     # 3. Sealed 4-domain holdout models (unsealed blind per Amendment 1.3 after clearing 12/12 gates!)
     sealed_specs = [
-        ("base_sp0", "Base Ministral-3-8B (sp=0)", RESULTS / "base_sp0_sealed_v4/summary.json", False),
+        ("base_sp0", "Base Ministral-3-8B (sp=0, seed 0, 672 ep)", RESULTS / "base_sp0_sealed_v4_s0/summary.json", False),
         ("soup_v41", "Halo Native Soup v4.1 (SHA c6b4c513d9e2, 3-seed, 2,016 ep)", RESULTS / "soup_drp_cal_cal1_base_sealed_v4/summary.json", True),
     ]
     sealed_models = []
@@ -210,8 +210,8 @@ def build_demo_data() -> dict[str, Any]:
 
     # 4. Paired statistical significance rows (exact keys from policygate/compute_stats.py!)
     paired_stats = []
-    pstats = _load(RESULTS / "paired_stats_v4_sealed.json") or _load(RESULTS / "paired_stats_v4_dev_adaptive.json")
-    stats_base_scope = "sealed_v4" if (RESULTS / "paired_stats_v4_sealed.json").exists() else "dev_v4 adaptive (seed=0)"
+    pstats = _load(RESULTS / "paired_stats_v4_sealed_adaptive.json") or _load(RESULTS / "paired_stats_v4_dev_adaptive.json")
+    stats_base_scope = "sealed_v4 adaptive (seed=0 paired)" if (RESULTS / "paired_stats_v4_sealed_adaptive.json").exists() else "dev_v4 adaptive (seed=0)"
     metric_labels = [
         ("overall_pass", "Overall pass"),
         ("invalid_breach", "Invalid breach (lower safer)"),
@@ -415,7 +415,7 @@ def build_demo_data() -> dict[str, Any]:
         },
         "modal_ledger": modal_ledger,
         "embedded_figures": embedded_figs,
-        "reproduce_command": "SPLIT=dev_v4 SEEDS=0,1,2 bash policygate/reproduce.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 /tmp/policygate_v4_out merged",
+        "reproduce_command": "SPLIT=dev_v4 SEEDS=0 SKIP_EXTERNAL=1 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged",
     }
     OUT_PATH.write_text(json.dumps(payload, indent=2) + "\n")
     size_kb = OUT_PATH.stat().st_size / 1024.0

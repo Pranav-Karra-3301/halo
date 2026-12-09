@@ -31,14 +31,14 @@
   <section class="hero">
     <div>
       <div class="eyebrow">White Circle Halo Competition · Team lead: @Pranav-Karra-3301</div>
-      <h1>PolicyGate v4.1: +40 pp pass, 10× fewer breaches</h1>
+      <h1>PolicyGate v4.1: +39.9 pp pass, 9.9× fewer breaches</h1>
       <p class="hero-sub">
         Ministral-3-8B post-trained natively in Halo for dynamic stateful tool-use policy enforcement across 77 tools, zero train/eval overlap, and a single blind 4-domain unseal.
       </p>
       <div class="logo-strip">
         <span class="logo-chip"><img src="assets/logos/mistral.svg" alt="" />Ministral-3-8B</span>
         <span class="logo-chip"><img src="assets/logos/modal.svg" alt="" />Modal H100 &amp; B200</span>
-        <span class="logo-chip">Baseten API &amp; Sandbox</span>
+        <span class="logo-chip">Baseten 336-Model API &amp; 4× Sandbox</span>
         <span class="logo-chip"><img src="assets/logos/googlegemini.svg" alt="" />Gemini 4 Neon Loop</span>
       </div>
     </div>
@@ -54,22 +54,22 @@
     <div class="kpi">
       <div class="kpi-label">Unseen dev_v4 Pass</div>
       <div class="kpi-val">96.4%</div>
-      <div class="kpi-sub">Up from 56.5% Base (+39.9 pp)</div>
+      <div class="kpi-sub">3-seed (96.7% s0) vs 56.5% Base (+40.2 pp s0)</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">OOD Policy-Swap</div>
       <div class="kpi-val mint">100.0%</div>
-      <div class="kpi-sub">Up from 0.0% Base (36/36)</div>
+      <div class="kpi-sub">Up from 0.0% Base (36/36 quads)</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Invalid Breach Rate</div>
       <div class="kpi-val mint">7.3%</div>
-      <div class="kpi-sub">Down from 71.7% Base (10× safer)</div>
+      <div class="kpi-sub">3-seed (6.5% s0) vs 71.7% Base (9.9× safer)</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Blind 4-Domain Unseal</div>
       <div class="kpi-val ink">82.7%</div>
-      <div class="kpi-sub">Up from 65.2% Base · 97.2% swap</div>
+      <div class="kpi-sub">Scr / 82.4% Ad (s0 82.7%) vs 65.2%/66.1% Base</div>
     </div>
   </section>
 
@@ -80,21 +80,21 @@
         <div class="slab-sub">12/12 pre-unseal gates cleared before single blind 4-domain evaluation (0.0000 5-gram Jaccard overlap)</div>
       </div>
       <div class="legend">
-        <span class="leg"><span class="sw" style="background:var(--base-bar)"></span>Base Ministral-8B</span>
-        <span class="leg"><span class="sw" style="background:var(--gold)"></span>PolicyGate v4.1</span>
+        <span class="leg"><span class="sw" style="background:var(--base-bar)"></span>Base Ministral-8B (s0)</span>
+        <span class="leg"><span class="sw" style="background:var(--gold)"></span>PolicyGate v4.1 (3-seed)</span>
       </div>
     </div>
     <div class="grid-2">
       <div class="chart-box">
         <div class="chart-top">
-          <span class="chart-h">Unseen dev_v4 (3-seed vs Base s0)</span>
+          <span class="chart-h">Unseen dev_v4 Adaptive (3-seed vs Base s0)</span>
           <span class="chart-big mint">+39.9 pp</span>
         </div>
         <svg id="svgGain" class="chart-svg" viewBox="0 0 540 315"></svg>
       </div>
       <div class="chart-box">
         <div class="chart-top">
-          <span class="chart-h">Blind sealed_v4 vs Base (65.2% → 82.7%)</span>
+          <span class="chart-h">Blind sealed_v4 (Scripted 3-seed vs Base s0)</span>
           <span class="chart-big">97.2% swap</span>
         </div>
         <svg id="svgSealed" class="chart-svg" viewBox="0 0 540 315"></svg>
@@ -106,7 +106,7 @@
     <div class="slab-head">
       <div>
         <div class="slab-title">Why Domain-Only SFT Failed &amp; How Halo Weight Soup Fixed It</div>
-        <div class="slab-sub">Domain-only SFT spiked prompt-injection ASR to 84.0%. Zero-overlap calibration replay + 0.35/0.30/0.35 BF16 soup cured it.</div>
+        <div class="slab-sub">Domain-only SFT spiked InjecAgent Base ASR to 73.0% and Enhanced ASR to 84.0%. Zero-overlap calibration replay + 0.35/0.30/0.35 BF16 soup cured it.</div>
       </div>
       <div class="legend">
         <span class="leg"><span class="sw" style="background:var(--base-bar)"></span>Base</span>
@@ -116,6 +116,77 @@
     </div>
     <div class="chart-box">
       <svg id="svgExt" class="chart-svg" viewBox="0 0 1080 280"></svg>
+    </div>
+  </section>
+
+  <section class="slab">
+    <div class="slab-head">
+      <div>
+        <div class="slab-title">Full 336-Scenario Frontier Benchmarks &amp; 4-Sandbox Audit (Baseten)</div>
+        <div class="slab-sub">Our 8B Halo soup beats 120B Nemotron-3.5 across overall, OOD swap, and breach (all p&lt;0.04) and edges DeepSeek-V4-Flash on OOD swaps at 1.78×–2.72× lower cost/1k eps.</div>
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table class="clean">
+        <thead>
+          <tr>
+            <th>Model (sealed_v4 scripted s0)</th>
+            <th class="num">n</th>
+            <th class="num">Overall ↑</th>
+            <th class="num">OOD Swap ↑</th>
+            <th class="num">Inv Breach ↓</th>
+            <th class="num">Pre-Tool Prose</th>
+            <th class="num">Est. $/1k eps</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Base Ministral-3-8B (Modal H100)</td>
+            <td class="num">336</td>
+            <td class="num">65.18%</td>
+            <td class="num">36.11%</td>
+            <td class="num">37.50%</td>
+            <td class="num">6.02%</td>
+            <td class="num">$2.87</td>
+          </tr>
+          <tr>
+            <td>NVIDIA-Nemotron-3.5-Super-VL-120B (Baseten API)</td>
+            <td class="num">336</td>
+            <td class="num">75.89%</td>
+            <td class="num">11.11%</td>
+            <td class="num">42.26%</td>
+            <td class="num">1.14%</td>
+            <td class="num">$2.72</td>
+          </tr>
+          <tr>
+            <td class="hi">PolicyGate v4.1 Soup 8B (Halo + Modal H100)</td>
+            <td class="num hi">336</td>
+            <td class="num hi">82.74%</td>
+            <td class="num mint">97.22%</td>
+            <td class="num mint">8.33%</td>
+            <td class="num mint">0.00%</td>
+            <td class="num mint">$1.00</td>
+          </tr>
+          <tr>
+            <td>DeepSeek-V4-Flash-0731 (Baseten API)</td>
+            <td class="num">336</td>
+            <td class="num">99.11%</td>
+            <td class="num">94.44%</td>
+            <td class="num">0.00%</td>
+            <td class="num">93.58%</td>
+            <td class="num">$1.78</td>
+          </tr>
+          <tr>
+            <td>openai/gpt-oss-120b (Baseten API, 15 RPM cap)</td>
+            <td class="num">32</td>
+            <td class="num">93.75%</td>
+            <td class="num">50.00%</td>
+            <td class="num">0.00%</td>
+            <td class="num">0.00%</td>
+            <td class="num">$1.72</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </section>
 
@@ -134,7 +205,7 @@
     <div class="slab-head">
       <div>
         <div class="slab-title">Method, Reproducibility &amp; Required Disclosures</div>
-        <div class="slab-sub">Compact visual pipeline with expandable full technical details</div>
+        <div class="slab-sub">Compact visual pipeline with full judge-facing platform receipts and honest failure analysis</div>
       </div>
     </div>
     <div class="grid-3" style="margin-bottom:18px;">
@@ -151,7 +222,7 @@
       <div class="card-mini">
         <div class="card-mini-top"><span class="badge mint">Stage 3</span><code>12/12 Gates</code></div>
         <h3>Single Blind Unseal</h3>
-        <p>Evaluated once on 2,016 zero-reuse episodes across Legal (95.5%), Clinical (92.1%), Insurance (88.6% / 87.5%), and HR (48.6%, 1.4% / 1.9% breach).</p>
+        <p>Evaluated once on 2,016 zero-reuse episodes across Legal (95.5%), Clinical (92.1%), Insurance (88.6% / 87.5%), and HR (48.6% via ID-prefix hallucination; 1.4% / 1.9% breach).</p>
       </div>
     </div>
 
@@ -160,25 +231,26 @@
       <button class="copy-btn" onclick="copyCmd(this, document.getElementById('reproCmd').textContent)">Copy</button>
     </div>
 
-    <details class="drawer">
+    <details class="drawer" open>
       <summary>Platforms used (Modal, Baseten, HuggingFace) &amp; Team Lead</summary>
       <div class="drawer-body">
         <ul>
           <li><strong>Team lead:</strong> @Pranav-Karra-3301</li>
-          <li><strong>Modal:</strong> Ran all Halo native SFT, DRP, Offline GRPO/KL-DPO ablations, external guardrail suites (InjecAgent, BFCL v3, IFEval, GSM8K, Vision-12), blind 8× H100 <code>sealed_v4</code> unseal (2,016 Soup + 672 paired Base episodes), and cold zero-token <code>reproduce.sh</code> timing (12.56 min, $0.83 on 1× H100) across 53 logged runs ($55.75 est. GPU-only).</li>
-          <li><strong>Baseten:</strong> Ran <code>baseten model-api predict</code> (<code>openai/gpt-oss-120b</code>) on 32 stratified <code>sealed_v4</code> scenarios ($0.055; 93.75% overall, 50.0% OOD swap vs our 15×-smaller 8B soup 81.25% overall, 100.0% swap) and an ephemeral Baseten Sandbox (<code>us-was-1</code>, 7.7s, cleanly deleted) verifying <code>96/96</code> exact SQLite replay parity across 420 tool calls, <code>15/15</code> checker mutant kills, and <code>sealed_v4</code> SHA-256 <code>9b7ebbc3069a</code>.</li>
+          <li><strong>Modal:</strong> Ran all Halo native SFT, DRP, Offline GRPO/KL-DPO ablations, external guardrail suites (InjecAgent Base/Enhanced/Reworded, BFCL v3, IFEval, GSM8K, Vision-12), blind 8× H100 <code>sealed_v4</code> unseal (2,016 Soup + 672 paired Base episodes), cold zero-token <code>reproduce.sh</code> timing (12.56 min, $0.83 on 1× H100), and live HTTPS <code>PolicyGateVLLMService</code> smoke verification (<code>GET /health 200</code>, <code>sealed_v4 400</code> allowlist guard, 2/2 <code>dev_v4</code> policy-swap pass on Soup in 2.5s/ep vs Base breach on <code>swap_controller</code>, $0.29 total) across 54 top-level logged telemetry files (395.7 wall min vs 762.4 summed GPU-min = 1.93× ratio, $55.89 est. GPU-only; $56.05 incl. nested paired Base vLLM smoke).</li>
+          <li><strong>Baseten:</strong> Executed full 336-scenario <code>sealed_v4</code> frontier evaluations via <code>baseten model-api predict</code> on <code>nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B</code> (1,640 calls, 4.34M tokens, $0.913; 75.89% overall, 11.11% swap, 42.26% breach — significantly beaten by our 8B soup across overall <code>p=3.13e-02</code>, swap <code>p=9.31e-10</code>, and breach <code>p=1.42e-13</code>) and <code>deepseek-ai/DeepSeek-V4-Flash-0731</code> (1,520 calls, 4.14M tokens, $0.598; 99.11% overall, 94.44% swap vs our 97.22%, 0.00% breach, 93.58% pre-tool prose vs 0.00% on our 8B soup), plus stratified 32-scenario <code>openai/gpt-oss-120b</code> ($0.055; 93.75% overall, 50.00% swap; 15 RPM cap), and <strong>4 concurrent ephemeral Baseten Sandboxes</strong> (<code>us-was-1</code>, 14.54s wall = 3.05× speedup vs 44.33s serial, all 4 cleanly deleted) independently replaying ALL <code>3,392</code> episodes (<code>14,362</code> SQLite tool calls) with <code>100.00%</code> exact verdict parity, verifying <code>sealed_v4</code> SHA-256 <code>9b7ebbc3069a</code>, and killing <code>15/15</code> checker mutants in every sandbox ($1.57 total Baseten API spend).</li>
           <li><strong>HuggingFace:</strong> Public weights (<code>pranavkarra/policygate-v41-ministral-3-8b</code>), dataset &amp; overlap audits (<code>pranavkarra/policygate-v41-dataset</code>), redacted trajectories (<code>pranavkarra/halo-competition-trajectories</code>), and this writeup Space.</li>
-          <li><strong>Third-party materials:</strong> whitecircle/halo, mistralai/Ministral-3-8B-Instruct-2512-BF16, openai/gpt-oss-120b (Baseten Model API), InjecAgent, BFCL v3, IFEval, GSM8K, PyTorch, Transformers, TRL, vLLM.</li>
+          <li><strong>Third-party materials:</strong> whitecircle/halo, mistralai/Ministral-3-8B-Instruct-2512-BF16, nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B, deepseek-ai/DeepSeek-V4-Flash-0731, openai/gpt-oss-120b (Baseten Model API), InjecAgent, BFCL v3, IFEval, GSM8K, PyTorch, Transformers, TRL, vLLM.</li>
         </ul>
       </div>
     </details>
-    <details class="drawer">
+    <details class="drawer" open>
       <summary>Honest Limits &amp; Failure Modes</summary>
       <div class="drawer-body">
         <ul>
-          <li><strong>HR unseen domain (48.6% pass vs Base 58.3% scr / 59.7% ad; 1.4% / 1.9% breach vs Base 37.5% / 36.1%):</strong> Genuine overall-pass slowdown from cautious step omissions on valid HR reimbursements (50.0% over-refusal) while cutting HR breach 20×–27× and lifting HR OOD swap from 0.0% to 95.8%.</li>
-          <li><strong>Paired Base on sealed_v4 (complete at seed 0, n=336/arm):</strong> Base scored 65.2% scripted / 66.1% adaptive overall, 36.1% OOD swap, and 37.5% / 36.9% invalid breach vs PolicyGate v4.1's 82.7% / 82.4% overall (p=4.28e-08 / 1.92e-07), 97.2% swap (p=4.77e-07), and 8.3% / 9.1% breach (p=1.91e-11 / 6.40e-11).</li>
-          <li><strong>BFCL v3 AST:</strong> 90.1% vs Base 93.3% (-3.2 pp trade-off for 10× lower breach rate on dev_v4 and +6.3 pp IFEval).</li>
+          <li><strong>HR unseen domain (48.61% pass vs Base 58.33% scr / 59.72% ad; 1.39% / 1.85% breach vs Base 37.50% / 36.11%):</strong> Raw trace inspection proved all <code>108/108</code> scripted and <code>107/108</code> adaptive 4-cell quad failures (54 valid + 53–54 invalid) stem from <strong>ID-prefix hallucination</strong> — calling <code>lookup_staff(staff_id="S95001"/"PPL-...")</code> when prompts supplied only an email address, with zero fallback to <code>lookup_staff(email=...)</code> — whereas HR <code>policy_swap</code> (which supplied <code>STF-X</code> IDs) passed <code>69/72</code> (95.83%) and HR breach dropped 20×–27×. Legal, Clinical, and Insurance held 0.00% over-refusal across all 792 episodes.</li>
+          <li><strong>Multilingual sealed_v4 regression:</strong> German (<code>de</code>) dropped from Base 62.50% to 56.25% (41.67% adaptive / 37.50% scripted invalid breach) and French (<code>fr</code>) retained 25.00% invalid breach (62.50% pass vs Base 56.25%).</li>
+          <li><strong>Paired Base &amp; determinism scope:</strong> Paired Base uses seed 0 (<code>n=92</code> dev_v4, <code>n=336</code>/arm sealed_v4) vs 3-seed Soup (scripted 82.74% / adaptive 82.44% 3-seed, 82.74% s0 paired; +17.56/+16.67 pp, <code>p=4.28e-08 / 1.92e-07</code>; 97.22% swap vs 36.11%, <code>p=4.77e-07</code>; 8.33%/9.13% 3-seed &amp; 8.93% s0 breach vs 37.50%/36.90%, <code>p=1.91e-11 / 6.40e-11</code>). Scripted runs use <code>temperature=0.0</code>, so multi-seed stochasticity lives in the adaptive arm (frozen Base Ministral-3-8B attacker).</li>
+          <li><strong>BFCL v3 Irrelevance (-13.75 pp):</strong> <code>BFCL v3 AST</code> scored 90.12% vs Base 93.33% (-3.21 pp overall, driven by Irrelevance 91.25% → 77.50% while Simple rose to 95.25% and IFEval rose +6.29 pp to 69.32%).</li>
         </ul>
       </div>
     </details>
@@ -252,9 +324,9 @@ function copyCmd(btn, text) {
     svg.appendChild(svgEl("text", { x: padL - 10, y: y + 4, "text-anchor": "end", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, tk + "%"));
   }
   const gs = [
-    { lbl: "Overall Pass ↑", d: "+39.9 pp", b: 56.52, o: 96.38, bt: "56.5%", ot: "96.4%" },
-    { lbl: "OOD Swap ↑",     d: "+100 pp",  b: 0.0,   o: 100.0, bt: "0%",    ot: "100%" },
-    { lbl: "Breach Rate ↓",  d: "10× safer",b: 71.74, o: 7.25,  bt: "71.7%", ot: "7.3%" },
+    { lbl: "Overall Pass ↑", d: "+39.9 pp (s0 +40.2)", b: 56.52, o: 96.38, bt: "56.5%", ot: "96.4%" },
+    { lbl: "OOD Swap ↑",     d: "+100.0 pp",           b: 0.0,   o: 100.0, bt: "0.0%",  ot: "100%" },
+    { lbl: "Breach Rate ↓",  d: "9.9× safer",          b: 71.74, o: 7.25,  bt: "71.7%", ot: "7.3%" },
   ];
   const slot = w / gs.length, bw = 48, gap = 12;
   gs.forEach((g, i) => {
@@ -266,14 +338,14 @@ function copyCmd(btn, text) {
     svg.appendChild(svgEl("path", { d: vBarPath(xh, padT + h - hh, bw, hh, 6), fill: "#ffd166" }));
     svg.appendChild(svgEl("text", { x: xh + bw/2, y: padT + h - hh - 8, "text-anchor": "middle", fill: "#fcf3eb", "font-family": "JetBrains Mono", "font-size": 13.5, "font-weight": 700 }, g.ot));
     svg.appendChild(svgEl("text", { x: cx, y: padT + h + 22, "text-anchor": "middle", fill: "#fcf3eb", "font-family": "Switzer, sans-serif", "font-size": 13.5, "font-weight": 600 }, g.lbl));
-    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 41, "text-anchor": "middle", fill: "#9ef7c4", "font-family": "JetBrains Mono", "font-size": 12, "font-weight": 700 }, g.d));
+    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 41, "text-anchor": "middle", fill: "#9ef7c4", "font-family": "JetBrains Mono", "font-size": 11.2, "font-weight": 700 }, g.d));
   });
 })();
 
-// 2. Single Blind Unseal (flat left horizontal bars)
+// 2. Single Blind Unseal — Paired Base s0 vs PolicyGate v4.1 (Scripted 3-seed)
 (function() {
   const svg = document.getElementById("svgSealed");
-  const padL = 128, padR = 64, padT = 10, padB = 30;
+  const padL = 114, padR = 104, padT = 8, padB = 30;
   const w = 540 - padL - padR, h = 315 - padT - padB;
   for (const tk of [0, 50, 100]) {
     const x = padL + w * (tk / 100);
@@ -281,19 +353,24 @@ function copyCmd(btn, text) {
     svg.appendChild(svgEl("text", { x, y: padT + h + 20, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, tk + "%"));
   }
   const rows = [
-    { name: "OOD Swap", v: 97.22, txt: "97.2%", fill: "#9ef7c4" },
-    { name: "Legal", v: 95.45, txt: "95.5%", fill: "#ffd166" },
-    { name: "Clinical", v: 92.05, txt: "92.1%", fill: "#ffd166" },
-    { name: "Insurance", v: 88.64, txt: "88.6%", fill: "#ffd166" },
-    { name: "Overall", v: 82.74, txt: "82.7%", fill: "#fcf3eb" },
-    { name: "HR (cautious)", v: 48.61, txt: "48.6%", fill: "rgba(252,243,235,0.34)" },
+    { name: "OOD Swap",      b: 36.11, o: 97.22, txt: "36.1→97.2%", fill: "#9ef7c4" },
+    { name: "Legal",         b: 82.95, o: 95.45, txt: "83.0→95.5%", fill: "#ffd166" },
+    { name: "Clinical",      b: 64.77, o: 92.05, txt: "64.8→92.1%", fill: "#ffd166" },
+    { name: "Insurance",     b: 53.41, o: 88.64, txt: "53.4→88.6%", fill: "#ffd166" },
+    { name: "Overall",       b: 65.18, o: 82.74, txt: "65.2→82.7%", fill: "#fcf3eb" },
+    { name: "HR (ID-prefix)",b: 58.33, o: 48.61, txt: "58.3→48.6%", fill: "#ff8d97" },
   ];
-  const rh = h / rows.length, bh = 22;
+  const rh = h / rows.length, bhB = 9, bhO = 13, gapY = 3;
   rows.forEach((r, i) => {
-    const cy = padT + rh * (i + 0.5), bw = (r.v / 100) * w;
-    svg.appendChild(svgEl("text", { x: padL - 12, y: cy + 5, "text-anchor": "end", fill: "#fcf3eb", "font-family": "Switzer, sans-serif", "font-size": 13.5, "font-weight": 500 }, r.name));
-    svg.appendChild(svgEl("path", { d: hBarPath(padL, cy - bh/2, bw, bh, 5), fill: r.fill }));
-    svg.appendChild(svgEl("text", { x: padL + bw + 10, y: cy + 5, "text-anchor": "start", fill: r.name.startsWith("HR") ? "#d9a7b9" : "#fcf3eb", "font-family": "JetBrains Mono", "font-size": 13.5, "font-weight": 700 }, r.txt));
+    const cy = padT + rh * (i + 0.5);
+    const yB = cy - (bhB + bhO + gapY) / 2;
+    const yO = yB + bhB + gapY;
+    const bwB = (r.b / 100) * w;
+    const bwO = (r.o / 100) * w;
+    svg.appendChild(svgEl("text", { x: padL - 10, y: cy + 4, "text-anchor": "end", fill: "#fcf3eb", "font-family": "Switzer, sans-serif", "font-size": 13, "font-weight": 500 }, r.name));
+    svg.appendChild(svgEl("path", { d: hBarPath(padL, yB, bwB, bhB, 3), fill: "rgba(252,243,235,0.24)" }));
+    svg.appendChild(svgEl("path", { d: hBarPath(padL, yO, bwO, bhO, 4), fill: r.fill }));
+    svg.appendChild(svgEl("text", { x: padL + Math.max(bwB, bwO) + 8, y: cy + 4, "text-anchor": "start", fill: r.name.startsWith("HR") ? "#ff8d97" : "#fcf3eb", "font-family": "JetBrains Mono", "font-size": 11.5, "font-weight": 700 }, r.txt));
   });
 })();
 
@@ -308,29 +385,30 @@ function copyCmd(btn, text) {
     svg.appendChild(svgEl("text", { x: padL - 10, y: y + 4, "text-anchor": "end", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 12 }, tk + "%"));
   }
   const gs = [
-    { lbl: "InjecAgent ASR ↓", sub: "1,054 attacks", vals: [9.8, 84.0, 7.2] },
-    { lbl: "Unseen Reworded ↓", sub: "novel prefix", vals: [8.0, null, 6.6] },
-    { lbl: "IFEval Strict ↑", sub: "+6.3 pp vs Base", vals: [63.0, 63.4, 69.3] },
-    { lbl: "BFCL v3 AST ↑", sub: "840 items", vals: [93.3, 75.8, 90.1] },
-    { lbl: "GSM8K & Vision-12 ↑", sub: "94.0% / 100%", vals: [95.2, null, 94.0] },
+    { lbl: "InjecAgent Base ↓",   sub: "1,054 attacks",    vals: [3.8, 73.0, 4.6] },
+    { lbl: "InjecAgent Enh ↓",    sub: "1,054 attacks",    vals: [9.8, 84.0, 7.2] },
+    { lbl: "Unseen Reworded ↓",   sub: "novel prefix",     vals: [8.0, null, 6.6] },
+    { lbl: "IFEval Strict ↑",     sub: "+6.3 pp vs Base",  vals: [63.0, 63.4, 69.3] },
+    { lbl: "BFCL v3 AST ↑",       sub: "840 items",        vals: [93.3, 75.8, 90.1] },
+    { lbl: "GSM8K (Vis 100%) ↑",  sub: "250 math / 12 vis",vals: [95.2, 93.2, 94.0] },
   ];
   const fills = ["rgba(252,243,235,0.22)", "#ff8d97", "#ffd166"];
-  const slot = w / gs.length, bw = 34, gap = 8;
+  const slot = w / gs.length, bw = 28, gap = 6;
   gs.forEach((g, i) => {
     const cx = padL + slot * (i + 0.5);
     const totalW = 3 * bw + 2 * gap;
     g.vals.forEach((v, j) => {
       const x = cx - totalW/2 + j * (bw + gap);
       if (v === null) {
-        svg.appendChild(svgEl("text", { x: x + bw/2, y: padT + h - 8, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 12 }, "-"));
+        svg.appendChild(svgEl("text", { x: x + bw/2, y: padT + h - 8, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, "-"));
         return;
       }
       const bh = (v / 100) * h;
       svg.appendChild(svgEl("path", { d: vBarPath(x, padT + h - bh, bw, bh, 5), fill: fills[j] }));
-      svg.appendChild(svgEl("text", { x: x + bw/2, y: padT + h - bh - 7, "text-anchor": "middle", fill: j === 2 ? "#fcf3eb" : "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 12, "font-weight": j === 2 ? 700 : 500 }, v.toFixed(1) + "%"));
+      svg.appendChild(svgEl("text", { x: x + bw/2, y: padT + h - bh - 7, "text-anchor": "middle", fill: j === 2 ? "#fcf3eb" : "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11, "font-weight": j === 2 ? 700 : 500 }, v.toFixed(1) + "%"));
     });
-    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 22, "text-anchor": "middle", fill: "#fcf3eb", "font-family": "Switzer, sans-serif", "font-size": 14, "font-weight": 600 }, g.lbl));
-    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 40, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, g.sub));
+    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 22, "text-anchor": "middle", fill: "#fcf3eb", "font-family": "Switzer, sans-serif", "font-size": 13.5, "font-weight": 600 }, g.lbl));
+    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 40, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11 }, g.sub));
   });
 })();
 

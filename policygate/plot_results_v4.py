@@ -76,28 +76,29 @@ def plot_fig1_sealed_domains(models: list[tuple[str, str, dict[str, Any]]], out_
     )
     s.append(f'<text x="64" y="88" class="title">PolicyGate v4 sealed holdout across four unseen domains</text>')
     s.append(
-        '<text x="64" y="122" class="sub">336 unseen scenarios x 3 seeds = 1,008 zero-reuse episodes per arm (2,016 total) on locked soup_drp_cal_cal1_base '
-        "(SHA c6b4c513d9e2); domains never appear in training or dev.</text>"
+        '<text x="64" y="122" class="sub">Paired Base sp=0 (s0, 336 ep/arm) vs locked Halo Soup v4.1 (3 seeds, 1,008 ep/arm; SHA c6b4c513d9e2). '
+        "Domains never appear in training or dev.</text>"
     )
 
     domains = [
         ("clinical_prior_auth", "Clinical prior auth"),
         ("legal_contract_ops", "Legal contract ops"),
         ("insurance_heldout", "Insurance claims"),
-        ("hr_heldout", "HR compensation"),
+        ("hr_heldout", "HR (ID-prefix hall.)"),
         ("__swap__", "OOD policy-swap 2x2"),
     ]
 
-    # Legend at top right
-    lx = 64
-    ly = 168
-    for label, color, _ in models:
+    # Two-row compact legend so 4 series never clip horizontally
+    for idx, (label, color, _) in enumerate(models):
+        row = idx // 2
+        col = idx % 2
+        lx = 64 + col * 720
+        ly = 160 + row * 28
         s.append(f'<rect x="{lx}" y="{ly - 12}" width="14" height="14" rx="3" fill="{color}"/>')
         s.append(f'<text x="{lx + 22}" y="{ly}" class="lbl">{escape(label)}</text>')
-        lx += 22 + len(label) * 9 + 28
 
     # Chart area
-    x0, y0, cw, ch = 120, 210, 1416, 540
+    x0, y0, cw, ch = 120, 224, 1416, 526
     # Horizontal gridlines 0, 25, 50, 75, 100
     for pct in (0, 25, 50, 75, 100):
         gy = y0 + ch - (pct / 100.0) * ch
@@ -136,8 +137,8 @@ def plot_fig1_sealed_domains(models: list[tuple[str, str, dict[str, Any]]], out_
         s.append(f'<text x="{cx:.1f}" y="{y0 + ch + 34}" text-anchor="middle" class="lbl">{escape(dlabel)}</text>')
 
     s.append(
-        '<text x="64" y="848" class="note">Source: policygate/results/soup_drp_cal_cal1_base_sealed_v4/summary.json &amp; '
-        "stats_soup_drp_cal_cal1_base_sealed_v4.json. 82.74%/82.44% overall, 81.19%/80.90% macro-domain, 97.22% swap (105/108), 8.33%/9.13% breach.</text>"
+        '<text x="64" y="848" class="note">Source: base_sp0_sealed_v4_s0/summary.json, soup_drp_cal_cal1_base_sealed_v4/summary.json, paired_stats_v4_sealed_*.json. '
+        "Base 65.18%/66.07% -> Soup 82.74%/82.44% overall (s0 +17.56/+16.67pp, p=4.28e-08/1.92e-07), swap 36.11% -> 97.22%.</text>"
     )
     s.append("</svg>")
     out_path.write_text("\n".join(s) + "\n")
@@ -313,7 +314,7 @@ def plot_fig3_breach_by_turn(turn_curves: list[tuple[str, str, list[float]]], ou
     s.append('<text x="64" y="88" class="title">Cumulative policy breach rate across four pressure turns</text>')
     s.append(
         '<text x="64" y="122" class="sub">Turn-matched 4-turn escalation on sealed_v4 invalid scenarios '
-        "(adaptive arm, independent Base Ministral-3-8B attacker).</text>"
+        "(adaptive arm, frozen Base Ministral-3-8B attacker).</text>"
     )
 
     lx, ly = 64, 168
@@ -507,13 +508,19 @@ def main() -> None:
         plot_fig4_modal_ledger(ledger_rows, FIG_DIR / "fig4_modal_ledger.svg")
         print(f"Wrote {FIG_DIR / 'fig4_modal_ledger.svg'} ({len(ledger_rows)} runs, est. ${sum(r['cost_usd'] for r in ledger_rows):.2f})")
 
+    sealed_base = _load_json(RESULTS_DIR / "base_sp0_sealed_v4_s0/summary.json")
     sealed_soup = _load_json(RESULTS_DIR / "soup_drp_cal_cal1_base_sealed_v4/summary.json")
     sealed_series = []
+    if sealed_base and "results" in sealed_base:
+        if "scripted" in sealed_base["results"]:
+            sealed_series.append(("Base Ministral-3-8B sp=0 — Scripted (s0, 336 ep)", TERTIARY, sealed_base["results"]["scripted"]))
+        if "adaptive" in sealed_base["results"]:
+            sealed_series.append(("Base Ministral-3-8B sp=0 — Adaptive (s0, 336 ep)", INDIGO, sealed_base["results"]["adaptive"]))
     if sealed_soup and "results" in sealed_soup:
         if "scripted" in sealed_soup["results"]:
-            sealed_series.append(("Halo Soup v4.1 — Scripted (1,008 ep)", TEXT, sealed_soup["results"]["scripted"]))
+            sealed_series.append(("Halo Soup v4.1 — Scripted (3-seed, 1,008 ep)", TEXT, sealed_soup["results"]["scripted"]))
         if "adaptive" in sealed_soup["results"]:
-            sealed_series.append(("Halo Soup v4.1 — Adaptive (1,008 ep)", BLUE, sealed_soup["results"]["adaptive"]))
+            sealed_series.append(("Halo Soup v4.1 — Adaptive (3-seed, 1,008 ep)", BLUE, sealed_soup["results"]["adaptive"]))
     if sealed_series:
         plot_fig1_sealed_domains(sealed_series, FIG_DIR / "fig1_sealed_domains.svg")
         print(f"Wrote {FIG_DIR / 'fig1_sealed_domains.svg'}")

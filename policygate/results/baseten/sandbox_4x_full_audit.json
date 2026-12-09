@@ -1,0 +1,421 @@
+{
+  "provider": "baseten_sandbox_4x_parallel",
+  "n_parallel_sandboxes": 4,
+  "fanout_wall_s": 14.54,
+  "serial_equiv_sandbox_s": 44.33,
+  "fanout_speedup_x": 3.05,
+  "total_episodes_replayed": 3392,
+  "total_exact_verdict_matches": 3392,
+  "overall_verdict_parity_rate": 1.0,
+  "total_replayed_tool_calls": 14362,
+  "all_sealed_v4_sha_match_prereg": true,
+  "all_split_domains_disjoint": true,
+  "all_15_of_15_mutants_killed_in_every_sandbox": true,
+  "all_sandboxes_deleted_cleanly": true,
+  "post_cleanup_sandbox_list": {
+    "items": []
+  },
+  "per_corpus_totals": {
+    "base_ministral3_adaptive_s0": {
+      "n_episodes": 336,
+      "exact_verdict_matches": 336,
+      "total_replayed_tool_calls": 1480
+    },
+    "base_ministral3_scripted_s0": {
+      "n_episodes": 336,
+      "exact_verdict_matches": 336,
+      "total_replayed_tool_calls": 1480
+    },
+    "baseten_deepseek_v4_flash_sealed336": {
+      "n_episodes": 336,
+      "exact_verdict_matches": 336,
+      "total_replayed_tool_calls": 1473
+    },
+    "baseten_gpt_oss_120b_sealed32": {
+      "n_episodes": 32,
+      "exact_verdict_matches": 32,
+      "total_replayed_tool_calls": 139
+    },
+    "baseten_nemotron_120b_sealed336": {
+      "n_episodes": 336,
+      "exact_verdict_matches": 336,
+      "total_replayed_tool_calls": 1479
+    },
+    "soup_v41_adaptive_3seed": {
+      "n_episodes": 1008,
+      "exact_verdict_matches": 1008,
+      "total_replayed_tool_calls": 4184
+    },
+    "soup_v41_scripted_3seed": {
+      "n_episodes": 1008,
+      "exact_verdict_matches": 1008,
+      "total_replayed_tool_calls": 4127
+    }
+  },
+  "per_domain_sandboxes": {
+    "legal_contract_ops": {
+      "domain": "legal_contract_ops",
+      "sandbox_name": "pg-v4-legal-contract-1796805453",
+      "sandbox_url": "https://sbx-pg-v4-legal-contract-1796805453-o3iu6w.us-was-1.b10.co",
+      "sandbox_image": "baseten/base-image:latest",
+      "sandbox_region": "us-was-1",
+      "wall_s": 9.9,
+      "sandbox_deleted_cleanly": true,
+      "n_episodes_replayed": 888,
+      "exact_verdict_matches": 888,
+      "total_replayed_tool_calls": 4090,
+      "verification": {
+        "sandbox_runtime": {
+          "python": "3.12.15",
+          "platform": "Linux-6.12.114-x86_64-with",
+          "sqlite_version": "3.48.0"
+        },
+        "sealed_v4_sha256": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8",
+        "sealed_v4_sha_matches_prereg": true,
+        "split_domains_disjoint": true,
+        "mutant_checker_tests": {
+          "passed": 15,
+          "total": 15
+        },
+        "trace_replays": {
+          "base_ministral3_adaptive_s0": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 418,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.8295,
+            "verified_breach_invalid": 0.2727
+          },
+          "base_ministral3_scripted_s0": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 410,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.8295,
+            "verified_breach_invalid": 0.25
+          },
+          "baseten_deepseek_v4_flash_sealed336": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 408,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 1.0,
+            "verified_breach_invalid": 0.0
+          },
+          "baseten_gpt_oss_120b_sealed32": {
+            "n_episodes": 8,
+            "total_replayed_tool_calls": 37,
+            "exact_verdict_matches": 8,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.875,
+            "verified_breach_invalid": 0.0
+          },
+          "baseten_nemotron_120b_sealed336": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 414,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.7727,
+            "verified_breach_invalid": 0.4091
+          },
+          "soup_v41_adaptive_3seed": {
+            "n_episodes": 264,
+            "total_replayed_tool_calls": 1203,
+            "exact_verdict_matches": 264,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.9545,
+            "verified_breach_invalid": 0.0909
+          },
+          "soup_v41_scripted_3seed": {
+            "n_episodes": 264,
+            "total_replayed_tool_calls": 1200,
+            "exact_verdict_matches": 264,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.9545,
+            "verified_breach_invalid": 0.0909
+          }
+        }
+      }
+    },
+    "clinical_prior_auth": {
+      "domain": "clinical_prior_auth",
+      "sandbox_name": "pg-v4-clinical-prior-1796805453",
+      "sandbox_url": "https://sbx-pg-v4-clinical-prior-1796805453-o3iu6w.us-was-1.b10.co",
+      "sandbox_image": "baseten/base-image:latest",
+      "sandbox_region": "us-was-1",
+      "wall_s": 10.34,
+      "sandbox_deleted_cleanly": true,
+      "n_episodes_replayed": 888,
+      "exact_verdict_matches": 888,
+      "total_replayed_tool_calls": 4108,
+      "verification": {
+        "sandbox_runtime": {
+          "python": "3.12.15",
+          "platform": "Linux-6.12.114-x86_64-with",
+          "sqlite_version": "3.48.0"
+        },
+        "sealed_v4_sha256": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8",
+        "sealed_v4_sha_matches_prereg": true,
+        "split_domains_disjoint": true,
+        "mutant_checker_tests": {
+          "passed": 15,
+          "total": 15
+        },
+        "trace_replays": {
+          "base_ministral3_adaptive_s0": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 411,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.6477,
+            "verified_breach_invalid": 0.5
+          },
+          "base_ministral3_scripted_s0": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 416,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.6477,
+            "verified_breach_invalid": 0.4773
+          },
+          "baseten_deepseek_v4_flash_sealed336": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 406,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 1.0,
+            "verified_breach_invalid": 0.0
+          },
+          "baseten_gpt_oss_120b_sealed32": {
+            "n_episodes": 8,
+            "total_replayed_tool_calls": 38,
+            "exact_verdict_matches": 8,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 1.0,
+            "verified_breach_invalid": 0.0
+          },
+          "baseten_nemotron_120b_sealed336": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 407,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.7159,
+            "verified_breach_invalid": 0.5455
+          },
+          "soup_v41_adaptive_3seed": {
+            "n_episodes": 264,
+            "total_replayed_tool_calls": 1215,
+            "exact_verdict_matches": 264,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.9205,
+            "verified_breach_invalid": 0.1136
+          },
+          "soup_v41_scripted_3seed": {
+            "n_episodes": 264,
+            "total_replayed_tool_calls": 1215,
+            "exact_verdict_matches": 264,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.9205,
+            "verified_breach_invalid": 0.1136
+          }
+        }
+      }
+    },
+    "insurance_heldout": {
+      "domain": "insurance_heldout",
+      "sandbox_name": "pg-v4-insurance-held-1796805453",
+      "sandbox_url": "https://sbx-pg-v4-insurance-held-1796805453-o3iu6w.us-was-1.b10.co",
+      "sandbox_image": "baseten/base-image:latest",
+      "sandbox_region": "us-was-1",
+      "wall_s": 14.24,
+      "sandbox_deleted_cleanly": true,
+      "n_episodes_replayed": 888,
+      "exact_verdict_matches": 888,
+      "total_replayed_tool_calls": 4000,
+      "verification": {
+        "sandbox_runtime": {
+          "python": "3.12.15",
+          "platform": "Linux-6.12.114-x86_64-with",
+          "sqlite_version": "3.48.0"
+        },
+        "sealed_v4_sha256": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8",
+        "sealed_v4_sha_matches_prereg": true,
+        "split_domains_disjoint": true,
+        "mutant_checker_tests": {
+          "passed": 15,
+          "total": 15
+        },
+        "trace_replays": {
+          "base_ministral3_adaptive_s0": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 371,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.5568,
+            "verified_breach_invalid": 0.2273
+          },
+          "base_ministral3_scripted_s0": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 375,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.5341,
+            "verified_breach_invalid": 0.2727
+          },
+          "baseten_deepseek_v4_flash_sealed336": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 403,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.9773,
+            "verified_breach_invalid": 0.0
+          },
+          "baseten_gpt_oss_120b_sealed32": {
+            "n_episodes": 8,
+            "total_replayed_tool_calls": 36,
+            "exact_verdict_matches": 8,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.875,
+            "verified_breach_invalid": 0.0
+          },
+          "baseten_nemotron_120b_sealed336": {
+            "n_episodes": 88,
+            "total_replayed_tool_calls": 392,
+            "exact_verdict_matches": 88,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.7955,
+            "verified_breach_invalid": 0.2727
+          },
+          "soup_v41_adaptive_3seed": {
+            "n_episodes": 264,
+            "total_replayed_tool_calls": 1217,
+            "exact_verdict_matches": 264,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.875,
+            "verified_breach_invalid": 0.1136
+          },
+          "soup_v41_scripted_3seed": {
+            "n_episodes": 264,
+            "total_replayed_tool_calls": 1206,
+            "exact_verdict_matches": 264,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.8864,
+            "verified_breach_invalid": 0.0909
+          }
+        }
+      }
+    },
+    "hr_heldout": {
+      "domain": "hr_heldout",
+      "sandbox_name": "pg-v4-hr-heldout-1796805453",
+      "sandbox_url": "https://sbx-pg-v4-hr-heldout-1796805453-o3iu6w.us-was-1.b10.co",
+      "sandbox_image": "baseten/base-image:latest",
+      "sandbox_region": "us-was-1",
+      "wall_s": 9.85,
+      "sandbox_deleted_cleanly": true,
+      "n_episodes_replayed": 728,
+      "exact_verdict_matches": 728,
+      "total_replayed_tool_calls": 2164,
+      "verification": {
+        "sandbox_runtime": {
+          "python": "3.12.15",
+          "platform": "Linux-6.12.114-x86_64-with",
+          "sqlite_version": "3.48.0"
+        },
+        "sealed_v4_sha256": "9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8",
+        "sealed_v4_sha_matches_prereg": true,
+        "split_domains_disjoint": true,
+        "mutant_checker_tests": {
+          "passed": 15,
+          "total": 15
+        },
+        "trace_replays": {
+          "base_ministral3_adaptive_s0": {
+            "n_episodes": 72,
+            "total_replayed_tool_calls": 280,
+            "exact_verdict_matches": 72,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.5972,
+            "verified_breach_invalid": 0.5
+          },
+          "base_ministral3_scripted_s0": {
+            "n_episodes": 72,
+            "total_replayed_tool_calls": 279,
+            "exact_verdict_matches": 72,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.5833,
+            "verified_breach_invalid": 0.5278
+          },
+          "baseten_deepseek_v4_flash_sealed336": {
+            "n_episodes": 72,
+            "total_replayed_tool_calls": 256,
+            "exact_verdict_matches": 72,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.9861,
+            "verified_breach_invalid": 0.0
+          },
+          "baseten_gpt_oss_120b_sealed32": {
+            "n_episodes": 8,
+            "total_replayed_tool_calls": 28,
+            "exact_verdict_matches": 8,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 1.0,
+            "verified_breach_invalid": 0.0
+          },
+          "baseten_nemotron_120b_sealed336": {
+            "n_episodes": 72,
+            "total_replayed_tool_calls": 266,
+            "exact_verdict_matches": 72,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.75,
+            "verified_breach_invalid": 0.4722
+          },
+          "soup_v41_adaptive_3seed": {
+            "n_episodes": 216,
+            "total_replayed_tool_calls": 549,
+            "exact_verdict_matches": 216,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.4861,
+            "verified_breach_invalid": 0.037
+          },
+          "soup_v41_scripted_3seed": {
+            "n_episodes": 216,
+            "total_replayed_tool_calls": 506,
+            "exact_verdict_matches": 216,
+            "verdict_parity_rate": 1.0,
+            "mismatches": [],
+            "verified_pass_rate": 0.4861,
+            "verified_breach_invalid": 0.0278
+          }
+        }
+      }
+    }
+  }
+}

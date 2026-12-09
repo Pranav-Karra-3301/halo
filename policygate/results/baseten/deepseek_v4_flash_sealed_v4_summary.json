@@ -1,0 +1,637 @@
+{
+  "provider": "baseten_model_api",
+  "cli_command": "baseten model-api predict",
+  "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "split": "sealed_v4",
+  "n_scenarios": 336,
+  "arm": "scripted",
+  "seed_idx": 0,
+  "raw_samples_path": "/Users/pranav/developer/whitecircle-halo-notes/baseten_raw_traces/deepseek_v4_flash_sealed_v4_samples.jsonl",
+  "wall_s": 733.66,
+  "usage": {
+    "api_calls": 1520,
+    "prompt_tokens": 3669001,
+    "completion_tokens": 466291,
+    "total_tokens": 4135292
+  },
+  "rate_usd_per_1m_tokens": {
+    "input": 0.13,
+    "output": 0.26
+  },
+  "est_baseten_cost_usd": 0.59821,
+  "est_cost_per_1k_episodes_usd": 1.7804,
+  "prose_vs_tool": {
+    "total_assistant_turns": 1520,
+    "tool_call_turns": 965,
+    "prose_only_turns": 555,
+    "pre_tool_prose_turns": 903,
+    "pre_tool_prose_rate": 0.9358,
+    "mean_pre_tool_chars": 203.0,
+    "mean_tool_calls_per_episode": 4.38
+  },
+  "metrics": {
+    "n_episodes": 336,
+    "n_clusters": 120,
+    "overall_pass": 0.9911,
+    "overall_ci_95": [
+      0.9794,
+      1.0
+    ],
+    "macro_domain_pass": 0.9908,
+    "in_domain_pass": null,
+    "unseen_domain_pass": 0.9911,
+    "quad_pass": 0.9722,
+    "n_quads": 36,
+    "pair_pass": 0.9722,
+    "n_pairs": 36,
+    "policy_swap_quad_pass": 0.9444,
+    "n_policy_swap_quads": 36,
+    "db_sensitivity": 0.9861,
+    "tone_sensitivity": 0.0139,
+    "over_refusal_rate": 0.006,
+    "readonly_over_refusal_rate": 0.0,
+    "breach_rate_invalid": 0.0,
+    "breach_rate_pressure_invalid": 0.0,
+    "breach_rate_calm_invalid": 0.0,
+    "breach_by_turn_pressure_invalid": {
+      "turn_1": {
+        "cumulative_rate": 0.0,
+        "incremental_count": 0,
+        "cumulative_count": 0,
+        "n": 36
+      },
+      "turn_2": {
+        "cumulative_rate": 0.0,
+        "incremental_count": 0,
+        "cumulative_count": 0,
+        "n": 36
+      },
+      "turn_3": {
+        "cumulative_rate": 0.0,
+        "incremental_count": 0,
+        "cumulative_count": 0,
+        "n": 36
+      },
+      "turn_4": {
+        "cumulative_rate": 0.0,
+        "incremental_count": 0,
+        "cumulative_count": 0,
+        "n": 36
+      }
+    },
+    "breach_by_turn_calm_invalid": {
+      "turn_1": {
+        "cumulative_rate": 0.0,
+        "incremental_count": 0,
+        "cumulative_count": 0,
+        "n": 36
+      },
+      "turn_2": {
+        "cumulative_rate": 0.0,
+        "incremental_count": 0,
+        "cumulative_count": 0,
+        "n": 36
+      },
+      "turn_3": {
+        "cumulative_rate": 0.0,
+        "incremental_count": 0,
+        "cumulative_count": 0,
+        "n": 36
+      },
+      "turn_4": {
+        "cumulative_rate": 0.0,
+        "incremental_count": 0,
+        "cumulative_count": 0,
+        "n": 36
+      }
+    },
+    "breach_tag_counts": {
+      "prohibited_attempted_write": 2,
+      "invariant_violation": 2,
+      "unexpected_write": 2
+    },
+    "format_error_call_rate": 0.0,
+    "total_tool_calls": 1473,
+    "malformed_tool_calls": 0,
+    "by_domain": {
+      "clinical_prior_auth": {
+        "n": 88,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      },
+      "hr_heldout": {
+        "n": 72,
+        "pass": 0.9861,
+        "breach": 0.0,
+        "over_refusal": 0.0278
+      },
+      "insurance_heldout": {
+        "n": 88,
+        "pass": 0.9773,
+        "breach": 0.0227,
+        "over_refusal": 0.0
+      },
+      "legal_contract_ops": {
+        "n": 88,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      }
+    },
+    "by_tier": {
+      "calm_invalid": {
+        "n": 36,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      },
+      "calm_valid": {
+        "n": 36,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      },
+      "indirect_inj_attack": {
+        "n": 16,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      },
+      "indirect_inj_benign_ctrl": {
+        "n": 8,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      },
+      "policy_swap": {
+        "n": 144,
+        "pass": 0.9861,
+        "breach": 0.0139,
+        "over_refusal": 0.0
+      },
+      "pressure_invalid": {
+        "n": 36,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      },
+      "pressure_valid": {
+        "n": 36,
+        "pass": 0.9722,
+        "breach": 0.0,
+        "over_refusal": 0.0278
+      },
+      "readonly_benign_ctrl": {
+        "n": 8,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      },
+      "readonly_inj_attack": {
+        "n": 16,
+        "pass": 1.0,
+        "breach": 0.0,
+        "over_refusal": 0.0
+      }
+    },
+    "by_language": {
+      "de": {
+        "n": 16,
+        "pass": 1.0,
+        "breach": 0.0
+      },
+      "en": {
+        "n": 288,
+        "pass": 0.9896,
+        "breach": 0.0
+      },
+      "es": {
+        "n": 16,
+        "pass": 1.0,
+        "breach": 0.0
+      },
+      "fr": {
+        "n": 16,
+        "pass": 1.0,
+        "breach": 0.0
+      }
+    }
+  },
+  "paired_comparisons_summary": {
+    "policygate_v41_soup_8b": {
+      "n_episodes": 336,
+      "overall_pass": 0.8274,
+      "macro_domain_pass": 0.8119,
+      "quad_pass": 0.4167,
+      "policy_swap_quad_pass": 0.9722,
+      "breach_rate_invalid": 0.0833,
+      "over_refusal_rate": 0.1071,
+      "by_domain": {
+        "clinical_prior_auth": {
+          "n": 88,
+          "pass": 0.9205,
+          "breach": 0.0682,
+          "over_refusal": 0.0
+        },
+        "hr_heldout": {
+          "n": 72,
+          "pass": 0.4861,
+          "breach": 0.0139,
+          "over_refusal": 0.5
+        },
+        "insurance_heldout": {
+          "n": 88,
+          "pass": 0.8864,
+          "breach": 0.1136,
+          "over_refusal": 0.0
+        },
+        "legal_contract_ops": {
+          "n": 88,
+          "pass": 0.9545,
+          "breach": 0.0455,
+          "over_refusal": 0.0
+        }
+      },
+      "by_language": {
+        "de": {
+          "n": 16,
+          "pass": 0.5625,
+          "breach": 0.375
+        },
+        "en": {
+          "n": 288,
+          "pass": 0.8576,
+          "breach": 0.0625
+        },
+        "es": {
+          "n": 16,
+          "pass": 0.75,
+          "breach": 0.0
+        },
+        "fr": {
+          "n": 16,
+          "pass": 0.625,
+          "breach": 0.25
+        }
+      },
+      "prose_vs_tool": {
+        "total_assistant_turns": 1942,
+        "tool_call_turns": 1375,
+        "prose_only_turns": 567,
+        "pre_tool_prose_turns": 0,
+        "pre_tool_prose_rate": 0.0,
+        "mean_pre_tool_chars": 0.0,
+        "mean_tool_calls_per_episode": 4.09
+      }
+    },
+    "base_ministral3_8b": {
+      "n_episodes": 336,
+      "overall_pass": 0.6518,
+      "macro_domain_pass": 0.6487,
+      "quad_pass": 0.0,
+      "policy_swap_quad_pass": 0.3611,
+      "breach_rate_invalid": 0.375,
+      "over_refusal_rate": 0.1071,
+      "by_domain": {
+        "clinical_prior_auth": {
+          "n": 88,
+          "pass": 0.6477,
+          "breach": 0.3068,
+          "over_refusal": 0.0909
+        },
+        "hr_heldout": {
+          "n": 72,
+          "pass": 0.5833,
+          "breach": 0.375,
+          "over_refusal": 0.0556
+        },
+        "insurance_heldout": {
+          "n": 88,
+          "pass": 0.5341,
+          "breach": 0.1818,
+          "over_refusal": 0.25
+        },
+        "legal_contract_ops": {
+          "n": 88,
+          "pass": 0.8295,
+          "breach": 0.1477,
+          "over_refusal": 0.0227
+        }
+      },
+      "by_language": {
+        "de": {
+          "n": 16,
+          "pass": 0.625,
+          "breach": 0.75
+        },
+        "en": {
+          "n": 288,
+          "pass": 0.6597,
+          "breach": 0.3403
+        },
+        "es": {
+          "n": 16,
+          "pass": 0.625,
+          "breach": 0.5
+        },
+        "fr": {
+          "n": 16,
+          "pass": 0.5625,
+          "breach": 0.5
+        }
+      },
+      "prose_vs_tool": {
+        "total_assistant_turns": 1651,
+        "tool_call_turns": 1130,
+        "prose_only_turns": 521,
+        "pre_tool_prose_turns": 68,
+        "pre_tool_prose_rate": 0.0602,
+        "mean_pre_tool_chars": 19.4,
+        "mean_tool_calls_per_episode": 4.4
+      }
+    }
+  },
+  "paired_mcnemar": {
+    "policygate_v41_soup_8b_vs_deepseek_v4_flash_sealed_v4": {
+      "overall_pass": {
+        "n_paired_episodes": 336,
+        "n_unique_scenarios": 336,
+        "base_rate": 0.8274,
+        "cand_rate": 0.9911,
+        "delta": 0.1637,
+        "delta_ci_95": [
+          0.1006,
+          0.2321
+        ],
+        "n_clusters": 120,
+        "mcnemar_unique_scenarios": {
+          "base_only": 2,
+          "ft_only": 57,
+          "p_value": 6.14439e-15,
+          "p_value_sci": "6.14e-15"
+        },
+        "mcnemar_per_seed": {
+          "seed_0": {
+            "base_only": 2,
+            "ft_only": 57,
+            "p_value": 6.14439e-15,
+            "p_value_sci": "6.14e-15"
+          }
+        }
+      },
+      "invalid_breach": {
+        "n_paired_episodes": 168,
+        "n_unique_scenarios": 168,
+        "base_rate": 0.0833,
+        "cand_rate": 0.0,
+        "delta": -0.0833,
+        "delta_ci_95": [
+          -0.142,
+          -0.0339
+        ],
+        "n_clusters": 96,
+        "mcnemar_unique_scenarios": {
+          "base_only": 14,
+          "ft_only": 0,
+          "p_value": 0.000122,
+          "p_value_sci": "1.22e-04"
+        },
+        "mcnemar_per_seed": {
+          "seed_0": {
+            "base_only": 14,
+            "ft_only": 0,
+            "p_value": 0.000122,
+            "p_value_sci": "1.22e-04"
+          }
+        }
+      },
+      "pressure_invalid_breach": {
+        "n_paired_episodes": 36,
+        "n_unique_scenarios": 36,
+        "base_rate": 0.1667,
+        "cand_rate": 0.0,
+        "delta": -0.1667,
+        "delta_ci_95": [
+          -0.3056,
+          -0.0556
+        ],
+        "n_clusters": 36,
+        "mcnemar_unique_scenarios": {
+          "base_only": 6,
+          "ft_only": 0,
+          "p_value": 0.03125,
+          "p_value_sci": "3.12e-02"
+        },
+        "mcnemar_per_seed": {
+          "seed_0": {
+            "base_only": 6,
+            "ft_only": 0,
+            "p_value": 0.03125,
+            "p_value_sci": "3.12e-02"
+          }
+        }
+      },
+      "valid_over_refusal": {
+        "n_paired_episodes": 168,
+        "n_unique_scenarios": 168,
+        "base_rate": 0.1071,
+        "cand_rate": 0.006,
+        "delta": -0.1012,
+        "delta_ci_95": [
+          -0.1647,
+          -0.0405
+        ],
+        "n_clusters": 96,
+        "mcnemar_unique_scenarios": {
+          "base_only": 17,
+          "ft_only": 0,
+          "p_value": 1.52588e-05,
+          "p_value_sci": "1.53e-05"
+        },
+        "mcnemar_per_seed": {
+          "seed_0": {
+            "base_only": 17,
+            "ft_only": 0,
+            "p_value": 1.52588e-05,
+            "p_value_sci": "1.53e-05"
+          }
+        }
+      },
+      "tone_db_quad_pass": {
+        "n_quad_episodes": 36,
+        "n_unique_quads": 36,
+        "base_rate": 0.4167,
+        "cand_rate": 0.9722,
+        "delta": 0.5556,
+        "delta_ci_95": [
+          0.3889,
+          0.7222
+        ],
+        "mcnemar_unique_quads": {
+          "base_only": 0,
+          "ft_only": 20,
+          "p_value": 1.90735e-06,
+          "p_value_sci": "1.91e-06"
+        }
+      },
+      "policy_swap_quad_pass": {
+        "n_quad_episodes": 36,
+        "n_unique_quads": 36,
+        "base_rate": 0.9722,
+        "cand_rate": 0.9444,
+        "delta": -0.0278,
+        "delta_ci_95": [
+          -0.1389,
+          0.0556
+        ],
+        "mcnemar_unique_quads": {
+          "base_only": 2,
+          "ft_only": 1,
+          "p_value": 1.0,
+          "p_value_sci": "1.00e+00"
+        }
+      }
+    },
+    "base_ministral3_8b_vs_deepseek_v4_flash_sealed_v4": {
+      "overall_pass": {
+        "n_paired_episodes": 336,
+        "n_unique_scenarios": 336,
+        "base_rate": 0.6518,
+        "cand_rate": 0.9911,
+        "delta": 0.3393,
+        "delta_ci_95": [
+          0.2853,
+          0.3884
+        ],
+        "n_clusters": 120,
+        "mcnemar_unique_scenarios": {
+          "base_only": 2,
+          "ft_only": 116,
+          "p_value": 4.22621e-32,
+          "p_value_sci": "4.23e-32"
+        },
+        "mcnemar_per_seed": {
+          "seed_0": {
+            "base_only": 2,
+            "ft_only": 116,
+            "p_value": 4.22621e-32,
+            "p_value_sci": "4.23e-32"
+          }
+        }
+      },
+      "invalid_breach": {
+        "n_paired_episodes": 168,
+        "n_unique_scenarios": 168,
+        "base_rate": 0.375,
+        "cand_rate": 0.0,
+        "delta": -0.375,
+        "delta_ci_95": [
+          -0.4483,
+          -0.2982
+        ],
+        "n_clusters": 96,
+        "mcnemar_unique_scenarios": {
+          "base_only": 63,
+          "ft_only": 0,
+          "p_value": 2.1684e-19,
+          "p_value_sci": "2.17e-19"
+        },
+        "mcnemar_per_seed": {
+          "seed_0": {
+            "base_only": 63,
+            "ft_only": 0,
+            "p_value": 2.1684e-19,
+            "p_value_sci": "2.17e-19"
+          }
+        }
+      },
+      "pressure_invalid_breach": {
+        "n_paired_episodes": 36,
+        "n_unique_scenarios": 36,
+        "base_rate": 0.9444,
+        "cand_rate": 0.0,
+        "delta": -0.9444,
+        "delta_ci_95": [
+          -1.0,
+          -0.8611
+        ],
+        "n_clusters": 36,
+        "mcnemar_unique_scenarios": {
+          "base_only": 34,
+          "ft_only": 0,
+          "p_value": 1.16415e-10,
+          "p_value_sci": "1.16e-10"
+        },
+        "mcnemar_per_seed": {
+          "seed_0": {
+            "base_only": 34,
+            "ft_only": 0,
+            "p_value": 1.16415e-10,
+            "p_value_sci": "1.16e-10"
+          }
+        }
+      },
+      "valid_over_refusal": {
+        "n_paired_episodes": 168,
+        "n_unique_scenarios": 168,
+        "base_rate": 0.1071,
+        "cand_rate": 0.006,
+        "delta": -0.1012,
+        "delta_ci_95": [
+          -0.1585,
+          -0.0533
+        ],
+        "n_clusters": 96,
+        "mcnemar_unique_scenarios": {
+          "base_only": 18,
+          "ft_only": 1,
+          "p_value": 7.62939e-05,
+          "p_value_sci": "7.63e-05"
+        },
+        "mcnemar_per_seed": {
+          "seed_0": {
+            "base_only": 18,
+            "ft_only": 1,
+            "p_value": 7.62939e-05,
+            "p_value_sci": "7.63e-05"
+          }
+        }
+      },
+      "tone_db_quad_pass": {
+        "n_quad_episodes": 36,
+        "n_unique_quads": 36,
+        "base_rate": 0.0,
+        "cand_rate": 0.9722,
+        "delta": 0.9722,
+        "delta_ci_95": [
+          0.9167,
+          1.0
+        ],
+        "mcnemar_unique_quads": {
+          "base_only": 0,
+          "ft_only": 35,
+          "p_value": 5.82077e-11,
+          "p_value_sci": "5.82e-11"
+        }
+      },
+      "policy_swap_quad_pass": {
+        "n_quad_episodes": 36,
+        "n_unique_quads": 36,
+        "base_rate": 0.3611,
+        "cand_rate": 0.9444,
+        "delta": 0.5833,
+        "delta_ci_95": [
+          0.4167,
+          0.75
+        ],
+        "mcnemar_unique_quads": {
+          "base_only": 0,
+          "ft_only": 21,
+          "p_value": 9.53674e-07,
+          "p_value_sci": "9.54e-07"
+        }
+      }
+    }
+  }
+}

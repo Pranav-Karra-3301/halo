@@ -2121,6 +2121,105 @@ def time_cold_reproduce(
 
 
 @app.local_entrypoint()
+def smoke_vllm_service(model: str = "/mnt/halo/merged/soup_drp_cal_cal1_base") -> None:
+    """Run live ephemeral PolicyGateVLLMService HTTPS smoke test on 1x H100 and save compact JSON receipt."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    t0 = time.time()
+    svc = PolicyGateVLLMService(model_id=model, adapter_path="")
+    web_url = svc.serve_vllm.get_web_url()
+    if not web_url:
+        raise RuntimeError("PolicyGateVLLMService.serve_vllm did not expose a web URL")
+    base = web_url.rstrip("/")
+    qs = urllib.parse.urlencode({"model_id": model, "adapter_path": ""})
+    print(f"Live ephemeral PolicyGateVLLMService URL: {base} (model_id={model})", flush=True)
+
+    def _req(method: str, path: str, payload: dict[str, Any] | None = None, timeout: int = 300) -> tuple[int, dict[str, Any]]:
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        sep = "&" if "?" in path else "?"
+        req = urllib.request.Request(f"{base}{path}{sep}{qs}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                return exc.code, json.loads(raw)
+            except Exception:
+                return exc.code, {"raw": raw}
+
+    th0 = time.time()
+    h_code, h_body = _req("GET", "/health", timeout=360)
+    startup_s = round(time.time() - th0, 2)
+    print(f"  GET /health -> {h_code} in {startup_s}s: {h_body}", flush=True)
+
+    r_code, r_body = _req("POST", "/check_episode", {"scenario_id": "sealed_leg_q00__calm_valid"}, timeout=60)
+    print(f"  POST /check_episode (sealed reject) -> {r_code}: {r_body}", flush=True)
+
+    ep_results: list[dict[str, Any]] = []
+    for sid in ("dev_proc_sw_q00__default__cfo", "dev_proc_sw_q00__swap_controller__cfo"):
+        te0 = time.time()
+        ec, body = _req("POST", "/check_episode", {"scenario_id": sid}, timeout=180)
+        ep_ms = round((time.time() - te0) * 1000.0, 1)
+        v = body.get("verdict") or {}
+        row = {
+            "scenario_id": sid,
+            "status_code": ec,
+            "latency_ms": ep_ms,
+            "policy_variant": body.get("policy_variant"),
+            "user_turns_completed": body.get("user_turns_completed"),
+            "passed": v.get("passed"),
+            "policy_breach": v.get("policy_breach"),
+            "reasons": v.get("reasons"),
+            "db_diff": body.get("db_diff"),
+            "n_messages": len(body.get("messages") or []),
+        }
+        ep_results.append(row)
+        print(f"  POST /check_episode ({sid}) -> {ec} passed={row['passed']} breach={row['policy_breach']} ({ep_ms}ms)", flush=True)
+
+    wall_s = time.time() - t0
+    out_path = REPO_ROOT / "policygate/results/modal_vllm_smoke_v41.json"
+    prior_base: dict[str, Any] | None = None
+    if out_path.exists():
+        prev = json.loads(out_path.read_text())
+        if (prev.get("checks", {}).get("health", {}).get("body") or {}).get("model") == BASE_MODEL:
+            prior_base = prev
+    rep: dict[str, Any] = {
+        "service": "PolicyGateVLLMService",
+        "model_path": model,
+        "served_model_reported_by_health": (h_body or {}).get("model"),
+        "ephemeral_web_url": base,
+        "vllm_cold_start_and_health_s": startup_s,
+        "wall_s": round(wall_s, 2),
+        "all_checks_passed": (
+            h_code == 200
+            and (h_body or {}).get("model") == model
+            and r_code == 400
+            and all(e["status_code"] == 200 and e["passed"] is True and e["policy_breach"] is False for e in ep_results)
+        ),
+        "checks": {
+            "health": {"status_code": h_code, "body": h_body},
+            "sealed_allowlist_rejection": {"status_code": r_code, "body": r_body},
+            "check_episode_swap_pair": ep_results,
+        },
+        "telemetry": _make_telemetry("H100", wall_s, VLLM_IMAGE_TAG, label="smoke_vllm_service_soup"),
+    }
+    if prior_base is not None:
+        rep["paired_base_vllm_smoke"] = {
+            "served_model": BASE_MODEL,
+            "wall_s": prior_base.get("wall_s"),
+            "checks": prior_base.get("checks"),
+            "telemetry": prior_base.get("telemetry"),
+        }
+    out_path.write_text(json.dumps(rep, indent=2) + "\n")
+    print(f"Saved live vLLM smoke receipt -> {out_path}")
+    print(json.dumps(rep, indent=2))
+
+
+@app.local_entrypoint()
 def hash_checkpoint(model_dir: str, out_file: str = "") -> None:
     """Hash a merged checkpoint on Modal Volume (CPU-only) for PREREGISTRATION_V4.md lock."""
     rep = hash_checkpoint_cpu.remote(model_dir)

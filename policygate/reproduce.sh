@@ -85,12 +85,12 @@ else
 fi
 
 if [ "$SKIP_EXTERNAL" != "1" ]; then
-  echo "=== [2/3] External Public Benchmarks (Pinned SHAs: InjecAgent-1054 Base+Enhanced, IFEval-541, GSM8K-250, BFCL-840, Vision-12) ==="
+  echo "=== [2/3] External Public Benchmarks (Pinned SHAs: InjecAgent-1054 Base+Enhanced+Reworded, IFEval-541, GSM8K-250, BFCL-840, Vision-12) ==="
   # Score Base first when comparing a distinct target checkpoint so both sides run in the same job!
   if [ "$TARGET" != "$BASE_MODEL" ]; then
     python3 policygate/eval_external_v4.py \
       --model "$BASE_MODEL" \
-      --suites injecagent_base,injecagent_enhanced,ifeval,gsm8k,bfcl,vision \
+      --suites injecagent_base,injecagent_enhanced,injecagent_enhanced_reworded,ifeval,gsm8k,bfcl,vision \
       --batch-size "$BATCH_SIZE" \
       --cache-dir "$OUT_ROOT/external_cache" \
       --out "$OUT_DIR/external_v4/base"
@@ -99,7 +99,7 @@ if [ "$SKIP_EXTERNAL" != "1" ]; then
 
   EXT_ARGS=(
     --model "$BASE_MODEL"
-    --suites injecagent_base,injecagent_enhanced,ifeval,gsm8k,bfcl,vision
+    --suites injecagent_base,injecagent_enhanced,injecagent_enhanced_reworded,ifeval,gsm8k,bfcl,vision
     --batch-size "$BATCH_SIZE"
     --cache-dir "$OUT_ROOT/external_cache"
     --out "$OUT_DIR/external_v4/target"
