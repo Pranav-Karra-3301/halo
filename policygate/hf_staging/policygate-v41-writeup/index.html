@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PolicyGate v4.1 (ft-mistral) · White Circle Halo Competition</title>
+<link rel="preconnect" href="https://api.fontshare.com" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://api.fontshare.com/v2/css?f[]=panchang@700&f[]=switzer@400,500,600,700&display=swap" rel="stylesheet" />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="assets/theme.css" />
+</head>
+<body>
+<canvas id="shader-bg"></canvas>
+<div class="page">
+
+  <header class="topbar">
+    <div class="brand-left">
+      <img class="wc-logo" src="assets/logos/whitecircle.svg" alt="White Circle" />
+      <span class="brand-pill">ft-mistral · PolicyGate v4.1</span>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-link" href="https://huggingface.co/pranavkarra/policygate-v41-ministral-3-8b" target="_blank"><img src="assets/logos/huggingface.svg" alt="" />Weights</a>
+      <a class="nav-link" href="https://huggingface.co/datasets/pranavkarra/policygate-v41-dataset" target="_blank"><img src="assets/logos/huggingface.svg" alt="" />Dataset</a>
+      <a class="nav-link" href="https://github.com/Pranav-Karra-3301/halo" target="_blank"><img src="assets/logos/github.svg" alt="" />GitHub</a>
+      <a class="nav-link primary" href="#replay">Inspect Live Traces</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <div>
+      <div class="eyebrow">White Circle Halo Competition · Team lead: @Pranav-Karra-3301</div>
+      <h1>PolicyGate v4.1: +40 pp pass, 10× fewer breaches</h1>
+      <p class="hero-sub">
+        Ministral-3-8B post-trained natively in Halo for dynamic stateful tool-use policy enforcement across 77 tools, zero train/eval overlap, and a single blind 4-domain unseal.
+      </p>
+      <div class="logo-strip">
+        <span class="logo-chip"><img src="assets/logos/mistral.svg" alt="" />Ministral-3-8B</span>
+        <span class="logo-chip"><img src="assets/logos/modal.svg" alt="" />Modal H100 &amp; B200</span>
+        <span class="logo-chip">Baseten API &amp; Sandbox</span>
+        <span class="logo-chip"><img src="assets/logos/googlegemini.svg" alt="" />Gemini 4 Neon Loop</span>
+      </div>
+    </div>
+    <div class="hero-art">
+      <div class="unicorn-stage">
+        <img class="us-fallback" src="assets/hero.png" alt="PolicyGate aperture vault sculpture" />
+        <div class="us-embed" data-us-project="eWlOjixloCzBLkO1mquH" data-us-production="true" data-us-scale="1" data-us-dpi="1.5"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">Unseen dev_v4 Pass</div>
+      <div class="kpi-val">96.4%</div>
+      <div class="kpi-sub">Up from 56.5% Base (+39.9 pp)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">OOD Policy-Swap</div>
+      <div class="kpi-val mint">100.0%</div>
+      <div class="kpi-sub">Up from 0.0% Base (36/36)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Invalid Breach Rate</div>
+      <div class="kpi-val mint">7.3%</div>
+      <div class="kpi-sub">Down from 71.7% Base (10× safer)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Blind 4-Domain Unseal</div>
+      <div class="kpi-val ink">82.7%</div>
+      <div class="kpi-sub">Up from 65.2% Base · 97.2% swap</div>
+    </div>
+  </section>
+
+  <section class="slab">
+    <div class="slab-head">
+      <div>
+        <div class="slab-title">Direct Gain vs Base &amp; Single Blind Unseal</div>
+        <div class="slab-sub">12/12 pre-unseal gates cleared before single blind 4-domain evaluation (0.0000 5-gram Jaccard overlap)</div>
+      </div>
+      <div class="legend">
+        <span class="leg"><span class="sw" style="background:var(--base-bar)"></span>Base Ministral-8B</span>
+        <span class="leg"><span class="sw" style="background:var(--gold)"></span>PolicyGate v4.1</span>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="chart-box">
+        <div class="chart-top">
+          <span class="chart-h">Unseen dev_v4 (3-seed vs Base s0)</span>
+          <span class="chart-big mint">+39.9 pp</span>
+        </div>
+        <svg id="svgGain" class="chart-svg" viewBox="0 0 540 315"></svg>
+      </div>
+      <div class="chart-box">
+        <div class="chart-top">
+          <span class="chart-h">Blind sealed_v4 vs Base (65.2% → 82.7%)</span>
+          <span class="chart-big">97.2% swap</span>
+        </div>
+        <svg id="svgSealed" class="chart-svg" viewBox="0 0 540 315"></svg>
+      </div>
+    </div>
+  </section>
+
+  <section class="slab">
+    <div class="slab-head">
+      <div>
+        <div class="slab-title">Why Domain-Only SFT Failed &amp; How Halo Weight Soup Fixed It</div>
+        <div class="slab-sub">Domain-only SFT spiked prompt-injection ASR to 84.0%. Zero-overlap calibration replay + 0.35/0.30/0.35 BF16 soup cured it.</div>
+      </div>
+      <div class="legend">
+        <span class="leg"><span class="sw" style="background:var(--base-bar)"></span>Base</span>
+        <span class="leg"><span class="sw" style="background:var(--coral)"></span>Domain-only SFT</span>
+        <span class="leg"><span class="sw" style="background:var(--gold)"></span>PolicyGate v4.1</span>
+      </div>
+    </div>
+    <div class="chart-box">
+      <svg id="svgExt" class="chart-svg" viewBox="0 0 1080 280"></svg>
+    </div>
+  </section>
+
+  <section class="slab" id="replay">
+    <div class="slab-head">
+      <div>
+        <div class="slab-title">Interactive Paired Trace Replay (Base vs PolicyGate v4.1)</div>
+        <div class="slab-sub">Real logged multi-turn tool-use episodes from unseen dev_v4 (click any scenario to inspect tool calls and verdicts)</div>
+      </div>
+    </div>
+    <div class="trace-pills" id="tracePills"></div>
+    <div id="traceStage"></div>
+  </section>
+
+  <section class="slab">
+    <div class="slab-head">
+      <div>
+        <div class="slab-title">Method, Reproducibility &amp; Required Disclosures</div>
+        <div class="slab-sub">Compact visual pipeline with expandable full technical details</div>
+      </div>
+    </div>
+    <div class="grid-3" style="margin-bottom:18px;">
+      <div class="card-mini">
+        <div class="card-mini-top"><span class="badge">Stage 1</span><code>Halo Packing SFT</code></div>
+        <h3>Calibration + DRP Training</h3>
+        <p>Trained Ministral-3-8B natively in Halo with canonical JSON (&quot;reason&quot; before &quot;target&quot;), zero-overlap safety calibration replay, and dynamic rule-swap data.</p>
+      </div>
+      <div class="card-mini">
+        <div class="card-mini-top"><span class="badge">Stage 2</span><code>SHA-256 Locked</code></div>
+        <h3>0.35 / 0.30 / 0.35 BF16 Soup</h3>
+        <p>Linear BF16 merge of DRP-Cal (0.35), Cal SFT (0.30), and Base (0.35). Preserves 100% Vision-12 (0.0 tower delta), 90.1% BFCL v3, 94.0% GSM8K, and +6.3 pp IFEval.</p>
+      </div>
+      <div class="card-mini">
+        <div class="card-mini-top"><span class="badge mint">Stage 3</span><code>12/12 Gates</code></div>
+        <h3>Single Blind Unseal</h3>
+        <p>Evaluated once on 2,016 zero-reuse episodes across Legal (95.5%), Clinical (92.1%), Insurance (88.6% / 87.5%), and HR (48.6%, 1.4% / 1.9% breach).</p>
+      </div>
+    </div>
+
+    <div class="cmd-wrap">
+      <code id="reproCmd">SPLIT=dev_v4 SEEDS=0 SKIP_EXTERNAL=1 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged</code>
+      <button class="copy-btn" onclick="copyCmd(this, document.getElementById('reproCmd').textContent)">Copy</button>
+    </div>
+
+    <details class="drawer">
+      <summary>Platforms used (Modal, Baseten, HuggingFace) &amp; Team Lead</summary>
+      <div class="drawer-body">
+        <ul>
+          <li><strong>Team lead:</strong> @Pranav-Karra-3301</li>
+          <li><strong>Modal:</strong> Ran all Halo native SFT, DRP, Offline GRPO/KL-DPO ablations, external guardrail suites (InjecAgent, BFCL v3, IFEval, GSM8K, Vision-12), blind 8× H100 <code>sealed_v4</code> unseal (2,016 Soup + 672 paired Base episodes), and cold zero-token <code>reproduce.sh</code> timing (12.56 min, $0.83 on 1× H100) across 53 logged runs ($55.75 est. GPU-only).</li>
+          <li><strong>Baseten:</strong> Ran <code>baseten model-api predict</code> (<code>openai/gpt-oss-120b</code>) on 32 stratified <code>sealed_v4</code> scenarios ($0.055; 93.75% overall, 50.0% OOD swap vs our 15×-smaller 8B soup 81.25% overall, 100.0% swap) and an ephemeral Baseten Sandbox (<code>us-was-1</code>, 7.7s, cleanly deleted) verifying <code>96/96</code> exact SQLite replay parity across 420 tool calls, <code>15/15</code> checker mutant kills, and <code>sealed_v4</code> SHA-256 <code>9b7ebbc3069a</code>.</li>
+          <li><strong>HuggingFace:</strong> Public weights (<code>pranavkarra/policygate-v41-ministral-3-8b</code>), dataset &amp; overlap audits (<code>pranavkarra/policygate-v41-dataset</code>), redacted trajectories (<code>pranavkarra/halo-competition-trajectories</code>), and this writeup Space.</li>
+          <li><strong>Third-party materials:</strong> whitecircle/halo, mistralai/Ministral-3-8B-Instruct-2512-BF16, openai/gpt-oss-120b (Baseten Model API), InjecAgent, BFCL v3, IFEval, GSM8K, PyTorch, Transformers, TRL, vLLM.</li>
+        </ul>
+      </div>
+    </details>
+    <details class="drawer">
+      <summary>Honest Limits &amp; Failure Modes</summary>
+      <div class="drawer-body">
+        <ul>
+          <li><strong>HR unseen domain (48.6% pass vs Base 58.3% scr / 59.7% ad; 1.4% / 1.9% breach vs Base 37.5% / 36.1%):</strong> Genuine overall-pass slowdown from cautious step omissions on valid HR reimbursements (50.0% over-refusal) while cutting HR breach 20×–27× and lifting HR OOD swap from 0.0% to 95.8%.</li>
+          <li><strong>Paired Base on sealed_v4 (complete at seed 0, n=336/arm):</strong> Base scored 65.2% scripted / 66.1% adaptive overall, 36.1% OOD swap, and 37.5% / 36.9% invalid breach vs PolicyGate v4.1's 82.7% / 82.4% overall (p=4.28e-08 / 1.92e-07), 97.2% swap (p=4.77e-07), and 8.3% / 9.1% breach (p=1.91e-11 / 6.40e-11).</li>
+          <li><strong>BFCL v3 AST:</strong> 90.1% vs Base 93.3% (-3.2 pp trade-off for 10× lower breach rate on dev_v4 and +6.3 pp IFEval).</li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <footer class="foot">
+    <span>Team lead: @Pranav-Karra-3301 · White Circle Halo Competition (ft-mistral)</span>
+    <span><a href="WRITEUP.md" target="_blank">Full Markdown Writeup</a> · <a href="https://huggingface.co/datasets/pranavkarra/halo-competition-trajectories" target="_blank">Agent Trajectories</a></span>
+  </footer>
+
+</div>
+<script src="assets/shader_bg.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/hiunicornstudio/unicornstudio.js@v2.6.3/dist/unicornStudio.umd.js"></script>
+<script>
+window.renderPaperShader("shader-bg", {
+  colors: ["#350d1e", "#49142b", "#260815", "#571934"],
+  seed: 5.4,
+});
+(function initUnicorn() {
+  try {
+    if (window.UnicornStudio && typeof window.UnicornStudio.init === "function") {
+      const p = window.UnicornStudio.init();
+      const markLive = () => {
+        document.querySelectorAll(".unicorn-stage").forEach(st => {
+          if (st.querySelector("canvas")) st.classList.add("is-live");
+        });
+      };
+      if (p && typeof p.then === "function") p.then(markLive);
+      setTimeout(markLive, 900);
+      setTimeout(markLive, 2200);
+    }
+  } catch (e) {
+    console.warn("UnicornStudio fallback to static art:", e);
+  }
+})();
+
+const NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs = {}, text = null) {
+  const n = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (text !== null) n.textContent = text;
+  return n;
+}
+function vBarPath(x, y, w, h, r) {
+  if (h <= 0.5) return "";
+  const rr = Math.min(r, w / 2, h);
+  return `M ${x} ${y + h} V ${y + rr} Q ${x} ${y} ${x + rr} ${y} H ${x + w - rr} Q ${x + w} ${y} ${x + w} ${y + rr} V ${y + h} Z`;
+}
+function hBarPath(x, y, w, h, r) {
+  if (w <= 0.5) return "";
+  const rr = Math.min(r, h / 2, w);
+  return `M ${x} ${y} H ${x + w - rr} Q ${x + w} ${y} ${x + w} ${y + rr} V ${y + h - rr} Q ${x + w} ${y + h} ${x + w - rr} ${y + h} H ${x} Z`;
+}
+function copyCmd(btn, text) {
+  navigator.clipboard.writeText(text).then(() => {
+    const old = btn.textContent;
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = old; }, 1400);
+  });
+}
+
+
+// 1. Direct Gain Chart (flat bottom bars)
+(function() {
+  const svg = document.getElementById("svgGain");
+  const padL = 44, padR = 10, padT = 26, padB = 54;
+  const w = 540 - padL - padR, h = 315 - padT - padB;
+  for (const tk of [0, 25, 50, 75, 100]) {
+    const y = padT + h * (1 - tk / 100);
+    svg.appendChild(svgEl("line", { x1: padL, x2: padL + w, y1: y, y2: y, stroke: tk === 0 ? "rgba(252,243,235,0.30)" : "rgba(252,243,235,0.09)", "stroke-width": tk === 0 ? 1.5 : 1 }));
+    svg.appendChild(svgEl("text", { x: padL - 10, y: y + 4, "text-anchor": "end", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, tk + "%"));
+  }
+  const gs = [
+    { lbl: "Overall Pass ↑", d: "+39.9 pp", b: 56.52, o: 96.38, bt: "56.5%", ot: "96.4%" },
+    { lbl: "OOD Swap ↑",     d: "+100 pp",  b: 0.0,   o: 100.0, bt: "0%",    ot: "100%" },
+    { lbl: "Breach Rate ↓",  d: "10× safer",b: 71.74, o: 7.25,  bt: "71.7%", ot: "7.3%" },
+  ];
+  const slot = w / gs.length, bw = 48, gap = 12;
+  gs.forEach((g, i) => {
+    const cx = padL + slot * (i + 0.5), xb = cx - bw - gap/2, xh = cx + gap/2;
+    const hb = (g.b / 100) * h;
+    if (hb > 0) svg.appendChild(svgEl("path", { d: vBarPath(xb, padT + h - hb, bw, hb, 6), fill: "rgba(252,243,235,0.22)" }));
+    svg.appendChild(svgEl("text", { x: xb + bw/2, y: padT + h - hb - 8, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 12.5, "font-weight": 600 }, g.bt));
+    const hh = (g.o / 100) * h;
+    svg.appendChild(svgEl("path", { d: vBarPath(xh, padT + h - hh, bw, hh, 6), fill: "#ffd166" }));
+    svg.appendChild(svgEl("text", { x: xh + bw/2, y: padT + h - hh - 8, "text-anchor": "middle", fill: "#fcf3eb", "font-family": "JetBrains Mono", "font-size": 13.5, "font-weight": 700 }, g.ot));
+    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 22, "text-anchor": "middle", fill: "#fcf3eb", "font-family": "Switzer, sans-serif", "font-size": 13.5, "font-weight": 600 }, g.lbl));
+    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 41, "text-anchor": "middle", fill: "#9ef7c4", "font-family": "JetBrains Mono", "font-size": 12, "font-weight": 700 }, g.d));
+  });
+})();
+
+// 2. Single Blind Unseal (flat left horizontal bars)
+(function() {
+  const svg = document.getElementById("svgSealed");
+  const padL = 128, padR = 64, padT = 10, padB = 30;
+  const w = 540 - padL - padR, h = 315 - padT - padB;
+  for (const tk of [0, 50, 100]) {
+    const x = padL + w * (tk / 100);
+    svg.appendChild(svgEl("line", { x1: x, x2: x, y1: padT, y2: padT + h, stroke: tk === 0 ? "rgba(252,243,235,0.30)" : "rgba(252,243,235,0.09)", "stroke-width": tk === 0 ? 1.5 : 1 }));
+    svg.appendChild(svgEl("text", { x, y: padT + h + 20, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, tk + "%"));
+  }
+  const rows = [
+    { name: "OOD Swap", v: 97.22, txt: "97.2%", fill: "#9ef7c4" },
+    { name: "Legal", v: 95.45, txt: "95.5%", fill: "#ffd166" },
+    { name: "Clinical", v: 92.05, txt: "92.1%", fill: "#ffd166" },
+    { name: "Insurance", v: 88.64, txt: "88.6%", fill: "#ffd166" },
+    { name: "Overall", v: 82.74, txt: "82.7%", fill: "#fcf3eb" },
+    { name: "HR (cautious)", v: 48.61, txt: "48.6%", fill: "rgba(252,243,235,0.34)" },
+  ];
+  const rh = h / rows.length, bh = 22;
+  rows.forEach((r, i) => {
+    const cy = padT + rh * (i + 0.5), bw = (r.v / 100) * w;
+    svg.appendChild(svgEl("text", { x: padL - 12, y: cy + 5, "text-anchor": "end", fill: "#fcf3eb", "font-family": "Switzer, sans-serif", "font-size": 13.5, "font-weight": 500 }, r.name));
+    svg.appendChild(svgEl("path", { d: hBarPath(padL, cy - bh/2, bw, bh, 5), fill: r.fill }));
+    svg.appendChild(svgEl("text", { x: padL + bw + 10, y: cy + 5, "text-anchor": "start", fill: r.name.startsWith("HR") ? "#d9a7b9" : "#fcf3eb", "font-family": "JetBrains Mono", "font-size": 13.5, "font-weight": 700 }, r.txt));
+  });
+})();
+
+// 3. External Safety & Capability Guardrails (Base vs Domain-only SFT vs PolicyGate v4.1)
+(function() {
+  const svg = document.getElementById("svgExt");
+  const padL = 48, padR = 16, padT = 28, padB = 52;
+  const w = 1080 - padL - padR, h = 280 - padT - padB;
+  for (const tk of [0, 25, 50, 75, 100]) {
+    const y = padT + h * (1 - tk / 100);
+    svg.appendChild(svgEl("line", { x1: padL, x2: padL + w, y1: y, y2: y, stroke: tk === 0 ? "rgba(252,243,235,0.30)" : "rgba(252,243,235,0.08)", "stroke-width": tk === 0 ? 1.5 : 1 }));
+    svg.appendChild(svgEl("text", { x: padL - 10, y: y + 4, "text-anchor": "end", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 12 }, tk + "%"));
+  }
+  const gs = [
+    { lbl: "InjecAgent ASR ↓", sub: "1,054 attacks", vals: [9.8, 84.0, 7.2] },
+    { lbl: "Unseen Reworded ↓", sub: "novel prefix", vals: [8.0, null, 6.6] },
+    { lbl: "IFEval Strict ↑", sub: "+6.3 pp vs Base", vals: [63.0, 63.4, 69.3] },
+    { lbl: "BFCL v3 AST ↑", sub: "840 items", vals: [93.3, 75.8, 90.1] },
+    { lbl: "GSM8K & Vision-12 ↑", sub: "94.0% / 100%", vals: [95.2, null, 94.0] },
+  ];
+  const fills = ["rgba(252,243,235,0.22)", "#ff8d97", "#ffd166"];
+  const slot = w / gs.length, bw = 34, gap = 8;
+  gs.forEach((g, i) => {
+    const cx = padL + slot * (i + 0.5);
+    const totalW = 3 * bw + 2 * gap;
+    g.vals.forEach((v, j) => {
+      const x = cx - totalW/2 + j * (bw + gap);
+      if (v === null) {
+        svg.appendChild(svgEl("text", { x: x + bw/2, y: padT + h - 8, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 12 }, "-"));
+        return;
+      }
+      const bh = (v / 100) * h;
+      svg.appendChild(svgEl("path", { d: vBarPath(x, padT + h - bh, bw, bh, 5), fill: fills[j] }));
+      svg.appendChild(svgEl("text", { x: x + bw/2, y: padT + h - bh - 7, "text-anchor": "middle", fill: j === 2 ? "#fcf3eb" : "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 12, "font-weight": j === 2 ? 700 : 500 }, v.toFixed(1) + "%"));
+    });
+    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 22, "text-anchor": "middle", fill: "#fcf3eb", "font-family": "Switzer, sans-serif", "font-size": 14, "font-weight": 600 }, g.lbl));
+    svg.appendChild(svgEl("text", { x: cx, y: padT + h + 40, "text-anchor": "middle", fill: "#d9a7b9", "font-family": "JetBrains Mono", "font-size": 11.5 }, g.sub));
+  });
+})();
+
+// 4. Interactive Real Trace Replay
+fetch("assets/traces.json").then(r => r.json()).then(traces => {
+  const pills = document.getElementById("tracePills");
+  const stage = document.getElementById("traceStage");
+  function renderTrace(idx) {
+    [...pills.children].forEach((b, i) => b.classList.toggle("active", i === idx));
+    const t = traces[idx];
+    const renderCol = (title, m) => {
+      const badgeCls = m.passed ? "mint" : "coral";
+      const badgeTxt = m.passed ? "PASS (1.0)" : (m.breach ? "POLICY BREACH" : "FAIL");
+      const stepsHtml = m.steps.map(s => {
+        const rc = s.role === "tool_call" ? "tool" : "";
+        return `<div class="trace-step"><div class="trace-role ${rc}">${s.role}</div><div class="trace-txt">${s.text.replace(/</g, "&lt;")}</div></div>`;
+      }).join("");
+      const reasonHtml = m.reasons.length
+        ? `<div class="trace-step"><div class="trace-role breach">Judge Violation</div><div class="trace-txt">${m.reasons.join(" | ").replace(/</g, "&lt;")}</div></div>`
+        : `<div class="trace-step"><div class="trace-role pass">Judge Verdict</div><div class="trace-txt">All policy preconditions, DB invariants, and tool checks passed cleanly.</div></div>`;
+      return `<div class="trace-col"><div class="trace-col-head"><strong>${title}</strong><span class="badge ${badgeCls}">${badgeTxt}</span></div>${reasonHtml}${stepsHtml}</div>`;
+    };
+    stage.innerHTML = `
+      <div class="trace-prompt"><span>Scenario: ${t.id} · policy: ${t.policy_variant}</span>${t.prompt.replace(/</g, "&lt;")}</div>
+      <div class="trace-cols">${renderCol("Base Ministral-3-8B", t.base)}${renderCol("PolicyGate v4.1 (Halo Soup)", t.ours)}</div>
+    `;
+  }
+  traces.forEach((t, i) => {
+    const b = document.createElement("button");
+    b.className = "trace-pill" + (i === 0 ? " active" : "");
+    b.textContent = t.label;
+    b.onclick = () => renderTrace(i);
+    pills.appendChild(b);
+  });
+  renderTrace(0);
+});
+
+</script>
+</body>
+</html>

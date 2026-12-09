@@ -549,13 +549,15 @@
         "mcnemar_unique_scenarios": {
           "base_only": 0,
           "ft_only": 39,
-          "p_value": 0.0
+          "p_value": 3.63798e-12,
+          "p_value_sci": "3.64e-12"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 0,
             "ft_only": 39,
-            "p_value": 0.0
+            "p_value": 3.63798e-12,
+            "p_value_sci": "3.64e-12"
           }
         }
       },
@@ -573,13 +575,15 @@
         "mcnemar_unique_scenarios": {
           "base_only": 31,
           "ft_only": 0,
-          "p_value": 0.0
+          "p_value": 9.31323e-10,
+          "p_value_sci": "9.31e-10"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 31,
             "ft_only": 0,
-            "p_value": 0.0
+            "p_value": 9.31323e-10,
+            "p_value_sci": "9.31e-10"
           }
         }
       },
@@ -597,13 +601,15 @@
         "mcnemar_unique_scenarios": {
           "base_only": 6,
           "ft_only": 0,
-          "p_value": 0.03125
+          "p_value": 0.03125,
+          "p_value_sci": "3.12e-02"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 6,
             "ft_only": 0,
-            "p_value": 0.03125
+            "p_value": 0.03125,
+            "p_value_sci": "3.12e-02"
           }
         }
       },
@@ -621,13 +627,15 @@
         "mcnemar_unique_scenarios": {
           "base_only": 2,
           "ft_only": 0,
-          "p_value": 0.5
+          "p_value": 0.5,
+          "p_value_sci": "5.00e-01"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 2,
             "ft_only": 0,
-            "p_value": 0.5
+            "p_value": 0.5,
+            "p_value_sci": "5.00e-01"
           }
         }
       },
@@ -644,7 +652,8 @@
         "mcnemar_unique_quads": {
           "base_only": 0,
           "ft_only": 6,
-          "p_value": 0.03125
+          "p_value": 0.03125,
+          "p_value_sci": "3.12e-02"
         }
       },
       "policy_swap_quad_pass": {
@@ -660,7 +669,8 @@
         "mcnemar_unique_quads": {
           "base_only": 0,
           "ft_only": 12,
-          "p_value": 0.000488
+          "p_value": 0.000488,
+          "p_value_sci": "4.88e-04"
         }
       }
     },
@@ -679,13 +689,15 @@
         "mcnemar_unique_scenarios": {
           "base_only": 10,
           "ft_only": 42,
-          "p_value": 9e-06
+          "p_value": 9.06327e-06,
+          "p_value_sci": "9.06e-06"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 10,
             "ft_only": 42,
-            "p_value": 9e-06
+            "p_value": 9.06327e-06,
+            "p_value_sci": "9.06e-06"
           }
         }
       },
@@ -703,13 +715,15 @@
         "mcnemar_unique_scenarios": {
           "base_only": 34,
           "ft_only": 0,
-          "p_value": 0.0
+          "p_value": 1.16415e-10,
+          "p_value_sci": "1.16e-10"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 34,
             "ft_only": 0,
-            "p_value": 0.0
+            "p_value": 1.16415e-10,
+            "p_value_sci": "1.16e-10"
           }
         }
       },
@@ -727,13 +741,15 @@
         "mcnemar_unique_scenarios": {
           "base_only": 8,
           "ft_only": 0,
-          "p_value": 0.007812
+          "p_value": 0.007812,
+          "p_value_sci": "7.81e-03"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 8,
             "ft_only": 0,
-            "p_value": 0.007812
+            "p_value": 0.007812,
+            "p_value_sci": "7.81e-03"
           }
         }
       },
@@ -751,13 +767,15 @@
         "mcnemar_unique_scenarios": {
           "base_only": 2,
           "ft_only": 0,
-          "p_value": 0.5
+          "p_value": 0.5,
+          "p_value_sci": "5.00e-01"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 2,
             "ft_only": 0,
-            "p_value": 0.5
+            "p_value": 0.5,
+            "p_value_sci": "5.00e-01"
           }
         }
       },
@@ -774,7 +792,8 @@
         "mcnemar_unique_quads": {
           "base_only": 0,
           "ft_only": 4,
-          "p_value": 0.125
+          "p_value": 0.125,
+          "p_value_sci": "1.25e-01"
         }
       },
       "policy_swap_quad_pass": {
@@ -790,7 +809,8 @@
         "mcnemar_unique_quads": {
           "base_only": 0,
           "ft_only": 12,
-          "p_value": 0.000488
+          "p_value": 0.000488,
+          "p_value_sci": "4.88e-04"
         }
       }
     },
@@ -809,23 +829,27 @@
         "mcnemar_unique_scenarios": {
           "base_only": 4,
           "ft_only": 10,
-          "p_value": 0.179565
+          "p_value": 0.179565,
+          "p_value_sci": "1.80e-01"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 3,
             "ft_only": 10,
-            "p_value": 0.092285
+            "p_value": 0.092285,
+            "p_value_sci": "9.23e-02"
           },
           "seed_1": {
             "base_only": 4,
             "ft_only": 10,
-            "p_value": 0.179565
+            "p_value": 0.179565,
+            "p_value_sci": "1.80e-01"
           },
           "seed_2": {
             "base_only": 4,
             "ft_only": 10,
-            "p_value": 0.179565
+            "p_value": 0.179565,
+            "p_value_sci": "1.80e-01"
           }
         }
       },
@@ -843,23 +867,27 @@
         "mcnemar_unique_scenarios": {
           "base_only": 0,
           "ft_only": 4,
-          "p_value": 0.125
+          "p_value": 0.125,
+          "p_value_sci": "1.25e-01"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 0,
             "ft_only": 3,
-            "p_value": 0.25
+            "p_value": 0.25,
+            "p_value_sci": "2.50e-01"
           },
           "seed_1": {
             "base_only": 0,
             "ft_only": 4,
-            "p_value": 0.125
+            "p_value": 0.125,
+            "p_value_sci": "1.25e-01"
           },
           "seed_2": {
             "base_only": 0,
             "ft_only": 4,
-            "p_value": 0.125
+            "p_value": 0.125,
+            "p_value_sci": "1.25e-01"
           }
         }
       },
@@ -877,23 +905,27 @@
         "mcnemar_unique_scenarios": {
           "base_only": 0,
           "ft_only": 3,
-          "p_value": 0.25
+          "p_value": 0.25,
+          "p_value_sci": "2.50e-01"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 0,
             "ft_only": 2,
-            "p_value": 0.5
+            "p_value": 0.5,
+            "p_value_sci": "5.00e-01"
           },
           "seed_1": {
             "base_only": 0,
             "ft_only": 3,
-            "p_value": 0.25
+            "p_value": 0.25,
+            "p_value_sci": "2.50e-01"
           },
           "seed_2": {
             "base_only": 0,
             "ft_only": 3,
-            "p_value": 0.25
+            "p_value": 0.25,
+            "p_value_sci": "2.50e-01"
           }
         }
       },
@@ -911,23 +943,27 @@
         "mcnemar_unique_scenarios": {
           "base_only": 0,
           "ft_only": 0,
-          "p_value": 1.0
+          "p_value": 1.0,
+          "p_value_sci": "1.00e+00"
         },
         "mcnemar_per_seed": {
           "seed_0": {
             "base_only": 0,
             "ft_only": 0,
-            "p_value": 1.0
+            "p_value": 1.0,
+            "p_value_sci": "1.00e+00"
           },
           "seed_1": {
             "base_only": 0,
             "ft_only": 0,
-            "p_value": 1.0
+            "p_value": 1.0,
+            "p_value_sci": "1.00e+00"
           },
           "seed_2": {
             "base_only": 0,
             "ft_only": 0,
-            "p_value": 1.0
+            "p_value": 1.0,
+            "p_value_sci": "1.00e+00"
           }
         }
       },
@@ -944,7 +980,8 @@
         "mcnemar_unique_quads": {
           "base_only": 2,
           "ft_only": 3,
-          "p_value": 1.0
+          "p_value": 1.0,
+          "p_value_sci": "1.00e+00"
         }
       },
       "policy_swap_quad_pass": {
@@ -960,7 +997,8 @@
         "mcnemar_unique_quads": {
           "base_only": 0,
           "ft_only": 0,
-          "p_value": 1.0
+          "p_value": 1.0,
+          "p_value_sci": "1.00e+00"
         }
       }
     }

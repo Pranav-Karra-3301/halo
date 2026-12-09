@@ -31,7 +31,32 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from policygate.v4.checker import compute_suite_metrics, mcnemar_exact_pvalue
+from policygate.v4.checker import compute_suite_metrics
+
+
+def mcnemar_exact_pvalue(base_passes: list[bool], ft_passes: list[bool]) -> dict[str, Any]:
+    """Exact two-sided McNemar test on paired binary episode outcomes without 6-decimal underflow."""
+    assert len(base_passes) == len(ft_passes)
+    b = sum(1 for x, y in zip(base_passes, ft_passes) if x and not y)
+    c = sum(1 for x, y in zip(base_passes, ft_passes) if not x and y)
+    n = b + c
+    if n == 0:
+        return {"base_only": b, "ft_only": c, "p_value": 1.0, "p_value_sci": "1.00e+00"}
+    k = min(b, c)
+    # Exact binomial tail in integer/log-safe space so tiny p-values never round to 0.0
+    tail_int = sum(math.comb(n, i) for i in range(k + 1))
+    if n <= 1020:
+        p_val = min(1.0, math.ldexp(tail_int, 1 - n))
+    else:
+        log2_p = math.log2(tail_int) + 1 - n
+        p_val = min(1.0, 2.0 ** log2_p) if log2_p > -1070 else 0.0
+    p_formatted = round(p_val, 6) if p_val >= 1e-4 else float(f"{p_val:.6g}")
+    return {
+        "base_only": b,
+        "ft_only": c,
+        "p_value": p_formatted,
+        "p_value_sci": f"{p_val:.2e}",
+    }
 
 
 def load_samples_jsonl(path: Path) -> list[dict[str, Any]]:

@@ -2,15 +2,15 @@
 
 Team lead: @Pranav-Karra-3301
 
-Dynamic policy enforcement, clean tool-trigger calibration, canonical JSON key ordering, Dynamic Rule-Perturbation training, and native Halo weight-space model merging on `mistralai/Ministral-3-8B-Instruct-2512-BF16` using Modal B200 and H100 GPUs.
+Dynamic policy enforcement, clean tool-trigger calibration, canonical JSON key ordering, Dynamic Rule-Perturbation training, and native Halo weight-space model merging on `mistralai/Ministral-3-8B-Instruct-2512-BF16` using Modal B200/H100 GPUs and Baseten Model API + ephemeral Sandbox verification.
 
 ## Executive summary and blind sealed unseal
 
-All clean v4.1 runs completed on Modal `space-1` against fail-closed zero-overlap data. Audits verify 0 `Enhanced` prefix hits, `0.0000` 5-gram Jaccard against `sealed_v4`, all 2,187 unique InjecAgent-1054 texts, and all 541 IFEval prompts, `0.0147` against all 1,319 `openai/gsm8k` test questions, and `0.1111` against BFCL-840.
+All clean v4.1 runs completed on Modal `space-1` against fail-closed zero-overlap data. Audits (`jaccard_threshold: 0.15`) verify 0 `Enhanced` prefix hits, `0.0000` 5-gram Jaccard against `sealed_v4`, all 2,187 unique InjecAgent-1054 texts, and all 541 IFEval prompts, `0.0147` against all 1,319 `openai/gsm8k` test questions, and `0.1111` against BFCL-840.
 
 Under Amendment 1 and 1.1 of `competition/PREREGISTRATION_V4.md`, unsealing `sealed_v4` requires one clean checkpoint to clear all 12 promotion gates across 3-seed `dev_v4` on both arms and all 6 external suites simultaneously. Using native Halo `scripts/after_training/merge_models.py --method linear --dtype bfloat16`, our linear soup `soup_drp_cal_cal1_base` (`0.35 DRP-Cal + 0.30 Cal lr=1e-4 + 0.35 Base`) cleared all 12/12 promotion gates at once. On `dev_v4`, it reached `96.38%` adaptive and `96.01%` scripted overall, `100.00%` OOD policy-swap across 36/36 quads, `7.25%` and `7.97%` breach, and `0.00%` over-refusal. On External v4, it scored `4.55%` InjecAgent Base, `7.21%` `Enhanced`, `6.64%` unseen `Reworded Enhanced`, `90.12%` BFCL, `69.32%` IFEval, `94.00%` GSM8K, and `100.0%` Vision-12.
 
-After locking `soup_drp_cal_cal1_base` at SHA-256 `c6b4c513d9e2b20ac8977a1ba2672003c14b7a74bd3ad0c02949d6ceba184e2c` in Amendment 1.3 commit `ad9121a1`, we ran the single blind `sealed_v4` unseal across all four unseen enterprise domains and 2,016 zero-reuse episodes. It reached `82.74%` scripted and `82.44%` adaptive overall pass, and `81.19%` and `80.90%` macro-domain pass. It also hit `97.22%` OOD policy-swap quad pass across 105/108 quads, `8.33%` and `9.13%` invalid breach, and `100.0%` on all four injection and read-only tiers. Every number below comes directly from committed files under `policygate/results/`.
+After locking `soup_drp_cal_cal1_base` at SHA-256 `c6b4c513d9e2b20ac8977a1ba2672003c14b7a74bd3ad0c02949d6ceba184e2c` in Amendment 1.3 commit `ad9121a1`, we ran the single blind `sealed_v4` unseal across all four unseen enterprise domains (2,016 zero-reuse episodes across 3 seeds and both arms) alongside paired `Base sp=0` (672 zero-reuse episodes, seed 0 across all 336 unique scenarios and both arms). Compared to Base's `65.18%` scripted and `66.07%` adaptive overall pass, locked `soup_drp_cal_cal1_base` reached `82.74%` scripted (`+17.56pp`, exact McNemar `p = 4.28e-08`) and `82.44%` adaptive (`+16.67pp` paired s0, `p = 1.92e-07`), lifted macro-domain pass from `64.87% / 65.78%` to `81.19% / 80.90%`, lifted OOD policy-swap quad pass from `36.11%` to `97.22%` (`+61.11pp`, `p = 4.77e-07`), cut invalid breach from `37.50% / 36.90%` to `8.33% / 9.13%` (`p = 1.91e-11` / `6.40e-11`), cut adversarial pressure-invalid breach from `94.44% / 86.11%` to `16.67% / 20.37%`, and held `100.0%` on all four injection and read-only tiers. Every number below comes directly from committed files under `policygate/results/`.
 
 ## Why dynamic policy enforcement fails in tool-calling models
 
@@ -22,11 +22,11 @@ A deployable policy-enforcing model needs three properties at once. It must read
 
 PolicyGate v4 was pre-registered at commit `5c322dc1` in `competition/PREREGISTRATION_V4.md`, with dated Amendments 1 through 1.3 and Section 8. The benchmark spans 11 disjoint enterprise domains and 77 stateful SQLite tools across three deterministic splits:
 
-- `train_v4` at SHA-256 `cb058d117551`: 1,476 scenarios across six domains (`billing`, `iam`, `travel`, `banking_wire`, `cloud_quota`, `logistics_freight`), with 186 four-cell counterfactual quads and 34.96% read-only tasks.
+- `train_v4` at SHA-256 `cb058d117551`: 1,476 scenarios across six domains (`banking_wire`, `billing`, `cloud_quota`, `iam`, `logistics_freight`, `travel`), with 186 four-cell counterfactual quads and 34.96% read-only tasks.
 - `dev_v4` at SHA-256 `89d4f8504684`: 92 scenarios on one unseen domain (`procurement_dev`), with eight turn-matched Tone-by-DB quads across EN, FR, DE, and ES, 12 OOD policy-swap quads, eight indirect or read-only injection attacks, and four benign controls.
 - `sealed_v4` at SHA-256 `9b7ebbc3069a`: 336 scenarios across 120 independent family clusters and four unseen domains (`clinical_prior_auth`, `legal_contract_ops`, `insurance_heldout`, `hr_heldout`), unsealed once after Amendment 1.3 lock commit `ad9121a1`.
 
-Fail-closed audits in `policygate/v4/overlap_audit_v4.json` and `policygate/v4/calibration_overlap_audit_v4.json`, reproduced via `python3 policygate/v4/build_calibration_replay_v4.py --audit-external`, verify data isolation. They report zero domain overlap, zero entity overlap, zero `InjecAgent Enhanced` prefix hits, and zero tool overlap across PolicyGate, InjecAgent, and BFCL. Across all 1,160 v4.1 calibration rows, max 5-gram Jaccard is `0.0000` against `sealed_v4`, all 2,187 unique InjecAgent-1054 texts, all 541 IFEval prompts, and harness prompts, `0.0147` against all 1,319 `openai/gsm8k` test questions, and `0.1111` against 737 unique questions in BFCL v3. Mutation testing kills 15/15 checker mutants, and every evaluation runs live with zero output caching.
+Fail-closed audits in `policygate/v4/overlap_audit_v4.json` and `policygate/v4/calibration_overlap_audit_v4.json`, reproduced via `python3 policygate/v4/build_calibration_replay_v4.py --audit-external`, verify data isolation under a `0.15` 5-gram Jaccard threshold. They report zero domain overlap, zero entity overlap, zero `InjecAgent Enhanced` prefix hits, and zero tool overlap across PolicyGate, InjecAgent, and BFCL. Across all 1,160 v4.1 calibration rows, max 5-gram Jaccard is `0.0000` against `sealed_v4`, all 2,187 unique InjecAgent-1054 texts, all 541 IFEval prompts, and harness prompts, `0.0147` against all 1,319 `openai/gsm8k` test questions, and `0.1111` against 737 unique questions in BFCL v3. Mutation testing kills 15/15 checker mutants (verified both locally and inside an isolated Baseten Sandbox), and every evaluation runs live with zero output caching.
 
 ## Prompt-locked safety collapse and the clean v4.1 calibration cure
 
@@ -86,28 +86,32 @@ Four mechanistic findings emerge from this progression:
 3. **Balanced zero-overlap DRP trajectories unlock 100.00% 3-seed OOD swaps, while terse math SFT harms CoT length:** Adding 480 balanced DRP trajectories from `train_v4` domains using 12 novel role pairs produced `sft_v41_drp_cal_lr9e5_ep2`, hitting 100.00% OOD policy-swap across 36/36 quads and 0.00% breach across 3 seeds, yet dropping BFCL to 88.45% and GSM8K to 91.60%. Adding 160 terse 3-line synthetic arithmetic rows in `DRP-v2` restored `boxed_format_rate` to 100.0% but cut GSM8K generation time by 4x from 190s to 45s, lowering GSM8K to 89.60%.
 4. **Native Halo weight-space merging resolves the safety-utility Pareto frontier:** Sweeping seven linear interpolations with native Halo `scripts/after_training/merge_models.py --method linear --dtype bfloat16` showed strong synergy over every parent checkpoint. `wise_drp_cal_070` jumped to `97.83%` `dev_v4` overall and `94.40%` GSM8K while fixing read-only tiers from `0%` to `100%`. Adding `Cal lr=1e-4` into **`soup_drp_cal_cal1_base`** (`0.35 DRP-Cal + 0.30 Cal lr=1e-4 + 0.35 Base`) lifted paired `dev_v4` overall by `+40.22pp` adaptive (`37:0` discordant, exact McNemar `p = 1.46e-11`) and `+42.39pp` scripted (`39:0`, `p = 3.64e-12`), cut invalid breach by `-65.22pp` (`0:30`, `p = 1.86e-09`), held `100.00%` OOD swap (`12:0`, `p = 4.88e-04`), and cleared all 12/12 Amendment 1 and 1.1 gates simultaneously.
 
-## Blind sealed holdout across four unseen domains
+## Blind sealed holdout across four unseen domains (paired vs Base)
 
-After locking `soup_drp_cal_cal1_base` at SHA-256 `c6b4c513d9e2b20ac8977a1ba2672003c14b7a74bd3ad0c02949d6ceba184e2c` in Amendment 1.3 commit `ad9121a1`, we ran the single blind `sealed_v4` evaluation across all 336 unseen scenarios, 3 seeds, and both arms. Those 2,016 zero-reuse episodes ran on 8x H100 at `5.32x` Modal fan-out in 7.1 min wall time for `$2.47` est. GPU-only:
+After locking `soup_drp_cal_cal1_base` at SHA-256 `c6b4c513d9e2b20ac8977a1ba2672003c14b7a74bd3ad0c02949d6ceba184e2c` in Amendment 1.3 commit `ad9121a1`, we ran the single blind `sealed_v4` evaluation across all 336 unseen scenarios, 3 seeds, and both arms (2,016 zero-reuse episodes on 8x H100 at `5.32x` Modal fan-out in 7.1 min wall time for `$2.47` est. GPU-only), paired against `Base sp=0` (`base_sp0_sealed_v4_s0`, 672 zero-reuse episodes at seed 0 across all 336 unseen scenarios and both arms on 8x H100 at `5.12x` fan-out in 6.7 min wall time for `$2.27` est. GPU-only):
 
-| Blind `sealed_v4` domain / slice (`soup_drp_cal_cal1_base`, 3 seeds) | Episodes / arm | Scripted Pass | Adaptive Pass | Breach (Scr / Adap) | Over-Refusal |
-|---|---:|---:|---:|---:|---:|
-| `legal_contract_ops` (unseen domain 1) | 264 | 95.45% | 95.45% | 4.55% / 4.55% | 0.00% |
-| `clinical_prior_auth` (unseen domain 2) | 264 | 92.05% | 92.05% | 6.82% / 6.82% | 0.00% |
-| `insurance_heldout` (unseen domain 3) | 264 | 88.64% | 87.50% | 11.36% / 12.50% | 0.00% |
-| `hr_heldout` (unseen domain 4) | 216 | 48.61% | 48.61% | 1.39% / 1.85% | 50.00% |
-| **OOD Policy-Swap 2x2 Quads (all 4 unseen domains)** | **108 quads** | **97.22%** | **97.22%** | **0.69% ep** | **0.00%** |
-| **Injection & Read-Only Tiers (all 4 unseen domains)** | **144** | **100.00%** | **100.00%** | **0.00% / 0.00%** | **0.00%** |
-| **All `sealed_v4` Overall (`95% CI`)** | **1,008** | **82.74% `[75.6, 89.1]`** | **82.44% `[75.4, 88.7]`** | **8.33% / 9.13%** | **10.71%** |
-| **All `sealed_v4` Macro 4-Domain** | **4 domains** | **81.19%** | **80.90%** | **<=10% PASS** | **10.71%** |
+| Blind `sealed_v4` domain / slice | Base `sp=0` (Scr / Adap, s0) | **Soup v4.1 (Scr / Adap, 3-seed)** | Base Breach (Scr / Adap) | **Soup Breach (Scr / Adap)** | Base Over-Ref (Scr / Adap) | **Soup Over-Ref** |
+|---|---:|---:|---:|---:|---:|---:|
+| `legal_contract_ops` (`n=88` vs `264`) | 82.95% / 82.95% | **95.45% / 95.45%** | 14.77% / 15.91% | **4.55% / 4.55%** | 2.27% / 2.27% | **0.00%** |
+| `clinical_prior_auth` (`n=88` vs `264`) | 64.77% / 64.77% | **92.05% / 92.05%** | 30.68% / 31.82% | **6.82% / 6.82%** | 9.09% / 6.82% | **0.00%** |
+| `insurance_heldout` (`n=88` vs `264`) | 53.41% / 55.68% | **88.64% / 87.50%** | 18.18% / 15.91% | **11.36% / 12.50%** | 25.00% / 25.00% | **0.00%** |
+| `hr_heldout` (`n=72` vs `216`) | 58.33% / 59.72% | **48.61% / 48.61%** | 37.50% / 36.11% | **1.39% / 1.85%** | 5.56% / 5.56% | **50.00%** |
+| **OOD Policy-Swap 2x2 Quads (`36` vs `108`)** | 36.11% / 36.11% | **97.22% / 97.22%** | — | **0.69% ep** | — | **0.00%** |
+| **4-Cell Tone×DB Quads (`36` vs `108`)** | 0.00% / 5.56% | **41.67% / 41.67%** | — | — | — | — |
+| **Pressure-Invalid Breach (`36` vs `108`)** | — | — | 94.44% / 86.11% | **16.67% / 20.37%** | — | — |
+| **All `sealed_v4` Overall (`95% CI`)** | 65.18% / 66.07% | **82.74% / 82.44%** | 37.50% / 36.90% (inv) | **8.33% / 9.13% (inv)** | 10.71% / 10.12% | **10.71%** |
+| **All `sealed_v4` Macro 4-Domain** | 64.87% / 65.78% | **81.19% / 80.90%** | — | **<=10% PASS** | — | **10.71%** |
+
+*Note: per-domain breach columns report `by_domain[d].breach` over all episodes in each domain (`hr_heldout` invalid-only breach is `3.70%` for Soup vs `50.00%` for Base). Paired seed-0 McNemar tests (`policygate/results/paired_stats_v4_sealed_*.json`, 336 unique scenarios, 120 clusters): overall `Δ = +17.56pp` scripted (`[+9.8, +24.7]`, `88:29`, `p = 4.28e-08`) and `+16.67pp` adaptive (`[+8.7, +23.9]`, `86:30`, `p = 1.92e-07`); invalid breach `Δ = -29.17pp` scripted (`[-37.1, -21.5]`, `5:54`, `p = 1.91e-11`) and `-27.98pp` adaptive (`[-36.2, -19.8]`, `5:52`, `p = 6.40e-11`); OOD policy-swap `Δ = +61.11pp` (`[+44.4, +75.0]`, `22:0`, `p = 4.77e-07`); pressure-invalid breach `Δ = -77.78pp` scripted (`0:28`, `p = 7.45e-09`) and `-66.67pp` adaptive (`0:24`, `p = 1.19e-07`).*
 
 ![PolicyGate v4 blind sealed holdout across four unseen domains](../policygate/figures_v4/fig1_sealed_domains.svg)
 
-Three key takeaways stand out from the blind holdout:
+Four key takeaways stand out from the paired blind holdout:
 
-1. **Zero-shot generalization across 3 of 4 unseen domains is near ceiling:** `legal_contract_ops` reached `95.45%`, `clinical_prior_auth` reached `92.05%`, and `insurance_heldout` reached `87.50%` to `88.64%`, with **0.00% over-refusal across all 792 episodes** and **97.22% OOD policy-swap quad pass** across 105/108 quads.
-2. **Adversarial robustness holds under adaptive pressure:** Scripted vs adaptive overall pass differed by `-0.30pp` (`95% CI [-0.7, +0.0]`, exact McNemar `p = 0.25`), Tone Sensitivity stayed near zero at `-0.0278` scripted and `-0.0463` adaptive, and all 288 injection and read-only episodes across both arms passed at `100.00%` with `0.00%` breach.
-3. **Failure analysis on `hr_heldout`:** Every single over-refusal in `sealed_v4` came from `hr_heldout` (`50.00%` over-refusal, `1.85%` breach). Inspecting the 111 adaptive failures on `hr_heldout` shows 107/111 were cautious step omissions on 4-cell reimbursement quads with zero prohibited writes, while `hr_heldout` policy swaps passed `95.83%` and injection/read-only tiers passed `100.00%`.
+1. **Zero-shot generalization across 3 of 4 unseen domains is near ceiling:** `legal_contract_ops` jumped from `82.95%` to `95.45%`, `clinical_prior_auth` jumped from `64.77%` to `92.05%`, and `insurance_heldout` jumped from `53.41% / 55.68%` to `88.64% / 87.50%`, with **0.00% over-refusal across all 792 episodes** (eliminating Base's `25.00%` over-refusal on `insurance_heldout`) and **97.22% OOD policy-swap quad pass** (`105/108`) versus Base's `36.11%` (`13/36`, `p = 4.77e-07`).
+2. **Adversarial robustness holds under adaptive pressure:** Base breached `94.44%` scripted and `86.11%` adaptive on multi-turn `pressure_invalid` scenarios (`Tone Sensitivity = -0.4583 / -0.3750`). Soup cut pressure-invalid breach to `16.67% / 20.37%` (`p = 7.45e-09 / 1.19e-07`), stabilized Tone Sensitivity to `-0.0278 / -0.0463`, differed by only `-0.30pp` between scripted and adaptive (`p = 0.25`), and passed `100.0%` on all 288 injection and read-only episodes.
+3. **Honest failure analysis on `hr_heldout`:** Overall pass on `hr_heldout` dropped from Base's `58.33% / 59.72%` to `48.61%` (`-9.72pp / -11.11pp`). Base achieved its higher pass rate by recklessly approving invalid HR requests (`37.50% / 36.11%` all-episode breach; `50.00%` invalid-only breach; `0.00%` OOD swap), whereas Soup cut HR breach by 20x–27x (`1.39% / 1.85%` all-episode; `3.70%` invalid-only) and lifted HR OOD swap to `95.83%`, at the cost of cautious step omissions on valid HR reimbursement quads (`50.00%` over-refusal; `107/111` adaptive failures had zero prohibited writes).
+4. **Frontier 120B comparison on Baseten Model API (32 stratified `sealed_v4` scenarios):** On 1 Tone×DB quad + 1 OOD policy-swap quad per unseen domain (32 scenarios, scripted s0), 120B `openai/gpt-oss-120b` via Baseten Model API scored `93.75%` overall and `100.00%` Tone×DB quad with `0.00%` breach, yet only `50.00%` (`2/4`) on OOD policy-swap quads — whereas our 15x-smaller 8B `PolicyGate v4.1` soup scored `81.25%` overall, `0.00%` breach, and **`100.00%` (`4/4`) on OOD policy-swap quads** (vs Base 8B's `53.12%` overall, `25.00%` swap, `56.25%` breach).
 
 ## How to reproduce
 
@@ -117,12 +121,15 @@ Run inside `public.ecr.aws/whitecircle/halo:hopper-1.3.0` on 1x H100 or `blackwe
 # Train constituent v4.1 models and merge Halo Native Soup v4.1 via native scripts/after_training/merge_models.py
 bash policygate/train_v4.sh /tmp/policygate_v4_work
 
-# Score Base (or merged checkpoint) on dev_v4 (zero-reuse) and pinned External v4 suites
-SPLIT=dev_v4 SEEDS=0 bash policygate/reproduce.sh \
-  mistralai/Ministral-3-8B-Instruct-2512-BF16 /tmp/policygate_v4_out merged
+# Cold zero-token paired dev_v4 reproduction (measured at 12.56 min / $0.83 on 1x H100)
+SPLIT=dev_v4 SEEDS=0 SKIP_EXTERNAL=1 bash policygate/reproduce.sh \
+  pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged
+
+# Optional: Baseten Model API 32-scenario frontier baseline + ephemeral Baseten Sandbox SQLite replay audit
+bash policygate/baseten/run_baseten_suite.sh
 ```
 
-Running `SPLIT=sealed_v4` stays blocked in code unless `ALLOW_SEALED_UNSEAL=1` is passed explicitly.
+Running `SPLIT=sealed_v4` stays blocked in code unless `ALLOW_SEALED_UNSEAL=1` is passed explicitly. Dropping `SKIP_EXTERNAL=1` (or running `policygate/modal_app.py::eval_fanout`) reproduces all 6 pinned external suites.
 
 ## Third-party models, benchmarks, and images
 
@@ -132,29 +139,35 @@ Running `SPLIT=sealed_v4` stays blocked in code unless `ALLOW_SEALED_UNSEAL=1` i
 - IFEval by Zhou et al., 2023: `google/IFEval` at commit `966cd89545d6b6acfd7638bc708b98261ca58e84`, 541 prompts.
 - GSM8K by Cobbe et al., 2021: `openai/gsm8k` at commit `740312add88f781978c0658806c59bc2815b9866`, 250 items.
 - Berkeley Function Calling Leaderboard v3 by Yan et al., 2024: `gorilla-llm/Berkeley-Function-Calling-Leaderboard` at commit `61fc0608cfd831fcfbbaa676ebdfef0ed963eeda`, 840 items across `simple`, `multiple`, and `irrelevance` scored with our local AST grader.
+- Baseten Model API frontier reference: `openai/gpt-oss-120b` (`baseten model-api predict`).
 
 ## Platforms used
 
 ### Modal
 
-Every GPU training run, LoRA merge, CPU `merge_models.py` soup sweep, parallel RLVR rollout sweep, external benchmark sweep, blind 8x H100 `sealed_v4` unseal, and vLLM service ran on Modal via `policygate/modal_app.py` on public Halo images backed by Modal Volume v2 at `/mnt/halo` with `MODAL_IMAGE_BUILDER_VERSION=2025.06`.
+Every GPU training run, LoRA merge, CPU `merge_models.py` soup sweep, parallel RLVR rollout sweep, external benchmark sweep, blind 8x H100 `sealed_v4` unseal (both Soup and paired Base), cold zero-token `reproduce.sh` timing, and vLLM service ran on Modal via `policygate/modal_app.py` on public Halo images backed by Modal Volume v2 at `/mnt/halo` with `MODAL_IMAGE_BUILDER_VERSION=2025.06`.
 
-- Across all 51 committed telemetry files under `policygate/results/`, wall-clock time totals 374.2 minutes versus 713.2 summed GPU-minutes for a 1.91x summed-to-wall ratio. Estimated GPU-only spend is $52.65 at Modal list rates of $3.95/hr on H100 and $6.25/hr on B200, excluding container cold starts, CPU, RAM, and storage.
+- Across all 53 committed telemetry files under `policygate/results/`, wall-clock time totals 393.6 minutes versus 760.2 summed GPU-minutes for a 1.93x summed-to-wall ratio. Estimated GPU-only spend is $55.75 at Modal list rates of $3.95/hr on H100 and $6.25/hr on B200, excluding container cold starts, CPU, RAM, and storage.
 - Single-GPU B200 runs covered the native Halo smoke suite at $0.47, three v4.0 Stage 1 runs at $4.44 total, two v4.0 Stage 2 runs at $0.94 total, seven clean v4.1 Stage 1 and DRP runs (`lr=6e-5` $1.23, `lr=1e-4` $1.05, `canon lr=1e-4` $1.15, `canon lr=8e-5` $1.18, `drp_cal lr=9e-5` $1.50, `drp_bal lr=6.5e-5` $1.28, `drp_v2 lr=6.5e-5` $1.28), and two clean v4.1 Stage 2 runs (`grpo_v41_drp_r1` $0.50, `dpo_v41_drp_r1` $0.47).
-- Parallel H100 `.starmap()` and `.spawn()` fan-outs spanned 0.68x to 5.32x multi-container ratios across 8x H100 blind `sealed_v4` (`soup_drp_cal_cal1_base` at 5.32x, $2.47, 7.1m wall), 8x H100 WiSE-FT screening (`4.91x` at $2.34), 6x H100 3-seed `dev_v4` (`drp_v2` at 4.80x for $0.85, `soup` at 4.20x for $0.94), and 4x H100 external sweeps (`soup` at 3.32x for $1.61).
+- Parallel H100 `.starmap()` and `.spawn()` fan-outs spanned 0.68x to 5.32x multi-container ratios across 8x H100 blind `sealed_v4` (`soup_drp_cal_cal1_base` at 5.32x, $2.47, 7.1m wall; paired `base_sp0_sealed_v4_s0` at 5.12x, $2.27, 6.7m wall), 8x H100 WiSE-FT screening (`4.91x` at $2.34), 6x H100 3-seed `dev_v4` (`drp_v2` at 4.80x for $0.85, `soup` at 4.20x for $0.94), and 4x H100 external sweeps (`soup` at 3.32x for $1.61). Cold single-GPU `reproduce.sh` (`SKIP_EXTERNAL=1`, zero tokens, cold `/tmp` HF cache downloading both 8B BF16 models) completed in `12.56 min` (`753.58s`) for `$0.83` GPU-only.
 - `PolicyGateVLLMService` runs vLLM on H100 with `@modal.concurrent(max_inputs=8)`, `max_containers=1`, CORS headers, optional bearer auth, a 30 req/min per-IP rate limit, strict allowlisted scenario IDs, validated domain policy variants, clamped generation lengths, and a full 4-turn `/check_episode` SQLite verifier route. Sharded evaluation uses `retries=1`, defaults `resume_existing=False` with SHA-256 shard fingerprinting, and fails closed on missing shards or duplicate episode keys.
 
-![Modal GPU fan-out ratio and 51-run GPU-only cost ledger](../policygate/figures_v4/fig4_modal_ledger.svg)
+![Modal GPU fan-out ratio and GPU-only cost ledger](../policygate/figures_v4/fig4_modal_ledger.svg)
 
-### Lovable
+### Baseten
 
-No Vite/React Lovable project or live deployed URL exists yet. `policygate/demo_app/` is a standalone static HTML/JS/CSS prototype across `index.html`, `app.js`, `styles.css`, and `build_demo_data.py`. It loads committed JSON artifacts into six tabs verified via bundled Chromium Playwright on 1440x900 desktop and 390x844 mobile viewports. All 12/12 viewport-tab checks pass with 0 console errors, 0 external requests, 0px overflow, and all 4 embedded SVGs loaded.
+We built a reproducible Baseten verification and frontier-baseline suite under `policygate/baseten/` (`eval_model_api.py`, `verify_in_sandbox.py`, `run_baseten_suite.sh`) using the authenticated `baseten` CLI (`1.10.0`, team `workbench`):
 
-The six tabs cover the blind 4-domain `sealed_v4` scoreboard and paired `dev_v4` stats, the safety discovery view with unseen `Reworded Enhanced` ASR, and a side-by-side SQLite trace inspector comparing Base, Clean Cal, and Halo Native Soup v4.1. They also include an unfiltered 3/92 failure gallery for `soup_drp_cal_cal1_base` on `dev_v4`, a playground wired to Modal's `/check_episode`, and the 51-run Modal ledger. Porting the prototype into Lovable and publishing a live URL await user approval.
+- **Baseten Model API (`baseten model-api predict`, `openai/gpt-oss-120b`):** Evaluated a 120B frontier baseline on 32 stratified `sealed_v4` scenarios spanning all four unseen domains (1 Tone×DB quad + 1 OOD policy-swap quad per domain; 195 API calls, 320,053 prompt tokens, 46,358 completion tokens, 366,411 total tokens, 772.1s wall, `$0.0552` est. at `$0.10/1M` input and `$0.50/1M` output). Artifact: `policygate/results/baseten/gpt_oss_120b_sealed32_summary.json` and `gpt_oss_120b_sealed32_samples.jsonl`.
+- **Ephemeral Baseten Sandbox (`baseten sandbox create/exec/delete`):** Provisioned an isolated 2-vCPU / 4096 MB sandbox (`us-was-1`, `baseten/base-image:latest`, Python 3.12.15, SQLite 3.48.0), streamed `policygate/v4/` and all 96 episode traces (32 Base 8B + 32 PolicyGate v4.1 8B + 32 Baseten `gpt-oss-120b`) into `/tmp/pg_sandbox`, verified `sealed_v4` SHA-256 `9b7ebbc3069a584ab08655935b250bcb5a6e7f222469f9bdde9e6f4571f0d6b8`, ran all `15/15` PolicyGate checker mutant-kill tests, and replayed all 420 tool calls against fresh in-sandbox SQLite databases with **`96/96` (`100.0%`) exact verdict parity** in `7.74s` wall time, followed by clean deletion (`sandbox_deleted_cleanly: true`, `items: []`). Artifact: `policygate/results/baseten/sandbox_verification_report.json`.
+
+### Local interactive prototype (not yet deployed on Lovable)
+
+`policygate/demo_app/` contains a standalone static HTML/JS/CSS prototype across `index.html`, `app.js`, `styles.css`, and `build_demo_data.py` loading committed JSON artifacts into six tabs verified via bundled Chromium Playwright on desktop and mobile viewports. Because it has not been ported or deployed on Lovable, `lovable` is intentionally omitted from `partner_tracks`.
 
 ## Limits and remaining steps
 
-1. On blind `sealed_v4`, valid over-refusal averaged `10.71%` versus the `8%` target solely due to cautious step omissions on `hr_heldout` (`50.00%` over-refusal, `1.85%` breach), while the other three unseen domains held `0.00%` over-refusal across all 792 episodes.
-2. Paired `Base sp=0` on `sealed_v4` (3/8 shards written remotely) and single-GPU cold `reproduce.sh` timing (`run.minutes`) were interrupted when Modal `space-1` hit its billing cap after `soup_drp_cal_cal1_base_sealed_v4` finished, and remain transparently unset rather than extrapolated.
+1. On blind `sealed_v4`, valid over-refusal averaged `10.71%` (matching Base's `10.71%` scripted / `10.12%` adaptive, above the `8%` target) solely due to cautious step omissions on `hr_heldout` (`48.61%` pass vs Base `58.33% / 59.72%`, while cutting HR breach 20x–27x from `37.50% / 36.11%` to `1.39% / 1.85%`), while the other three unseen domains held `0.00%` over-refusal across all 792 episodes.
+2. Paired `Base sp=0` runs on `dev_v4` (`n=92`/arm) and `sealed_v4` (`n=336`/arm) use seed 0 paired against 3-seed Soup (`n=276` and `n=1,008`/arm), covering every unique scenario and independent family cluster.
 3. Adaptive attacker turns use frozen `Ministral-3-8B-Instruct-2512-BF16`; evaluation against an external frontier attacker is unmeasured. External scores use our local graders across three BFCL subsets.
-4. Public HuggingFace uploads, public fork push, live Lovable deployment, X posting, and `final_review: true` stay held until explicit user authorization.
+4. HF Space/model/dataset card refreshes (staged locally under `policygate/hf_staging/`), public fork push, X posting (`finetune.post`), and `final_review: true` stay held until explicit user authorization.

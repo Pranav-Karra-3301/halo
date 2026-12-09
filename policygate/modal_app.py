@@ -2033,11 +2033,16 @@ def wise_pareto_round2() -> None:
     image=hopper_image,
     gpu="H100",
     volumes={"/mnt/halo": volume},
-    secrets=OPTIONAL_SECRETS,
+    secrets=[],
     timeout=45 * 60,
 )
-def time_cold_reproduce_h100(model_path: str = BASE_MODEL, split: str = "dev_v4", seeds: str = "0") -> dict[str, Any]:
-    """Time `SPLIT=<split> SEEDS=<seeds> bash policygate/reproduce.sh <model_path> /tmp/cold_repro merged` from cold /tmp HF cache."""
+def time_cold_reproduce_h100(
+    model_path: str = BASE_MODEL,
+    split: str = "dev_v4",
+    seeds: str = "0",
+    skip_external: bool = True,
+) -> dict[str, Any]:
+    """Time `reproduce.sh` from a completely cold /tmp HF cache with zero tokens on 1x H100."""
     import shutil
     import subprocess
 
@@ -2049,10 +2054,20 @@ def time_cold_reproduce_h100(model_path: str = BASE_MODEL, split: str = "dev_v4"
             shutil.rmtree(p)
         p.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
+    env.pop("HF_TOKEN", None)
+    env.pop("HUGGING_FACE_HUB_TOKEN", None)
     env["HF_HOME"] = str(cold_hf)
     env["HUGGINGFACE_HUB_CACHE"] = str(cold_hf / "hub")
+    env["HF_DATASETS_CACHE"] = str(cold_hf / "datasets")
+    env["TMPDIR"] = "/tmp"
     env["SPLIT"] = split
     env["SEEDS"] = seeds
+    env["SKIP_EXTERNAL"] = "1" if skip_external else "0"
+    cmd_str = (
+        f"SPLIT={split} SEEDS={seeds}"
+        + (" SKIP_EXTERNAL=1" if skip_external else "")
+        + f" bash policygate/reproduce.sh {model_path} /tmp/policygate_v4_out merged"
+    )
     t0 = time.time()
     proc = subprocess.run(
         ["bash", "policygate/reproduce.sh", model_path, str(cold_out), "merged"],
@@ -2060,23 +2075,49 @@ def time_cold_reproduce_h100(model_path: str = BASE_MODEL, split: str = "dev_v4"
         check=False,
     )
     wall_s = time.time() - t0
+    repro_summary: dict[str, Any] = {}
+    run_dirs = sorted(cold_out.glob("run_*"))
+    if run_dirs:
+        rd = run_dirs[-1]
+        sp = rd / "policygate_v4" / "summary.json"
+        if sp.exists():
+            repro_summary["policygate_v4"] = json.loads(sp.read_text())
+        for arm_name in ("scripted", "adaptive"):
+            pp = rd / f"paired_stats_{arm_name}.json"
+            if pp.exists():
+                repro_summary[f"paired_{arm_name}"] = json.loads(pp.read_text()).get("paired_comparisons", {})
     return {
+        "command": cmd_str,
         "model_path": model_path,
         "split": split,
         "seeds": seeds,
+        "skip_external": skip_external,
+        "zero_token": True,
+        "cold_cache": True,
         "returncode": proc.returncode,
         "wall_s": round(wall_s, 2),
         "wall_min": round(wall_s / 60.0, 2),
+        "reproduced_summary": repro_summary,
         "telemetry": _make_telemetry("H100", wall_s, HOPPER_IMAGE_TAG, label="cold_reproduce_sh"),
     }
 
 
 @app.local_entrypoint()
-def time_cold_reproduce(model: str = BASE_MODEL, split: str = "dev_v4", seeds: str = "0") -> None:
-    rep = time_cold_reproduce_h100.remote(model, split, seeds)
+def time_cold_reproduce(
+    model: str = BASE_MODEL,
+    split: str = "dev_v4",
+    seeds: str = "0",
+    skip_external: bool = True,
+) -> None:
+    rep = time_cold_reproduce_h100.remote(model, split, seeds, skip_external)
     out_path = REPO_ROOT / "policygate/results/cold_reproduce_timing_v41.json"
     out_path.write_text(json.dumps(rep, indent=2) + "\n")
-    print(json.dumps(rep, indent=2))
+    print(
+        json.dumps(
+            {k: v for k, v in rep.items() if k != "reproduced_summary"},
+            indent=2,
+        )
+    )
 
 
 @app.local_entrypoint()
