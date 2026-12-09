@@ -1,0 +1,615 @@
+{
+  "schema_version": 1,
+  "experiment": "fp32_ground_truth_and_5step_adapter_parity",
+  "model": "meta-models/Muse-Glimmer-30B",
+  "model_revision": "1297fd7dfeac4598948a5d15886968435c81c2b7",
+  "row": "muse-glimmer-30b-sft-lora-1gpu",
+  "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+  "locked_head_commit": "ba40636d00221263f76f45721177019201f5b433",
+  "verified_base_git_head": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+  "verified_head_git_head": "ba40636d00221263f76f45721177019201f5b433",
+  "verified_fp32_git_head": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+  "fp32_config": {
+    "dtype": "float32",
+    "attn_implementation": "sdpa",
+    "HALO_FLEX_SLIDING": "0",
+    "HALO_FP32_MATMUL_PRECISION": "highest",
+    "cudnn_allow_tf32": false,
+    "base_param_dtypes": [
+      "torch.float32"
+    ],
+    "trainable_param_dtypes": [
+      "torch.float32"
+    ]
+  },
+  "hardware": {
+    "gpu_name": "NVIDIA B200",
+    "gpu_uuid": "GPU-648d0a4d-17c8-d2da-cb9c-02f4f1c112fc",
+    "gpu_memory": "183359 MiB",
+    "driver_version": "620.70.06",
+    "hostname": "modal",
+    "image": "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
+  },
+  "timing_and_cost": {
+    "started_at_utc": "2026-12-09T18:18:02.529757+00:00",
+    "ended_at_utc": "2026-12-09T18:24:38.003489+00:00",
+    "container_wall_seconds": 395.5,
+    "estimated_gpu_usd": 0.823,
+    "estimated_container_usd": 1.0331
+  },
+  "fp32_ground_truth_step1": {
+    "1024x1": {
+      "batch_digests_match": true,
+      "batch_digest": "a2f9fb6764d96b8d",
+      "valid_tokens": 733,
+      "runs": {
+        "base_fp32_sdpa": {
+          "loss": 0.976716,
+          "grad_norm_fp32": 2.340893,
+          "grad_norm_foreach": 2.340893,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 158.39,
+          "exec_mode": "single_pass"
+        },
+        "base_bf16_fa4": {
+          "loss": 0.976116,
+          "grad_norm_fp32": 2.314003,
+          "grad_norm_foreach": 2.3125,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 80.88,
+          "exec_mode": "single_pass"
+        },
+        "base_bf16_fa2": {
+          "loss": 0.976571,
+          "grad_norm_fp32": 2.63248,
+          "grad_norm_foreach": 2.625,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 80.89,
+          "exec_mode": "single_pass"
+        },
+        "base_bf16_sdpa": {
+          "loss": 0.976072,
+          "grad_norm_fp32": 2.299637,
+          "grad_norm_foreach": 2.296875,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 80.89,
+          "exec_mode": "single_pass"
+        },
+        "head_ba40636d_bf16_fa4": {
+          "loss": 0.97758,
+          "grad_norm_fp32": 2.327501,
+          "grad_norm_foreach": 2.328125,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 73.46,
+          "exec_mode": "single_pass"
+        }
+      },
+      "vs_fp32": {
+        "base_bf16_fa4": {
+          "count": 364,
+          "global_cosine": 0.952309,
+          "global_rel_l2_diff": 0.307279,
+          "max_abs_diff": 0.01981404,
+          "ref_l2_norm": 2.340893,
+          "cand_l2_norm": 2.314001,
+          "per_tensor_cosine": {
+            "min": 0.439289,
+            "p5": 0.714604,
+            "median": 0.9542,
+            "mean": 0.918486
+          },
+          "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight",
+          "loss_abs_diff_vs_fp32": 0.0006,
+          "grad_norm_ratio_vs_fp32": 0.9885,
+          "grad_norm_abs_err_vs_fp32": 0.026891
+        },
+        "base_bf16_fa2": {
+          "count": 364,
+          "global_cosine": 0.906957,
+          "global_rel_l2_diff": 0.474113,
+          "max_abs_diff": 0.04084855,
+          "ref_l2_norm": 2.340893,
+          "cand_l2_norm": 2.632478,
+          "per_tensor_cosine": {
+            "min": 0.519074,
+            "p5": 0.785596,
+            "median": 0.954705,
+            "mean": 0.916099
+          },
+          "worst_tensor": "base_model.model.model.language_model.layers.46.self_attn.k_proj.lora_B.default.weight",
+          "loss_abs_diff_vs_fp32": 0.000145,
+          "grad_norm_ratio_vs_fp32": 1.1246,
+          "grad_norm_abs_err_vs_fp32": 0.291587
+        },
+        "base_bf16_sdpa": {
+          "count": 364,
+          "global_cosine": 0.950141,
+          "global_rel_l2_diff": 0.313484,
+          "max_abs_diff": 0.01682868,
+          "ref_l2_norm": 2.340893,
+          "cand_l2_norm": 2.299635,
+          "per_tensor_cosine": {
+            "min": 0.370077,
+            "p5": 0.674119,
+            "median": 0.954957,
+            "mean": 0.912659
+          },
+          "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight",
+          "loss_abs_diff_vs_fp32": 0.000644,
+          "grad_norm_ratio_vs_fp32": 0.9824,
+          "grad_norm_abs_err_vs_fp32": 0.041256
+        },
+        "head_ba40636d_bf16_fa4": {
+          "count": 364,
+          "global_cosine": 0.957807,
+          "global_rel_l2_diff": 0.289719,
+          "max_abs_diff": 0.01932576,
+          "ref_l2_norm": 2.340893,
+          "cand_l2_norm": 2.327499,
+          "per_tensor_cosine": {
+            "min": 0.53803,
+            "p5": 0.835114,
+            "median": 0.955109,
+            "mean": 0.9376
+          },
+          "worst_tensor": "base_model.model.model.language_model.layers.46.self_attn.k_proj.lora_B.default.weight",
+          "loss_abs_diff_vs_fp32": 0.000864,
+          "grad_norm_ratio_vs_fp32": 0.9943,
+          "grad_norm_abs_err_vs_fp32": 0.013392
+        }
+      },
+      "head_vs_base_fa4": {
+        "count": 364,
+        "global_cosine": 0.993736,
+        "global_rel_l2_diff": 0.112423,
+        "max_abs_diff": 0.00410271,
+        "ref_l2_norm": 2.314001,
+        "cand_l2_norm": 2.327499,
+        "per_tensor_cosine": {
+          "min": 0.829737,
+          "p5": 0.932478,
+          "median": 0.997191,
+          "mean": 0.9838
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.q_proj.lora_B.default.weight",
+        "loss_abs_diff": 0.001464,
+        "grad_norm_ratio": 1.0058
+      }
+    },
+    "4096x1": {
+      "batch_digests_match": true,
+      "batch_digest": "3ad3cfda419b32e6",
+      "valid_tokens": 3251,
+      "runs": {
+        "base_fp32_sdpa": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 2.00 GiB. GPU 0 has a total capacity of 178.36 GiB of which 1.20 GiB is free. Process 1 has 177.15 GiB memory in use. Of the allocated memory 175.59 GiB is allocated by PyTorch, and 744.36 MiB is reserved by PyTorch but unallocated. If reserved but unallocated m"
+        },
+        "base_bf16_fa4": {
+          "loss": 1.068119,
+          "grad_norm_fp32": 1.209551,
+          "grad_norm_foreach": 1.210938,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 154.95,
+          "exec_mode": "single_pass"
+        },
+        "base_bf16_fa2": {
+          "loss": 1.067878,
+          "grad_norm_fp32": 1.571373,
+          "grad_norm_foreach": 1.570312,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 154.95,
+          "exec_mode": "single_pass"
+        },
+        "base_bf16_sdpa": {
+          "loss": 1.067726,
+          "grad_norm_fp32": 1.206819,
+          "grad_norm_foreach": 1.203125,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 158.45,
+          "exec_mode": "single_pass"
+        },
+        "head_ba40636d_bf16_fa4": {
+          "loss": 1.068601,
+          "grad_norm_fp32": 1.264604,
+          "grad_norm_foreach": 1.265625,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 97.95,
+          "exec_mode": "single_pass"
+        }
+      },
+      "vs_fp32": {},
+      "head_vs_base_fa4": {
+        "count": 364,
+        "global_cosine": 0.930387,
+        "global_rel_l2_diff": 0.384236,
+        "max_abs_diff": 0.00816345,
+        "ref_l2_norm": 1.20955,
+        "cand_l2_norm": 1.264603,
+        "per_tensor_cosine": {
+          "min": 0.352991,
+          "p5": 0.549879,
+          "median": 0.946975,
+          "mean": 0.869328
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight",
+        "loss_abs_diff": 0.000482,
+        "grad_norm_ratio": 1.0455
+      }
+    },
+    "8192x1": {
+      "batch_digests_match": true,
+      "batch_digest": "afbfe53ab0a72b64",
+      "valid_tokens": null,
+      "runs": {
+        "base_fp32_sdpa": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 8.00 GiB. GPU 0 has a total capacity of 178.36 GiB of which 5.87 GiB is free. Process 1 has 172.48 GiB memory in use. Of the allocated memory 171.36 GiB is allocated by PyTorch, and 293.47 MiB is reserved by PyTorch but unallocated. If reserved but unallocated m"
+        },
+        "base_bf16_fa4": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 104.00 MiB. GPU 0 has a total capacity of 178.36 GiB of which 36.12 MiB is free. Process 1 has 178.31 GiB memory in use. Of the allocated memory 177.42 GiB is allocated by PyTorch, and 47.16 MiB is reserved by PyTorch but unallocated. If reserved but unallocated"
+        },
+        "base_bf16_fa2": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 104.00 MiB. GPU 0 has a total capacity of 178.36 GiB of which 36.12 MiB is free. Process 1 has 178.31 GiB memory in use. Of the allocated memory 177.42 GiB is allocated by PyTorch, and 47.14 MiB is reserved by PyTorch but unallocated. If reserved but unallocated"
+        },
+        "base_bf16_sdpa": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 312.00 MiB. GPU 0 has a total capacity of 178.36 GiB of which 256.12 MiB is free. Process 1 has 178.10 GiB memory in use. Of the allocated memory 177.13 GiB is allocated by PyTorch, and 126.83 MiB is reserved by PyTorch but unallocated. If reserved but unallocat"
+        },
+        "head_ba40636d_bf16_fa4": {
+          "loss": 1.005013,
+          "grad_norm_fp32": 1.020373,
+          "grad_norm_foreach": 1.023438,
+          "n_nonzero_grads": 364,
+          "peak_allocated_gib": 138.77,
+          "exec_mode": "single_pass"
+        }
+      },
+      "vs_fp32": {},
+      "head_vs_base_fa4": null
+    },
+    "2048x16": {
+      "batch_digests_match": true,
+      "batch_digest": "00794db5959f23ce",
+      "valid_tokens": null,
+      "runs": {
+        "base_fp32_sdpa": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 624.00 MiB. GPU 0 has a total capacity of 178.36 GiB of which 40.12 MiB is free. Process 1 has 178.31 GiB memory in use. Of the allocated memory 176.95 GiB is allocated by PyTorch, and 539.16 MiB is reserved by PyTorch but unallocated. If reserved but unallocate"
+        },
+        "base_bf16_fa4": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 1.22 GiB. GPU 0 has a total capacity of 178.36 GiB of which 674.12 MiB is free. Process 1 has 177.69 GiB memory in use. Of the allocated memory 176.76 GiB is allocated by PyTorch, and 92.27 MiB is reserved by PyTorch but unallocated. If reserved but unallocated "
+        },
+        "base_bf16_fa2": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 1.22 GiB. GPU 0 has a total capacity of 178.36 GiB of which 674.12 MiB is free. Process 1 has 177.69 GiB memory in use. Of the allocated memory 176.76 GiB is allocated by PyTorch, and 92.26 MiB is reserved by PyTorch but unallocated. If reserved but unallocated "
+        },
+        "base_bf16_sdpa": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 208.00 MiB. GPU 0 has a total capacity of 178.36 GiB of which 32.12 MiB is free. Process 1 has 178.32 GiB memory in use. Of the allocated memory 177.31 GiB is allocated by PyTorch, and 164.26 MiB is reserved by PyTorch but unallocated. If reserved but unallocate"
+        },
+        "head_ba40636d_bf16_fa4": {
+          "oom": true,
+          "error": "CUDA out of memory. Tried to allocate 1.22 GiB. GPU 0 has a total capacity of 178.36 GiB of which 1.24 GiB is free. Process 1 has 177.11 GiB memory in use. Of the allocated memory 175.59 GiB is allocated by PyTorch, and 705.72 MiB is reserved by PyTorch but unallocated. If reserved but unallocated m"
+        }
+      },
+      "vs_fp32": {},
+      "head_vs_base_fa4": null
+    }
+  },
+  "multistep_5step_parity_4096x1": {
+    "shape": "4096x1",
+    "max_steps": 5,
+    "head_extra_env": "HALO_ADAPTIVE_SINGLE_GPU_GC=1",
+    "head_adaptive_gc_final_checkpointed_layers": 0,
+    "init_lora_exact_match": {
+      "action": "verified_natural_init",
+      "tensors": 728,
+      "max_abs_diff_vs_base": 0.0,
+      "exact_match": true
+    },
+    "all_5_batch_digests_match": true,
+    "max_step_loss_abs_diff": 0.002492,
+    "per_step": [
+      {
+        "step": 1,
+        "batch_digest_match": true,
+        "batch_digest": "3ad3cfda419b32e6",
+        "base_loss": 1.068119,
+        "head_loss": 1.068601,
+        "loss_abs_diff": 0.000482,
+        "base_grad_norm": 1.210938,
+        "head_grad_norm": 1.265625,
+        "base_clipped": true,
+        "head_clipped": true,
+        "base_nonzero_grads": {
+          "total": 364,
+          "lora_A": 0,
+          "lora_B": 364
+        },
+        "head_nonzero_grads": {
+          "total": 364,
+          "lora_A": 0,
+          "lora_B": 364
+        },
+        "head_adaptive_gc_checkpointed_layers": null
+      },
+      {
+        "step": 2,
+        "batch_digest_match": true,
+        "batch_digest": "4dbf4a93e7e01402",
+        "base_loss": 0.902945,
+        "head_loss": 0.902967,
+        "loss_abs_diff": 2.2e-05,
+        "base_grad_norm": 1.0625,
+        "head_grad_norm": 1.1875,
+        "base_clipped": true,
+        "head_clipped": true,
+        "base_nonzero_grads": {
+          "total": 728,
+          "lora_A": 364,
+          "lora_B": 364
+        },
+        "head_nonzero_grads": {
+          "total": 728,
+          "lora_A": 364,
+          "lora_B": 364
+        },
+        "head_adaptive_gc_checkpointed_layers": null
+      },
+      {
+        "step": 3,
+        "batch_digest_match": true,
+        "batch_digest": "a65e75d53063f433",
+        "base_loss": 0.659086,
+        "head_loss": 0.65909,
+        "loss_abs_diff": 4e-06,
+        "base_grad_norm": 0.703125,
+        "head_grad_norm": 0.695312,
+        "base_clipped": false,
+        "head_clipped": false,
+        "base_nonzero_grads": {
+          "total": 728,
+          "lora_A": 364,
+          "lora_B": 364
+        },
+        "head_nonzero_grads": {
+          "total": 728,
+          "lora_A": 364,
+          "lora_B": 364
+        },
+        "head_adaptive_gc_checkpointed_layers": 0
+      },
+      {
+        "step": 4,
+        "batch_digest_match": true,
+        "batch_digest": "3416a7e8376782d7",
+        "base_loss": 0.678154,
+        "head_loss": 0.679178,
+        "loss_abs_diff": 0.001025,
+        "base_grad_norm": 0.890625,
+        "head_grad_norm": 0.945312,
+        "base_clipped": false,
+        "head_clipped": false,
+        "base_nonzero_grads": {
+          "total": 728,
+          "lora_A": 364,
+          "lora_B": 364
+        },
+        "head_nonzero_grads": {
+          "total": 728,
+          "lora_A": 364,
+          "lora_B": 364
+        },
+        "head_adaptive_gc_checkpointed_layers": 0
+      },
+      {
+        "step": 5,
+        "batch_digest_match": true,
+        "batch_digest": "a2000ab51229fe11",
+        "base_loss": 1.14341,
+        "head_loss": 1.145902,
+        "loss_abs_diff": 0.002492,
+        "base_grad_norm": 24.625,
+        "head_grad_norm": 0.71875,
+        "base_clipped": true,
+        "head_clipped": false,
+        "base_nonzero_grads": {
+          "total": 728,
+          "lora_A": 364,
+          "lora_B": 364
+        },
+        "head_nonzero_grads": {
+          "total": 728,
+          "lora_A": 364,
+          "lora_B": 364
+        },
+        "head_adaptive_gc_checkpointed_layers": 0
+      }
+    ],
+    "step1_grad_parity_lora_B": {
+      "count": 364,
+      "global_cosine": 0.953148,
+      "global_rel_l2_diff": 0.316814,
+      "max_abs_diff": 0.0084343,
+      "ref_l2_norm": 1.208668,
+      "cand_l2_norm": 1.2658,
+      "per_tensor_cosine": {
+        "min": 0.376638,
+        "p5": 0.579452,
+        "median": 0.974013,
+        "mean": 0.898927
+      },
+      "worst_tensor": "base_model.model.model.language_model.layers.7.self_attn.k_proj.lora_B.default.weight"
+    },
+    "step2_nonzero_lora_B_grad_parity": {
+      "all_728": {
+        "count": 728,
+        "global_cosine": 0.875871,
+        "global_rel_l2_diff": 0.539279,
+        "max_abs_diff": 0.01431274,
+        "ref_l2_norm": 1.061655,
+        "cand_l2_norm": 1.185485,
+        "per_tensor_cosine": {
+          "min": -0.203532,
+          "p5": 0.108077,
+          "median": 0.987941,
+          "mean": 0.773176
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.3.self_attn.v_proj.lora_A.default.weight"
+      },
+      "lora_A_364": {
+        "count": 364,
+        "global_cosine": 0.985365,
+        "global_rel_l2_diff": 0.179679,
+        "max_abs_diff": 0.00048828,
+        "ref_l2_norm": 0.096573,
+        "cand_l2_norm": 0.100648,
+        "per_tensor_cosine": {
+          "min": -0.203532,
+          "p5": 0.06152,
+          "median": 0.980173,
+          "mean": 0.757896
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.3.self_attn.v_proj.lora_A.default.weight"
+      },
+      "lora_B_364": {
+        "count": 364,
+        "global_cosine": 0.875035,
+        "global_rel_l2_diff": 0.541275,
+        "max_abs_diff": 0.01431274,
+        "ref_l2_norm": 1.057253,
+        "cand_l2_norm": 1.181204,
+        "per_tensor_cosine": {
+          "min": -0.100822,
+          "p5": 0.190389,
+          "median": 0.991317,
+          "mean": 0.788456
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.8.self_attn.k_proj.lora_B.default.weight"
+      }
+    },
+    "step5_final_weights_parity": {
+      "all_728": {
+        "count": 728,
+        "global_cosine": 0.999523,
+        "global_rel_l2_diff": 0.030958,
+        "max_abs_diff": 0.00098801,
+        "ref_l2_norm": 88.234087,
+        "cand_l2_norm": 88.232473,
+        "per_tensor_cosine": {
+          "min": 0.263082,
+          "p5": 0.441266,
+          "median": 0.998278,
+          "mean": 0.914024
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.9.self_attn.k_proj.lora_B.default.weight"
+      },
+      "lora_A_364": {
+        "count": 364,
+        "global_cosine": 0.99977,
+        "global_rel_l2_diff": 0.021518,
+        "max_abs_diff": 0.00079346,
+        "ref_l2_norm": 88.157912,
+        "cand_l2_norm": 88.156451,
+        "per_tensor_cosine": {
+          "min": 0.998278,
+          "p5": 0.999373,
+          "median": 0.999929,
+          "mean": 0.99977
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.7.mlp.down_proj.lora_A.default.weight"
+      },
+      "lora_B_364": {
+        "count": 364,
+        "global_cosine": 0.856111,
+        "global_rel_l2_diff": 0.536188,
+        "max_abs_diff": 0.00098801,
+        "ref_l2_norm": 3.665595,
+        "cand_l2_norm": 3.661893,
+        "per_tensor_cosine": {
+          "min": 0.263082,
+          "p5": 0.394235,
+          "median": 0.945043,
+          "mean": 0.828278
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.9.self_attn.k_proj.lora_B.default.weight"
+      }
+    },
+    "step5_weight_update_delta_parity": {
+      "note": "Compares actual 5-step AdamW parameter updates delta_W = W_5 - W_0 across all 728 LoRA tensors.",
+      "all_728": {
+        "count": 728,
+        "global_cosine": 0.815435,
+        "global_rel_l2_diff": 0.607606,
+        "max_abs_diff": 0.00098801,
+        "ref_l2_norm": 4.495598,
+        "cand_l2_norm": 4.496194,
+        "per_tensor_cosine": {
+          "min": -0.057848,
+          "p5": 0.126586,
+          "median": 0.925249,
+          "mean": 0.770261
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.10.self_attn.q_proj.lora_A.default.weight"
+      },
+      "lora_A_364": {
+        "count": 364,
+        "global_cosine": 0.735027,
+        "global_rel_l2_diff": 0.728849,
+        "max_abs_diff": 0.00079346,
+        "ref_l2_norm": 2.602656,
+        "cand_l2_norm": 2.608888,
+        "per_tensor_cosine": {
+          "min": -0.057848,
+          "p5": 0.075646,
+          "median": 0.916245,
+          "mean": 0.712245
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.10.self_attn.q_proj.lora_A.default.weight"
+      },
+      "lora_B_364": {
+        "count": 364,
+        "global_cosine": 0.856111,
+        "global_rel_l2_diff": 0.536188,
+        "max_abs_diff": 0.00098801,
+        "ref_l2_norm": 3.665595,
+        "cand_l2_norm": 3.661893,
+        "per_tensor_cosine": {
+          "min": 0.263082,
+          "p5": 0.394235,
+          "median": 0.945043,
+          "mean": 0.828278
+        },
+        "worst_tensor": "base_model.model.model.language_model.layers.9.self_attn.k_proj.lora_B.default.weight"
+      }
+    }
+  },
+  "cpu_data_prep": {
+    "seqs_requested": [
+      1024,
+      2048,
+      4096,
+      8192,
+      16384
+    ],
+    "seqs_built": [
+      1024,
+      2048,
+      8192,
+      16384
+    ],
+    "present": [
+      "s1024",
+      "s16384",
+      "s2048",
+      "s4096",
+      "s8192"
+    ],
+    "wall_seconds": 116.0,
+    "estimated_usd": 0.0143
+  }
+}

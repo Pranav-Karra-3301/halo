@@ -28,10 +28,13 @@ and hostname into the ledger BEFORE pinning ``NVIDIA_VISIBLE_DEVICES="all"`` on 
 GPU containers, leaving every kit file and hardware check untouched.
 
 Status note:
-This standalone runner is verified by committed local unit tests
-(``competition/modal_bench/test_modal_bench.py``) and has not yet executed on Modal GPU because
-workspace ``space-1`` reached its spend cap. Every committed benchmark artifact under
-``competition/artifacts/opt-meta/`` came from the earlier private development runner documented in
+Verified by committed local unit tests (``competition/modal_bench/test_modal_bench.py``) and live
+end-to-end B200 executions of ``::cold_measure`` (413.3 s cold download+data+run on
+``GPU-6ef0bf86-d73e-fe08-3685-6c88f64be25f``) and ``::rerun`` (2.1669x on ``4096x1`` with identical
+batch digests on ``GPU-e938c87d-18a6-b43a-940b-2607c774c7d4``), recorded in
+``competition/artifacts/opt-meta/modal_live_{cold_measure,rerun}_4096x1.json`` and
+``modal_live_calls.json``. Earlier official 3-repeat and replication sweeps under
+``competition/artifacts/opt-meta/`` ran on the prior development runner documented in
 ``competition/artifacts/opt-meta/modal_ledger.json``.
 """
 

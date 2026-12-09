@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "experiment": "kernel_vs_gc_and_leave_one_out_ablation",
+  "note": "Single-repeat (1x) diagnostic using unmodified scripts/benchmarks/reference/compare.py measure (25 steps, steps 1-5 discarded warmup, steps 6-25 measured). Official manifest numbers remain the 3-repeat interleaved compare.py run in competition/artifacts/opt-meta/result.json.",
+  "model": "meta-models/Muse-Glimmer-30B",
+  "model_revision": "1297fd7dfeac4598948a5d15886968435c81c2b7",
+  "row": "muse-glimmer-30b-sft-lora-1gpu",
+  "base_commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+  "locked_head_commit": "ba40636d00221263f76f45721177019201f5b433",
+  "hardware": {
+    "gpu_name": "NVIDIA B200",
+    "gpu_uuid": "GPU-3b992699-e5c6-47d3-921f-7cf7cff8aa6a",
+    "gpu_memory": "183359 MiB",
+    "driver_version": "620.70.06",
+    "hostname": "modal",
+    "image": "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
+  },
+  "timing_and_cost": {
+    "started_at_utc": "2026-12-09T18:26:42.129401+00:00",
+    "ended_at_utc": "2026-12-09T18:35:32.926479+00:00",
+    "container_wall_seconds": 530.8,
+    "launches": 8,
+    "estimated_gpu_usd": 1.1046,
+    "estimated_container_usd": 1.3111
+  },
+  "leave_one_out_4096x1": {
+    "all_batch_digests_identical": true,
+    "batch_digests_sha256": "b9797a680eb998c685961d4468ef7b9e2c3bc27115f35142cec61874e1d0de64",
+    "profiles": [
+      {
+        "profile": "base_stock",
+        "side": "base",
+        "commit": "4a6c0a60420262c1da8de11b32277a0d1bc1581b",
+        "flags": {},
+        "point": "4096x1",
+        "tokens_per_second_per_gpu": 3988.6,
+        "peak_mem_allocated_gib": 71.2,
+        "peak_mem_reserved_gib": 73.6,
+        "step1_loss": 1.068119,
+        "last_loss": 0.853433,
+        "last_step": 25,
+        "batch_digests_sha256": "b9797a680eb998c685961d4468ef7b9e2c3bc27115f35142cec61874e1d0de64",
+        "time_to_first_step_s": 55.5,
+        "time_to_window_s": 59.4,
+        "launch_wall_seconds": 86.1,
+        "speedup_vs_same_container_base": 1.0,
+        "delta_pct_vs_full_stack": -54.57
+      },
+      {
+        "profile": "head_full_stack",
+        "side": "head",
+        "commit": "ba40636d00221263f76f45721177019201f5b433",
+        "flags": {
+          "HALO_ADAPTIVE_SINGLE_GPU_GC": "1"
+        },
+        "point": "4096x1",
+        "tokens_per_second_per_gpu": 8779.2,
+        "peak_mem_allocated_gib": 99.5,
+        "peak_mem_reserved_gib": 99.9,
+        "step1_loss": 1.068601,
+        "last_loss": 0.85243,
+        "last_step": 25,
+        "batch_digests_sha256": "b9797a680eb998c685961d4468ef7b9e2c3bc27115f35142cec61874e1d0de64",
+        "time_to_first_step_s": 37.1,
+        "time_to_window_s": 39.6,
+        "launch_wall_seconds": 55.2,
+        "speedup_vs_same_container_base": 2.2011,
+        "delta_pct_vs_full_stack": 0.0
+      },
+      {
+        "profile": "head_no_adaptive_gc_default",
+        "side": "head",
+        "commit": "ba40636d00221263f76f45721177019201f5b433",
+        "flags": {
+          "HALO_ADAPTIVE_SINGLE_GPU_GC": "0"
+        },
+        "point": "4096x1",
+        "tokens_per_second_per_gpu": 5918.5,
+        "peak_mem_allocated_gib": 61.9,
+        "peak_mem_reserved_gib": 63.1,
+        "step1_loss": 1.068601,
+        "last_loss": 0.853768,
+        "last_step": 25,
+        "batch_digests_sha256": "b9797a680eb998c685961d4468ef7b9e2c3bc27115f35142cec61874e1d0de64",
+        "time_to_first_step_s": 32.7,
+        "time_to_window_s": 35.4,
+        "launch_wall_seconds": 54.6,
+        "speedup_vs_same_container_base": 1.4839,
+        "delta_pct_vs_full_stack": -32.58
+      },
+      {
+        "profile": "head_no_glimmer_kernels",
+        "side": "head",
+        "commit": "ba40636d00221263f76f45721177019201f5b433",
+        "flags": {
+          "HALO_ADAPTIVE_SINGLE_GPU_GC": "1",
+          "HALO_MUSE_GLIMMER_KERNELS": "0"
+        },
+        "point": "4096x1",
+        "tokens_per_second_per_gpu": 5998.8,
+        "peak_mem_allocated_gib": 129.3,
+        "peak_mem_reserved_gib": 129.5,
+        "step1_loss": 1.068523,
+        "last_loss": 0.85357,
+        "last_step": 25,
+        "batch_digests_sha256": "b9797a680eb998c685961d4468ef7b9e2c3bc27115f35142cec61874e1d0de64",
+        "time_to_first_step_s": 32.7,
+        "time_to_window_s": 36.8,
+        "launch_wall_seconds": 56.0,
+        "speedup_vs_same_container_base": 1.504,
+        "delta_pct_vs_full_stack": -31.67
+      },
+      {
+        "profile": "head_no_fused_lora",
+        "side": "head",
+        "commit": "ba40636d00221263f76f45721177019201f5b433",
+        "flags": {
+          "HALO_ADAPTIVE_SINGLE_GPU_GC": "1",
+          "HALO_FUSED_LORA_LINEAR": "0"
+        },
+        "point": "4096x1",
+        "tokens_per_second_per_gpu": 8332.5,
+        "peak_mem_allocated_gib": 126.9,
+        "peak_mem_reserved_gib": 128.2,
+        "step1_loss": 1.068601,
+        "last_loss": 0.857228,
+        "last_step": 25,
+        "batch_digests_sha256": "b9797a680eb998c685961d4468ef7b9e2c3bc27115f35142cec61874e1d0de64",
+        "time_to_first_step_s": 30.4,
+        "time_to_window_s": 33.0,
+        "launch_wall_seconds": 48.3,
+        "speedup_vs_same_container_base": 2.0891,
+        "delta_pct_vs_full_stack": -5.09
+      },
+      {
+        "profile": "head_no_head_ce",
+        "side": "head",
+        "commit": "ba40636d00221263f76f45721177019201f5b433",
+        "flags": {
+          "HALO_ADAPTIVE_SINGLE_GPU_GC": "1",
+          "HALO_FUSED_SFT_HEAD_LOSS": "0"
+        },
+        "point": "4096x1",
+        "tokens_per_second_per_gpu": 8598.7,
+        "peak_mem_allocated_gib": 108.8,
+        "peak_mem_reserved_gib": 110.8,
+        "step1_loss": 1.068256,
+        "last_loss": 0.853547,
+        "last_step": 25,
+        "batch_digests_sha256": "b9797a680eb998c685961d4468ef7b9e2c3bc27115f35142cec61874e1d0de64",
+        "time_to_first_step_s": 32.4,
+        "time_to_window_s": 34.7,
+        "launch_wall_seconds": 49.7,
+        "speedup_vs_same_container_base": 2.1558,
+        "delta_pct_vs_full_stack": -2.06
+      }
+    ]
+  },
+  "kernels_only_vs_adaptive_gc_corners": {
+    "corners": [
+      {
+        "point": "1024x1",
+        "official_3rep_base_tok_s": 2915.8,
+        "head_no_adaptive_gc_tok_s": 4153.2,
+        "official_3rep_head_gc1_tok_s": 7340.8,
+        "kernels_only_speedup_vs_official_base": 1.4244,
+        "official_full_speedup_gc1": 2.5176,
+        "incremental_gc_multiplier": 1.7675,
+        "official_base_peak_gib": 61.0,
+        "head_no_adaptive_gc_peak_gib": 58.8,
+        "official_head_gc1_peak_gib": 75.0,
+        "step1_loss": 0.97758,
+        "last_loss": 1.189211,
+        "batch_digests_sha256": "914d3582cfde4ba553fe591810666495c4a9e84274484741dcc48e12b95f3401",
+        "launch_wall_seconds": 44.4
+      },
+      {
+        "point": "4096x1",
+        "official_3rep_base_tok_s": 3924.0,
+        "head_no_adaptive_gc_tok_s": 5918.5,
+        "official_3rep_head_gc1_tok_s": 8571.8,
+        "kernels_only_speedup_vs_official_base": 1.5083,
+        "official_full_speedup_gc1": 2.1845,
+        "incremental_gc_multiplier": 1.4483,
+        "official_base_peak_gib": 71.2,
+        "head_no_adaptive_gc_peak_gib": 61.9,
+        "official_head_gc1_peak_gib": 99.5,
+        "step1_loss": 1.068601,
+        "last_loss": 0.853768,
+        "batch_digests_sha256": "b9797a680eb998c685961d4468ef7b9e2c3bc27115f35142cec61874e1d0de64",
+        "launch_wall_seconds": 54.6
+      },
+      {
+        "point": "8192x1",
+        "official_3rep_base_tok_s": 4071.2,
+        "head_no_adaptive_gc_tok_s": 6134.3,
+        "official_3rep_head_gc1_tok_s": 8645.3,
+        "kernels_only_speedup_vs_official_base": 1.5068,
+        "official_full_speedup_gc1": 2.1235,
+        "incremental_gc_multiplier": 1.4093,
+        "official_base_peak_gib": 84.7,
+        "head_no_adaptive_gc_peak_gib": 65.7,
+        "official_head_gc1_peak_gib": 140.2,
+        "step1_loss": 1.005013,
+        "last_loss": 1.047068,
+        "batch_digests_sha256": "99e025dbe7688a2e5a63f0159f2d9e836257c1b4756806c9c558ad7efa2c4573",
+        "launch_wall_seconds": 73.1
+      }
+    ],
+    "corners_geomean_kernels_only": 1.4793,
+    "corners_geomean_official_gc1": 2.2688
+  }
+}
