@@ -17,11 +17,17 @@ from halo.models.cuda_graph_backbone import (
 )
 from halo.models.families.qwen3 import _is_silu_qwen3_mlp
 from halo.models.gradient_checkpointing_plan import (
+    RECOMPUTE_GU_ATTR,
+    RECOMPUTE_GU_BYTES_PER_TOK_ATTR,
     StepMemory,
     adaptive_single_gpu_budget_bytes,
     apply_prefix_checkpointing_policy,
+    apply_two_tier_checkpointing_policy,
     predict_prefix_peak,
+    predict_two_tier_peak,
+    recompute_gu_bytes_per_token,
     resolve_prefix_checkpoint_count,
+    resolve_two_tier_checkpoint_plan,
     scale_step_memory_to_max_tokens,
 )
 from halo.optimizers.stochastic_rounding import sr_param_index, sr_seed_from_mix, sr_seed_pair, sr_step_mix
@@ -238,3 +244,44 @@ def test_qwen3_mlp_silu_detection_handles_liger_swiglu():
 
     assert _is_silu_qwen3_mlp(LigerSwiGLUMLP()) is True
     assert _is_silu_qwen3_mlp(CustomGeluMLP()) is False
+
+
+def test_two_tier_recompute_gu_plan_and_policy():
+    gib = 2**30
+    # Matches Qwen3-4B at 65,536 tokens on 178.4 GiB B200.
+    measured = StepMemory(
+        peak=30 * gib,
+        head_phase_peak=25 * gib,
+        backward_peak=31 * gib,
+        layer_recompute_bytes=int(5.68 * gib),
+        layer_input_bytes=int(0.3125 * gib),
+        reserved_peak=32 * gib,
+        non_torch_bytes=1 * gib,
+    )
+    gu_saved = int(2.375 * gib)
+    budget_b200 = int(151 * gib)
+    full_ckpt, recompute_gu, pred = resolve_two_tier_checkpoint_plan(measured, 36, budget_b200, gu_saved)
+    assert full_ckpt == 0
+    assert 0 < recompute_gu < 36
+    assert pred == predict_two_tier_peak(measured, 36, full_ckpt, recompute_gu, gu_saved)
+    assert pred <= budget_b200
+
+    # Tighter 80 GiB GPU falls back to leading full-GC + trailing recompute_gu.
+    full_tight, gu_tight, pred_tight = resolve_two_tier_checkpoint_plan(measured, 36, 70 * gib, gu_saved)
+    assert full_tight > 0
+    assert full_tight + gu_tight == 36
+    assert pred_tight <= 70 * gib
+
+    model = _DummyBackbone(num_layers=6, checkpointed=True)
+    for layer in model.layers:
+        setattr(layer, RECOMPUTE_GU_BYTES_PER_TOK_ATTR, 38912)
+    assert recompute_gu_bytes_per_token(model) == 38912
+
+    fc, rg = apply_two_tier_checkpointing_policy(model, 1, 3)
+    assert (fc, rg) == (1, 3)
+    assert [layer.gradient_checkpointing for layer in model.layers] == [True, False, False, False, False, False]
+    assert [getattr(layer, RECOMPUTE_GU_ATTR) for layer in model.layers] == [False, True, True, True, False, False]
+    assert _has_checkpointed_layer(model) is True
+
+    apply_two_tier_checkpointing_policy(model, 0, 0)
+    assert _has_checkpointed_layer(model) is False

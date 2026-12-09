@@ -12,20 +12,26 @@ import torch.nn as nn
 from peft.tuners.lora.layer import Linear as PeftLoraLinear
 
 from halo.kernels.lora_linear import (
-    add_bool_dropout_,
-    add_packed_dropout_,
-    apply_packed_dropout,
     fused_lora_linear,
     fused_lora_linear_enabled,
-    pack_bool_mask,
+    warm_lora_philox_kernels,
 )
 from halo.runtime.ranks import is_global_main_process
 
 logger = logging.getLogger(__name__)
 
 _PATCHED_ATTR = "_halo_fused_lora_linear"
+PHILOX_SALT_ATTR = "_halo_philox_salt"
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 _FAST_DTYPES = (torch.bfloat16, torch.float16)
+
+
+def is_fast_lora_installed(module: nn.Module) -> bool:
+    return bool(getattr(module, _PATCHED_ATTR, False))
+
+
+def module_philox_salt(module: nn.Module) -> int:
+    return int(getattr(module, PHILOX_SALT_ATTR, 0))
 
 
 def _is_plain_tensor(tensor: torch.Tensor | None) -> bool:
@@ -107,30 +113,26 @@ def extract_fast_lora_params(
 
 
 def _warm_lora_dropout_kernels(device: torch.device, dtype: torch.dtype) -> None:
-    """Pre-compile every LoRA dropout Triton kernel once at install time without advancing the global RNG state."""
-    with torch.random.fork_rng(devices=[device]), torch.inference_mode(False), torch.enable_grad():
-        x = torch.randn((16, 64), device=device, dtype=dtype, requires_grad=True)
-        w = torch.randn((32, 64), device=device, dtype=dtype)
-        a = torch.randn((8, 64), device=device, dtype=dtype, requires_grad=True)
-        b = torch.randn((32, 8), device=device, dtype=dtype, requires_grad=True)
-        out = fused_lora_linear(x, w, None, a, b, 2.0, 0.05, True)
+    """Pre-compile every LoRA Philox Triton kernel once at install time without touching CUDA RNG."""
+    with torch.inference_mode(False), torch.enable_grad():
+        seed = torch.ones((), dtype=torch.int64, device=device)
+        x = torch.zeros((16, 64), device=device, dtype=dtype, requires_grad=True)
+        w = torch.zeros((32, 64), device=device, dtype=dtype)
+        a = torch.zeros((8, 64), device=device, dtype=dtype, requires_grad=True)
+        b = torch.zeros((32, 8), device=device, dtype=dtype, requires_grad=True)
+        out = fused_lora_linear(x, w, None, a, b, 2.0, 0.05, True, salt=1, seed_tensor=seed)
         out.sum().backward()
-
-        src = torch.randn((16, 64), device=device, dtype=dtype)
-        dst = torch.randn((16, 64), device=device, dtype=dtype)
-        mask = torch.ones((16, 64), device=device, dtype=torch.bool)
-        packed = pack_bool_mask(mask)
-        apply_packed_dropout(src, packed, 1.0 / 0.95)
-        add_packed_dropout_(dst, src, packed, 1.0 / 0.95)
-        add_bool_dropout_(dst, src, mask, 1.0 / 0.95)
+        warm_lora_philox_kernels(device, dtype)
 
 
 def install_fused_lora_linear(model: nn.Module) -> int:
-    """Patch eligible ``PeftLoraLinear`` instances on ``model`` to run the fused CUDA path. Idempotent."""
+    """Patch eligible ``PeftLoraLinear`` instances on ``model`` to run the fused CUDA path with unique deterministic
+    Philox salts. Idempotent."""
     if not fused_lora_linear_enabled():
         return 0
     stock_forward = PeftLoraLinear.forward
     patched = 0
+    next_salt = 1
     warm_device: torch.device | None = None
     warm_dtype: torch.dtype | None = None
 
@@ -139,6 +141,7 @@ def install_fused_lora_linear(model: nn.Module) -> int:
             continue
         if getattr(module, _PATCHED_ATTR, False):
             patched += 1
+            next_salt = max(next_salt, module_philox_salt(module) + 1)
             continue
         base = module.base_layer
         if not isinstance(base, nn.Linear) or base.weight.requires_grad:
@@ -147,13 +150,21 @@ def install_fused_lora_linear(model: nn.Module) -> int:
             warm_device = base.weight.device
             warm_dtype = base.weight.dtype
 
+        salt = next_salt
+        next_salt += 1
+        setattr(module, PHILOX_SALT_ATTR, salt)
+
         @functools.wraps(stock_forward)
-        def _fast_forward(x: torch.Tensor, *args: Any, _self: PeftLoraLinear = module, **kwargs: Any) -> torch.Tensor:
+        def _fast_forward(
+            x: torch.Tensor, *args: Any, _self: PeftLoraLinear = module, _salt: int = salt, **kwargs: Any
+        ) -> torch.Tensor:
             fast = None if (args or kwargs) else extract_fast_lora_params(_self, x)
             if fast is None:
                 return stock_forward(_self, x, *args, **kwargs)
             base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training = fast
-            return fused_lora_linear(x, base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training)
+            return fused_lora_linear(
+                x, base_w, base_b, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training, salt=_salt
+            )
 
         module.forward = _fast_forward
         setattr(module, _PATCHED_ATTR, True)

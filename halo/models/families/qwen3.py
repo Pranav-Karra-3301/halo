@@ -17,7 +17,9 @@ from transformers.models.qwen3 import modeling_qwen3
 
 from halo.kernels.fused_glu import GluCombine, fused_glu_enabled, is_silu_activation
 from halo.kernels.lora_linear import (
+    advance_lora_philox_step,
     fused_lora_linear_enabled,
+    fused_mlp_recompute_gu_lora,
     fused_packed_silu_glu_lora_linear,
     fused_shared_input_lora_packed,
     warm_fused_silu_glu_lora_kernels,
@@ -33,9 +35,10 @@ from halo.kernels.qwen3 import (
 from halo.models.attention.backend_setup import ALL_ATTENDED_MEMO_ATTR
 from halo.models.attention.selection import is_flash_attn_implementation
 from halo.models.gradient_checkpointing import patch_layer_forward
+from halo.models.gradient_checkpointing_plan import RECOMPUTE_GU_ATTR, RECOMPUTE_GU_BYTES_PER_TOK_ATTR
 from halo.models.introspection.unwrapping import find_peft_model
 from halo.models.kernel_warmups import register_kernel_warmup
-from halo.models.lora_fast_linear import extract_fast_lora_params
+from halo.models.lora_fast_linear import extract_fast_lora_params, module_philox_salt
 from halo.models.upstream.upstream_guard import takes_legacy_cache_names, verify_upstream_parameters
 from halo.runtime.ranks import is_global_main_process
 
@@ -108,14 +111,43 @@ def _is_silu_qwen3_mlp(mlp: nn.Module) -> bool:
     return silu
 
 
-def _run_fused_qwen3_mlp(mlp: nn.Module, x: torch.Tensor) -> torch.Tensor | None:
+def _run_fused_qwen3_mlp(
+    mlp: nn.Module,
+    x: torch.Tensor,
+    *,
+    recompute_gu: bool = False,
+    seed_tensor: torch.Tensor | None = None,
+) -> torch.Tensor | None:
     if not (_is_plain_cuda_tensor(x) and fused_glu_enabled() and _is_silu_qwen3_mlp(mlp)):
         return None
     packed_group: _PackedProjectionGroup | None = getattr(mlp, _PACKED_GU_ATTR, None)
     if packed_group is not None:
         resolved = _resolve_packed_group_call(packed_group, (mlp.gate_proj, mlp.up_proj), x)
         if resolved is not None:
-            lora_indices, scalings, dropout_ps, dropout_trainings, lora_weights = resolved
+            lora_indices, scalings, dropout_ps, dropout_trainings, salts, lora_weights = resolved
+            down_fast = (
+                extract_fast_lora_params(mlp.down_proj, x)
+                if (type(mlp.down_proj) is PeftLoraLinear and not _has_hooks(mlp.down_proj))
+                else None
+            )
+            if recompute_gu and lora_indices == (0, 1) and down_fast is not None and down_fast[1] is None:
+                down_base_w, _, la_d, lb_d, sc_d, dp_d, dt_d = down_fast
+                return fused_mlp_recompute_gu_lora(
+                    x,
+                    packed_group.weight,
+                    down_base_w,
+                    lora_weights[0],
+                    lora_weights[1],
+                    lora_weights[2],
+                    lora_weights[3],
+                    la_d,
+                    lb_d,
+                    (scalings[0], scalings[1], sc_d),
+                    (dropout_ps[0], dropout_ps[1], dp_d),
+                    (dropout_trainings[0], dropout_trainings[1], dt_d),
+                    (salts[0], salts[1], module_philox_salt(mlp.down_proj)),
+                    seed_tensor,
+                )
             gu = fused_shared_input_lora_packed(
                 x,
                 packed_group.weight,
@@ -124,25 +156,36 @@ def _run_fused_qwen3_mlp(mlp: nn.Module, x: torch.Tensor) -> torch.Tensor | None
                 scalings,
                 dropout_ps,
                 dropout_trainings,
+                salts,
+                seed_tensor,
                 *lora_weights,
-            )
-            down_fast = (
-                extract_fast_lora_params(mlp.down_proj, gu)
-                if (type(mlp.down_proj) is PeftLoraLinear and not _has_hooks(mlp.down_proj))
-                else None
             )
             if down_fast is not None and down_fast[1] is None:
                 base_w, _, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training = down_fast
                 return fused_packed_silu_glu_lora_linear(
-                    gu, base_w, lora_a_w, lora_b_w, scaling, dropout_p, dropout_training
+                    gu,
+                    base_w,
+                    lora_a_w,
+                    lora_b_w,
+                    scaling,
+                    dropout_p,
+                    dropout_training,
+                    salt=module_philox_salt(mlp.down_proj),
+                    seed_tensor=seed_tensor,
                 )
             return mlp.down_proj(_SILU_GLU.packed(gu))
     return mlp.down_proj(_SILU_GLU(mlp.gate_proj(x), mlp.up_proj(x)))
 
 
-def _call_qwen3_mlp(mlp: nn.Module, x: torch.Tensor) -> torch.Tensor:
+def _call_qwen3_mlp(
+    mlp: nn.Module,
+    x: torch.Tensor,
+    *,
+    recompute_gu: bool = False,
+    seed_tensor: torch.Tensor | None = None,
+) -> torch.Tensor:
     if type(mlp) in (_STOCK_QWEN3_MLP, modeling_qwen3.Qwen3MLP) and not _has_hooks(mlp):
-        fused = _run_fused_qwen3_mlp(mlp, x)
+        fused = _run_fused_qwen3_mlp(mlp, x, recompute_gu=recompute_gu, seed_tensor=seed_tensor)
         if fused is not None:
             return fused
     return mlp(x)
@@ -206,7 +249,10 @@ def _pack_frozen_group(modules: tuple[nn.Module, ...]) -> _PackedProjectionGroup
 
 def _resolve_packed_group_call(
     group: _PackedProjectionGroup, modules: tuple[nn.Module, ...], x: torch.Tensor
-) -> tuple[tuple[int, ...], tuple[float, ...], tuple[float, ...], tuple[bool, ...], list[torch.Tensor]] | None:
+) -> (
+    tuple[tuple[int, ...], tuple[float, ...], tuple[float, ...], tuple[bool, ...], tuple[int, ...], list[torch.Tensor]]
+    | None
+):
     if (
         x.dtype != group.weight.dtype
         or x.device != group.weight.device
@@ -218,6 +264,7 @@ def _resolve_packed_group_call(
     scalings: list[float] = []
     dropout_ps: list[float] = []
     dropout_trainings: list[bool] = []
+    salts: list[int] = []
     lora_weights: list[torch.Tensor] = []
 
     for idx, (mod, exp_param, exp_ptr, exp_ver) in enumerate(
@@ -241,6 +288,7 @@ def _resolve_packed_group_call(
             scalings.append(scaling)
             dropout_ps.append(dropout_p)
             dropout_trainings.append(dropout_training)
+            salts.append(module_philox_salt(mod))
             lora_weights.append(lora_a_w)
             lora_weights.append(lora_b_w)
         elif type(mod) is nn.Linear:
@@ -255,7 +303,7 @@ def _resolve_packed_group_call(
         else:
             return None
 
-    return tuple(lora_indices), tuple(scalings), tuple(dropout_ps), tuple(dropout_trainings), lora_weights
+    return tuple(lora_indices), tuple(scalings), tuple(dropout_ps), tuple(dropout_trainings), tuple(salts), lora_weights
 
 
 def install_packed_qwen3_projections(model: nn.Module) -> int:
@@ -285,6 +333,23 @@ def install_packed_qwen3_projections(model: nn.Module) -> int:
             if group is not None:
                 setattr(module, _PACKED_GU_ATTR, group)
                 packed_groups += 1
+
+    # Advertise sub-layer recompute_gu activation savings on every Qwen3DecoderLayer whose packed MLP supports it.
+    for module in model.modules():
+        if type(module) is not modeling_qwen3.Qwen3DecoderLayer:
+            continue
+        mlp = getattr(module, "mlp", None)
+        group = getattr(mlp, _PACKED_GU_ATTR, None) if mlp is not None else None
+        if (
+            group is not None
+            and type(mlp.gate_proj) is PeftLoraLinear
+            and type(mlp.up_proj) is PeftLoraLinear
+            and type(mlp.down_proj) is PeftLoraLinear
+            and _extract_frozen_base_linear(mlp.down_proj) is not None
+        ):
+            setattr(module, RECOMPUTE_GU_BYTES_PER_TOK_ATTR, group.weight.shape[0] * group.weight.element_size())
+            if not hasattr(module, RECOMPUTE_GU_ATTR):
+                setattr(module, RECOMPUTE_GU_ATTR, False)
 
     if packed_groups and is_global_main_process():
         logger.info(f"Packed {packed_groups} shared-input Qwen3 frozen projection group(s)")
@@ -380,7 +445,7 @@ def _patch_decoder_layer() -> None:
             self.post_attention_layernorm.weight,
             self.post_attention_layernorm.variance_epsilon,
         )
-        mlp_out = _call_qwen3_mlp(self.mlp, mlp_in)
+        mlp_out = _call_qwen3_mlp(self.mlp, mlp_in, recompute_gu=bool(getattr(self, RECOMPUTE_GU_ATTR, False)))
         return residual + mlp_out
 
     setattr(forward, _PATCHED_ATTR, True)
@@ -440,7 +505,7 @@ def _patch_attention() -> None:
             else None
         )
         if resolved is not None:
-            lora_indices, scalings, dropout_ps, dropout_trainings, lora_weights = resolved
+            lora_indices, scalings, dropout_ps, dropout_trainings, salts, lora_weights = resolved
             qkv = fused_shared_input_lora_packed(
                 hidden_states,
                 packed_group.weight,
@@ -449,6 +514,8 @@ def _patch_attention() -> None:
                 scalings,
                 dropout_ps,
                 dropout_trainings,
+                salts,
+                None,
                 *lora_weights,
             )
             dq = packed_group.slices[0][1] - packed_group.slices[0][0]
@@ -628,6 +695,11 @@ def _patch_model() -> None:
             position_ids = torch.arange(hidden_in.shape[1], device=hidden_in.device).unsqueeze(0)
         position_embeddings = self.rotary_emb(hidden_in, position_ids)
 
+        # Advance device-resident Philox step counter once per training step (CUDA-graph-safe, zero host sync).
+        step_seed: torch.Tensor | None = None
+        if self.training and torch.is_grad_enabled() and fused_lora_linear_enabled():
+            step_seed = advance_lora_philox_step(hidden_in.device)
+
         layers = self.layers[: self.config.num_hidden_layers]
         n_layers = len(layers)
         hidden_states = hidden_in
@@ -672,7 +744,12 @@ def _patch_model() -> None:
                 layer.post_attention_layernorm.weight,
                 layer.post_attention_layernorm.variance_epsilon,
             )
-            mlp_out = _call_qwen3_mlp(layer.mlp, mlp_in)
+            mlp_out = _call_qwen3_mlp(
+                layer.mlp,
+                mlp_in,
+                recompute_gu=bool(getattr(layer, RECOMPUTE_GU_ATTR, False)),
+                seed_tensor=step_seed,
+            )
             if i + 1 < n_layers:
                 next_layer = layers[i + 1]
                 if not next_layer.gradient_checkpointing:

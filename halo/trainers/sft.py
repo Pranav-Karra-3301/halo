@@ -27,6 +27,7 @@ from halo.kernels.head_cross_entropy import (
     warm_head_cross_entropy_kernel,
 )
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, shift_labels_left
+from halo.kernels.lora_linear import advance_lora_philox_step, fused_lora_linear_enabled
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
 from halo.models.attention.backend_setup import ALL_ATTENDED_MEMO_ATTR
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
@@ -549,6 +550,8 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
                 if uc_memo is not None and uc_memo[0] == input_ids._version and uc_memo[1]:
                     for key in _REDUNDANT_UNIFORM_CAUSAL_KEYS:
                         backbone_inputs.pop(key, None)
+        elif fused_lora_linear_enabled() and model.training and torch.is_grad_enabled() and labels.is_cuda:
+            advance_lora_philox_step(labels.device)
         runner = getattr(self, "_cuda_graph_runner", None)
         hidden: torch.Tensor | None = None
         all_attended = False

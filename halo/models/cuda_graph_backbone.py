@@ -11,9 +11,13 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
+from peft.tuners.lora.layer import Linear as PeftLoraLinear
 
 from halo.env import env_flag
+from halo.kernels.lora_linear import fused_lora_linear_enabled
+from halo.models.gradient_checkpointing_plan import RECOMPUTE_GU_ATTR
 from halo.models.introspection.module_tree import decoder_layers
+from halo.models.lora_fast_linear import is_fast_lora_installed
 from halo.runtime.ranks import is_global_main_process
 
 logger = logging.getLogger(__name__)
@@ -75,22 +79,31 @@ def _has_checkpointed_layer(backbone: nn.Module) -> bool:
     layers = decoder_layers(backbone)
     if layers is None:
         return True
-    return any(bool(getattr(layer, "gradient_checkpointing", False)) for layer in layers)
+    return any(
+        bool(getattr(layer, "gradient_checkpointing", False)) or bool(getattr(layer, RECOMPUTE_GU_ATTR, False))
+        for layer in layers
+    )
 
 
 _ALLOWED_EMBED_HOOK_NAMES = frozenset({"make_inputs_require_grad", "make_inputs_require_grads"})
 
 
 def _has_active_dropout(backbone: nn.Module) -> bool:
-    """True when any training-mode dropout is active inside ``backbone``.
+    """True when any active training-mode dropout outside our stateless Triton Philox LoRA path exists in ``backbone``.
 
-    PyTorch's ``CUDAGeneratorImpl`` can be left in an unrecoverable capture state if any CUDA graph capture fails
-    after an RNG op registers the default generator, so skip capture while active dropout is present.
+    Fast-LoRA dropouts run via stateless device-counter Philox kernels that never touch PyTorch's ``CUDAGeneratorImpl``
+    and are therefore 100% CUDA-graph-safe; any other active ``nn.Dropout`` or ``attention_dropout`` still skips capture.
     """
+    philox_dropouts: set[int] = set()
+    if fused_lora_linear_enabled():
+        for module in backbone.modules():
+            if type(module) is PeftLoraLinear and is_fast_lora_installed(module):
+                for drop_mod in module.lora_dropout.values():
+                    philox_dropouts.add(id(drop_mod))
     for module in backbone.modules():
         if not module.training:
             continue
-        if isinstance(module, nn.Dropout) and module.p > 0.0:
+        if isinstance(module, nn.Dropout) and module.p > 0.0 and id(module) not in philox_dropouts:
             return True
         if getattr(module, "attention_dropout", 0.0) > 0.0:
             return True
@@ -134,9 +147,9 @@ class BackboneCudaGraphRunner:
     """Captures and replays one static-shape ``(fwd_graph, bwd_graph)`` pair for a single-GPU uncheckpointed backbone.
 
     Wait ``warmup_steps_after_ready`` eager steps after all layers are uncheckpointed so allocator blocks and lazy
-    kernels settle, then capture on a side stream with ``fork_rng`` so capture neither shifts the RNG stream nor
-    mutates model weights or ``.grad`` attributes. Any OOM or capture failure permanently disables capture for that
-    shape key and falls back transparently to eager execution.
+    kernels settle, then capture on a side stream without mutating model weights or ``.grad`` attributes (fast-LoRA
+    dropout uses a captured device Philox counter, leaving PyTorch's CUDA RNG untouched). Any OOM or capture failure
+    permanently disables capture for that shape key and falls back transparently to eager execution.
     """
 
     def __init__(self, *, warmup_steps_after_ready: int = 1):
@@ -201,26 +214,16 @@ class BackboneCudaGraphRunner:
                 kw = {"input_ids": static_input_ids, "use_cache": False}
 
                 # One eager warmup pass on capture_stream initializes cuBLAS/Triton stream handles before capture.
-                with torch.random.fork_rng(devices=[device]):
-                    with autocast_factory():
-                        warm_hidden = backbone(**kw).last_hidden_state
-                    warm_grad = torch.zeros_like(warm_hidden)
-                    warm_param_grads = torch.autograd.grad(
-                        (warm_hidden,), trainable, (warm_grad,), allow_unused=True
-                    )
-                    del warm_hidden, warm_grad, warm_param_grads
+                with autocast_factory():
+                    warm_hidden = backbone(**kw).last_hidden_state
+                warm_grad = torch.zeros_like(warm_hidden)
+                warm_param_grads = torch.autograd.grad(
+                    (warm_hidden,), trainable, (warm_grad,), allow_unused=True
+                )
+                del warm_hidden, warm_grad, warm_param_grads
                 capture_stream.synchronize()
-                # Release warmup activations from the default pool before graph capture reserves its private pool.
-                gc.collect()
-                torch.cuda.empty_cache()
 
                 pool = torch.cuda.graph_pool_handle()
-                # Verify allocator/driver graph capture with a 1-op probe before touching CUDA RNG state.
-                probe_graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(probe_graph, pool=pool, stream=capture_stream):
-                    _ = static_input_ids + 1
-                del probe_graph
-
                 fwd_graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(fwd_graph, pool=pool, stream=capture_stream), autocast_factory():
                     static_hidden = backbone(**kw).last_hidden_state

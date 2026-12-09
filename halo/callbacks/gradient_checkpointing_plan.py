@@ -31,14 +31,16 @@ from halo.models.gradient_checkpointing_plan import (
     adaptive_single_gpu_budget_bytes,
     apply_checkpointing_policy,
     apply_prefix_checkpointing_policy,
+    apply_two_tier_checkpointing_policy,
     candidate_policies,
     fingerprint_mismatches,
     plan_budget_bytes,
     plan_layers,
     recompute_floor_index,
+    recompute_gu_bytes_per_token,
     reject_unplannable_run,
     resolve_policy,
-    resolve_prefix_checkpoint_count,
+    resolve_two_tier_checkpoint_plan,
     scale_step_memory_to_max_tokens,
 )
 from halo.models.introspection.loops import is_looped
@@ -423,15 +425,19 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
         self.total_device_bytes = total_device_bytes
         self.reader = reader
         self.checkpointed_layers: int | None = None
+        self.recompute_gu_layers: int = 0
         self._steps_begun = 0
         self._probe: StepMemoryProbe | None = None
         self._saw_multimodal = False
 
     def mark_multimodal(self, model=None) -> None:
         self._saw_multimodal = True
-        if model is not None and self.checkpointed_layers is not None and self.checkpointed_layers < self.num_layers:
+        if model is not None and self.checkpointed_layers is not None and (
+            self.checkpointed_layers < self.num_layers or self.recompute_gu_layers > 0
+        ):
             apply_prefix_checkpointing_policy(model, self.num_layers)
             self.checkpointed_layers = self.num_layers
+            self.recompute_gu_layers = 0
 
     def on_step_begin(self, args, state, control, model=None, **kwargs):
         self._steps_begun += 1
@@ -472,18 +478,27 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
             self.checkpointed_layers = self.num_layers
             return
         budget = adaptive_single_gpu_budget_bytes(scaled, self.total_device_bytes)
-        checkpointed, predicted = resolve_prefix_checkpoint_count(scaled, self.num_layers, budget)
+        gu_per_tok = recompute_gu_bytes_per_token(model)
+        gu_saved_bytes = gu_per_tok * max(self.max_tokens, probe.measured_tokens) if gu_per_tok > 0 else 0
+        checkpointed, recompute_gu, predicted = resolve_two_tier_checkpoint_plan(
+            scaled, self.num_layers, budget, gu_saved_bytes
+        )
         self.checkpointed_layers = checkpointed
-        if checkpointed < self.num_layers:
+        self.recompute_gu_layers = recompute_gu
+        if recompute_gu > 0:
+            apply_two_tier_checkpointing_policy(model, checkpointed, recompute_gu)
+        elif checkpointed < self.num_layers:
             apply_prefix_checkpointing_policy(model, checkpointed)
         if is_global_main_process():
             gib = 2**30
+            unckpt = self.num_layers - checkpointed - recompute_gu
             logger.info(
-                f"Adaptive 1-GPU checkpointing at step {state.global_step}: checkpointing first "
-                f"{checkpointed}/{self.num_layers} layers (relaxing trailing {self.num_layers - checkpointed}), "
+                f"Adaptive 1-GPU checkpointing at step {state.global_step}: full-GC {checkpointed}/{self.num_layers}, "
+                f"recompute-GU {recompute_gu}/{self.num_layers}, uncheckpointed {unckpt}/{self.num_layers}, "
                 f"predicted peak {predicted / gib:.2f} GiB against {budget / gib:.2f} GiB budget "
                 f"(measured {probe.measured_tokens} tok, bound {self.max_tokens} tok, "
-                f"layer activations {scaled.layer_recompute_bytes / gib:.3f} GiB)."
+                f"layer activations {scaled.layer_recompute_bytes / gib:.3f} GiB, "
+                f"gu savings {gu_saved_bytes / gib:.3f} GiB)."
             )
 
 

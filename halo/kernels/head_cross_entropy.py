@@ -344,7 +344,7 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
         dhidden, dweight, dbias = ctx.saved_tensors
         scale = grad_loss_sum.to(torch.float32)
         if dhidden is not None:
-            dhidden = (dhidden.float() * scale).to(dhidden.dtype)
+            dhidden = dhidden * scale.to(dhidden.dtype)
         if dweight is not None:
             dweight = (dweight.float() * scale).to(dweight.dtype)
         if dbias is not None:

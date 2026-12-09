@@ -18,8 +18,10 @@ CHECKPOINTING_OFF = 0
 # Device share a prediction may fill. Dropless EP routing moves the hot rank's receive count from step to
 # step, so an EP group plans with more headroom than its measured step showed.
 DENSE_BUDGET_FRACTION = 0.85
-SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.88
+SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.92
 EP_BUDGET_FRACTION = 0.75
+RECOMPUTE_GU_ATTR = "_halo_recompute_gu"
+RECOMPUTE_GU_BYTES_PER_TOK_ATTR = "_halo_recompute_gu_bytes_per_token"
 # Cap bounded-row activation extrapolation so a short measured step never over-extrapolates quadratic workspace.
 MAX_BOUNDED_ROW_SCALE_RATIO = 4.0
 PLAN_OFF_REMEDY = (
@@ -203,7 +205,79 @@ def apply_prefix_checkpointing_policy(model: torch.nn.Module, checkpointed_prefi
         )
     for index, layer in enumerate(layers):
         layer.gradient_checkpointing = index < checkpointed_prefix
+        if hasattr(layer, RECOMPUTE_GU_ATTR):
+            setattr(layer, RECOMPUTE_GU_ATTR, False)
     return sum(layer.gradient_checkpointing for layer in layers)
+
+
+def recompute_gu_bytes_per_token(model: torch.nn.Module) -> int:
+    """Per-token bytes saved by sub-layer ``recompute_gu`` when every plan layer declares it, else ``0``."""
+    layers = plan_layers(model)
+    if not layers:
+        return 0
+    per_layer = [int(getattr(layer, RECOMPUTE_GU_BYTES_PER_TOK_ATTR, 0)) for layer in layers]
+    if any(b <= 0 for b in per_layer):
+        return 0
+    return min(per_layer)
+
+
+def predict_two_tier_peak(
+    step: StepMemory, num_layers: int, full_ckpt: int, recompute_gu: int, gu_saved_bytes: int
+) -> int:
+    """Peak allocated bytes for ``full_ckpt`` leading full-GC layers, ``recompute_gu`` middle MLP-recompute layers
+    (each saving ``gu_saved_bytes``), and ``num_layers - full_ckpt - recompute_gu`` uncheckpointed trailing layers."""
+    full_ckpt = max(0, min(full_ckpt, num_layers))
+    recompute_gu = max(0, min(recompute_gu, num_layers - full_ckpt))
+    unckpt = num_layers - full_ckpt - recompute_gu
+    layer_delta = max(step.layer_recompute_bytes - step.layer_input_bytes, 0)
+    gu_layer_delta = max(step.layer_recompute_bytes - gu_saved_bytes - step.layer_input_bytes, 0)
+    extra_saved = unckpt * layer_delta + recompute_gu * gu_layer_delta
+    head_phase = step.head_phase_peak + extra_saved
+    if unckpt > 0:
+        bwd_offset = -step.layer_recompute_bytes
+    elif recompute_gu > 0:
+        bwd_offset = -(step.layer_recompute_bytes - gu_saved_bytes)
+    else:
+        bwd_offset = 0
+    backward = step.backward_peak + extra_saved + bwd_offset
+    return max(head_phase, backward, step.peak)
+
+
+def resolve_two_tier_checkpoint_plan(
+    step: StepMemory, num_layers: int, budget_bytes: int, gu_saved_bytes: int
+) -> tuple[int, int, int]:
+    """Return ``(full_ckpt, recompute_gu, predicted_peak)`` minimizing full-layer GC first, then ``recompute_gu``."""
+    if gu_saved_bytes <= 0 or gu_saved_bytes >= step.layer_recompute_bytes:
+        full_ckpt, pred = resolve_prefix_checkpoint_count(step, num_layers, budget_bytes)
+        return full_ckpt, 0, pred
+    for recompute_gu in range(num_layers + 1):
+        pred = predict_two_tier_peak(step, num_layers, 0, recompute_gu, gu_saved_bytes)
+        if pred <= budget_bytes:
+            return 0, recompute_gu, pred
+    for full_ckpt in range(1, num_layers + 1):
+        recompute_gu = num_layers - full_ckpt
+        pred = predict_two_tier_peak(step, num_layers, full_ckpt, recompute_gu, gu_saved_bytes)
+        if pred <= budget_bytes or full_ckpt == num_layers:
+            return full_ckpt, recompute_gu, pred
+    raise AssertionError("unreachable: full checkpointing is always a candidate")
+
+
+def apply_two_tier_checkpointing_policy(
+    model: torch.nn.Module, full_ckpt: int, recompute_gu: int
+) -> tuple[int, int]:
+    """Apply leading full-GC, middle ``recompute_gu`` MLP-only recompute, and trailing uncheckpointed flags."""
+    layers = plan_layers(model)
+    if not layers:
+        raise RuntimeError(
+            f"{type(model).__name__} has no text decoder GradientCheckpointingLayer to set a policy on."
+        )
+    for index, layer in enumerate(layers):
+        layer.gradient_checkpointing = index < full_ckpt
+        setattr(layer, RECOMPUTE_GU_ATTR, full_ckpt <= index < full_ckpt + recompute_gu)
+    return (
+        sum(bool(layer.gradient_checkpointing) for layer in layers),
+        sum(bool(getattr(layer, RECOMPUTE_GU_ATTR, False)) for layer in layers),
+    )
 
 
 def scale_step_memory_to_max_tokens(
