@@ -3,6 +3,7 @@ step. Policies replay the same forward, so losses and gradients match full check
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,7 +18,10 @@ CHECKPOINTING_OFF = 0
 # Device share a prediction may fill. Dropless EP routing moves the hot rank's receive count from step to
 # step, so an EP group plans with more headroom than its measured step showed.
 DENSE_BUDGET_FRACTION = 0.85
+SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.88
 EP_BUDGET_FRACTION = 0.75
+# Cap bounded-row activation extrapolation so a short measured step never over-extrapolates quadratic workspace.
+MAX_BOUNDED_ROW_SCALE_RATIO = 4.0
 PLAN_OFF_REMEDY = (
     "Set gradient_checkpointing_plan: off (with gradient_checkpointing_kwargs.every_n_layers for a fixed policy)"
 )
@@ -155,6 +159,12 @@ def plan_budget_bytes(step: StepMemory, total_device_bytes: int, ep_group_size: 
     return device_share * step.peak // max(step.reserved_peak, step.peak)
 
 
+def adaptive_single_gpu_budget_bytes(step: StepMemory, total_device_bytes: int) -> int:
+    """Single-GPU dense budget for :class:`AdaptiveSingleGpuCheckpointingCallback` (no cross-rank routing skew)."""
+    device_share = int(total_device_bytes * SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION) - step.non_torch_bytes
+    return device_share * step.peak // max(step.reserved_peak, step.peak)
+
+
 def resolve_policy(step: StepMemory, num_layers: int, budget_bytes: int, floor_index: int = 0) -> tuple[int, int]:
     """The least-recompute policy from ``floor_index`` on whose predicted peak fits, with that prediction."""
     for k in candidate_policies(num_layers)[floor_index:]:
@@ -162,6 +172,68 @@ def resolve_policy(step: StepMemory, num_layers: int, budget_bytes: int, floor_i
         if predicted <= budget_bytes or k == 1:
             return k, predicted
     raise AssertionError("unreachable: full checkpointing is always a candidate")
+
+
+def predict_prefix_peak(step: StepMemory, num_layers: int, checkpointed_prefix: int) -> int:
+    """Peak allocated bytes when the first ``checkpointed_prefix`` layers stay checkpointed and the trailing
+    ``num_layers - checkpointed_prefix`` layers run uncheckpointed. Because the trailing layers free their saved
+    activations before layer ``checkpointed_prefix - 1`` recomputes, no extra recompute overlaps the relaxed set."""
+    relaxed = max(num_layers - checkpointed_prefix, 0)
+    extra = relaxed * (step.layer_recompute_bytes - step.layer_input_bytes)
+    head_phase = step.head_phase_peak + extra
+    backward = step.backward_peak + extra - (step.layer_recompute_bytes if relaxed > 0 else 0)
+    return max(head_phase, backward, step.peak)
+
+
+def resolve_prefix_checkpoint_count(step: StepMemory, num_layers: int, budget_bytes: int) -> tuple[int, int]:
+    """The fewest checkpointed leading layers ``M`` in ``0..num_layers`` whose predicted peak fits ``budget_bytes``."""
+    for checkpointed in range(num_layers + 1):
+        predicted = predict_prefix_peak(step, num_layers, checkpointed)
+        if predicted <= budget_bytes or checkpointed == num_layers:
+            return checkpointed, predicted
+    raise AssertionError("unreachable: full checkpointing is always a candidate")
+
+
+def apply_prefix_checkpointing_policy(model: torch.nn.Module, checkpointed_prefix: int) -> int:
+    """Checkpoint layers ``0..checkpointed_prefix - 1`` and relax trailing layers without replacing checkpoint funcs."""
+    layers = plan_layers(model)
+    if not layers:
+        raise RuntimeError(
+            f"{type(model).__name__} has no text decoder GradientCheckpointingLayer to set a policy on."
+        )
+    for index, layer in enumerate(layers):
+        layer.gradient_checkpointing = index < checkpointed_prefix
+    return sum(layer.gradient_checkpointing for layer in layers)
+
+
+def scale_step_memory_to_max_tokens(
+    step: StepMemory, *, base_allocated_bytes: int, measured_tokens: int, max_tokens: int
+) -> StepMemory | None:
+    """Conservatively scale only the dynamic activation delta above ``base_allocated_bytes`` (weights and optimizer
+    state) from ``measured_tokens`` up to ``max_tokens``. Returns ``None`` when the measured step had no tokens or
+    would require extrapolating beyond :data:`MAX_BOUNDED_ROW_SCALE_RATIO`."""
+    if measured_tokens <= 0 or max_tokens <= 0:
+        return None
+    if max_tokens <= measured_tokens:
+        return step
+    ratio = max_tokens / measured_tokens
+    if ratio > MAX_BOUNDED_ROW_SCALE_RATIO:
+        return None
+    base = min(max(base_allocated_bytes, 0), step.peak)
+
+    def scale_peak(value: int) -> int:
+        delta = max(value - base, 0)
+        return max(value, base + math.ceil(delta * ratio))
+
+    return StepMemory(
+        peak=scale_peak(step.peak),
+        head_phase_peak=scale_peak(step.head_phase_peak),
+        backward_peak=scale_peak(step.backward_peak),
+        layer_recompute_bytes=math.ceil(step.layer_recompute_bytes * ratio),
+        layer_input_bytes=step.layer_input_bytes,
+        reserved_peak=scale_peak(step.reserved_peak),
+        non_torch_bytes=step.non_torch_bytes,
+    )
 
 
 def fingerprint_mismatches(saved: dict[str, Any], live: dict[str, Any]) -> list[str]:

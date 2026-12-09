@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -18,6 +19,7 @@ from transformers import TrainerCallback
 from halo.checkpoint.atomic import staged_file
 from halo.checkpoint.format import RUN_PLAN_FILE
 from halo.distributed.parallelism_config import ParallelismConfig
+from halo.env import env_flag
 from halo.hardware import detect_gpu_model
 from halo.models.gradient_checkpointing import in_backward_pass
 from halo.models.gradient_checkpointing_plan import (
@@ -26,7 +28,9 @@ from halo.models.gradient_checkpointing_plan import (
     GradientCheckpointingPlan,
     PlanContext,
     StepMemory,
+    adaptive_single_gpu_budget_bytes,
     apply_checkpointing_policy,
+    apply_prefix_checkpointing_policy,
     candidate_policies,
     fingerprint_mismatches,
     plan_budget_bytes,
@@ -34,6 +38,8 @@ from halo.models.gradient_checkpointing_plan import (
     recompute_floor_index,
     reject_unplannable_run,
     resolve_policy,
+    resolve_prefix_checkpoint_count,
+    scale_step_memory_to_max_tokens,
 )
 from halo.models.introspection.loops import is_looped
 from halo.runtime.consensus import (
@@ -95,6 +101,8 @@ class StepMemoryProbe:
         self._backward_peak: int | None = None
         self._recompute: list[int] = []
         self._layer_input = 0
+        self._base_allocated = reader.allocated()
+        self._max_tokens = 0
         self._in_backward_recompute = False
         self._checkpoint_funcs = {layer: layer._gradient_checkpointing_func for layer in plan_layers(model)}
         for layer, checkpoint in self._checkpoint_funcs.items():
@@ -135,11 +143,21 @@ class StepMemoryProbe:
 
         return measuring
 
+    @property
+    def base_allocated_bytes(self) -> int:
+        return self._base_allocated
+
+    @property
+    def measured_tokens(self) -> int:
+        return self._max_tokens
+
     def _measure(self, function: Callable, *args, **kwargs):
         if not in_backward_pass():
             self._in_backward_recompute = False
             if args and isinstance(args[0], torch.Tensor):
                 self._layer_input = args[0].untyped_storage().nbytes()
+                if args[0].ndim >= 2:
+                    self._max_tokens = max(self._max_tokens, math.prod(args[0].shape[:-1]))
             return function(*args, **kwargs)
         if not self._in_backward_recompute:
             self._head_phase_peak = max(self._head_phase_peak, self._reader.peak())
@@ -385,3 +403,131 @@ def build_gradient_checkpointing_plan_callback(
     )
     floor_index = restore_recompute_floor(training_config.output_dir, fingerprint, context.num_layers)
     return GradientCheckpointingPlanCallback(context, total_device_bytes=total_device_bytes, floor_index=floor_index)
+
+
+class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
+    """Single-GPU bounded-length SFT checkpointing relaxation: measures step :data:`MEASURE_STEP` fully checkpointed,
+    conservatively projects dynamic activations up to ``max_tokens`` (``per_device_train_batch_size * max_length``),
+    and relaxes per-layer checkpointing flags from step 3 onward without changing the forward math or RNG stream."""
+
+    def __init__(
+        self,
+        *,
+        num_layers: int,
+        max_tokens: int,
+        total_device_bytes: int,
+        reader: MemoryReader = CUDA_MEMORY,
+    ):
+        self.num_layers = num_layers
+        self.max_tokens = max_tokens
+        self.total_device_bytes = total_device_bytes
+        self.reader = reader
+        self.checkpointed_layers: int | None = None
+        self._steps_begun = 0
+        self._probe: StepMemoryProbe | None = None
+        self._saw_multimodal = False
+
+    def mark_multimodal(self, model=None) -> None:
+        self._saw_multimodal = True
+        if model is not None and self.checkpointed_layers is not None and self.checkpointed_layers < self.num_layers:
+            apply_prefix_checkpointing_policy(model, self.num_layers)
+            self.checkpointed_layers = self.num_layers
+
+    def on_step_begin(self, args, state, control, model=None, **kwargs):
+        self._steps_begun += 1
+        if (
+            self.checkpointed_layers is not None
+            or self._steps_begun != MEASURE_STEP
+            or self._saw_multimodal
+            or model is None
+        ):
+            return
+        layers = plan_layers(model)
+        if len(layers) != self.num_layers or not all(
+            layer.gradient_checkpointing and getattr(layer, "_gradient_checkpointing_func", None) is not None
+            for layer in layers
+        ):
+            return
+        self._probe = StepMemoryProbe(model, self.reader)
+
+    def on_pre_optimizer_step(self, args, state, control, **kwargs):
+        if self._probe is not None:
+            self._probe.mark_backward_end()
+
+    def on_step_end(self, args, state, control, model=None, **kwargs):
+        if self._probe is None:
+            return
+        probe, self._probe = self._probe, None
+        reading = probe.close()
+        if reading is None or self._saw_multimodal or model is None:
+            self.checkpointed_layers = self.num_layers
+            return
+        scaled = scale_step_memory_to_max_tokens(
+            reading,
+            base_allocated_bytes=probe.base_allocated_bytes,
+            measured_tokens=probe.measured_tokens,
+            max_tokens=self.max_tokens,
+        )
+        if scaled is None:
+            self.checkpointed_layers = self.num_layers
+            return
+        budget = adaptive_single_gpu_budget_bytes(scaled, self.total_device_bytes)
+        checkpointed, predicted = resolve_prefix_checkpoint_count(scaled, self.num_layers, budget)
+        self.checkpointed_layers = checkpointed
+        if checkpointed < self.num_layers:
+            apply_prefix_checkpointing_policy(model, checkpointed)
+        if is_global_main_process():
+            gib = 2**30
+            logger.info(
+                f"Adaptive 1-GPU checkpointing at step {state.global_step}: checkpointing first "
+                f"{checkpointed}/{self.num_layers} layers (relaxing trailing {self.num_layers - checkpointed}), "
+                f"predicted peak {predicted / gib:.2f} GiB against {budget / gib:.2f} GiB budget "
+                f"(measured {probe.measured_tokens} tok, bound {self.max_tokens} tok, "
+                f"layer activations {scaled.layer_recompute_bytes / gib:.3f} GiB)."
+            )
+
+
+def build_single_gpu_adaptive_checkpointing_callback(
+    training_config,
+    model,
+    parallelism_config: ParallelismConfig,
+    trainer_cls: type,
+) -> AdaptiveSingleGpuCheckpointingCallback | None:
+    """Return an :class:`AdaptiveSingleGpuCheckpointingCallback` for an eligible 1-GPU CUDA SFT run unless opted out
+    via ``HALO_ADAPTIVE_SINGLE_GPU_GC=0``, else ``None``."""
+    if not env_flag("HALO_ADAPTIVE_SINGLE_GPU_GC", True) or not torch.cuda.is_available():
+        return None
+    if (
+        parallelism_config.world_size != 1
+        or parallelism_config.has_ep_group
+        or parallelism_config.is_pp_mode
+        or parallelism_config.is_tp_mode
+        or parallelism_config.is_cp_mode
+    ):
+        return None
+    if not getattr(training_config, "gradient_checkpointing", False):
+        return None
+    gc_kwargs = getattr(training_config, "gradient_checkpointing_kwargs", None) or {}
+    if "every_n_layers" in gc_kwargs or gc_kwargs.get("offload", False):
+        return None
+    if (
+        getattr(training_config, "torch_compile", False)
+        or getattr(training_config, "auto_find_batch_size", False)
+        or getattr(trainer_cls, "SYNCS_TO_EXTERNAL_GENERATOR", False)
+    ):
+        return None
+    max_length = getattr(training_config, "max_length", None)
+    batch_size = getattr(training_config, "per_device_train_batch_size", None)
+    if not isinstance(max_length, int) or max_length <= 0 or not isinstance(batch_size, int) or batch_size <= 0:
+        return None
+    if is_looped(getattr(model, "config", None)):
+        return None
+    layers = plan_layers(model)
+    if not layers:
+        return None
+    total_device_bytes = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+    return AdaptiveSingleGpuCheckpointingCallback(
+        num_layers=len(layers),
+        max_tokens=batch_size * max_length,
+        total_device_bytes=total_device_bytes,
+    )

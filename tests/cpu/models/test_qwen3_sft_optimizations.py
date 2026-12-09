@@ -1,0 +1,166 @@
+"""CPU tests for single-GPU Qwen3 LoRA SFT optimizations: adaptive GC budgeting, CUDA graph input/hook guards,
+CPU batch metadata extraction, and AdamWBF16 stochastic-rounding seed helpers."""
+
+import pytest
+import torch
+import torch.nn as nn
+from transformers.modeling_layers import GradientCheckpointingLayer
+
+from halo.callbacks.gradient_checkpointing_plan import AdaptiveSingleGpuCheckpointingCallback, MemoryReader
+from halo.kernels.logprobs import LABEL_IGNORE_INDEX
+from halo.models.cuda_graph_backbone import (
+    BackboneCudaGraphRunner,
+    _has_blocking_hooks,
+    _has_checkpointed_layer,
+    _is_eligible_backbone_inputs,
+)
+from halo.models.gradient_checkpointing_plan import (
+    StepMemory,
+    adaptive_single_gpu_budget_bytes,
+    apply_prefix_checkpointing_policy,
+    predict_prefix_peak,
+    resolve_prefix_checkpoint_count,
+    scale_step_memory_to_max_tokens,
+)
+from halo.optimizers.stochastic_rounding import sr_param_index, sr_seed_from_mix, sr_seed_pair, sr_step_mix
+from halo.trainers.sft import _extract_cpu_batch_meta
+
+pytestmark = pytest.mark.cpu
+
+
+class _DummyLayer(GradientCheckpointingLayer):
+    def __init__(self, checkpointed: bool = True):
+        super().__init__()
+        self.gradient_checkpointing = checkpointed
+
+
+class _DummyBackbone(nn.Module):
+    def __init__(self, num_layers: int = 4, checkpointed: bool = True):
+        super().__init__()
+        self.embed_tokens = nn.Embedding(16, 8)
+        self.layers = nn.ModuleList([_DummyLayer(checkpointed) for _ in range(num_layers)])
+
+
+def test_prefix_checkpointing_budget_and_policy():
+    gib = 2**30
+    measured = StepMemory(
+        peak=16 * gib,
+        head_phase_peak=15 * gib,
+        backward_peak=16 * gib,
+        layer_recompute_bytes=1 * gib,
+        layer_input_bytes=64 * 1024**2,
+        reserved_peak=18 * gib,
+        non_torch_bytes=1 * gib,
+    )
+    total = 178 * gib
+    budget = adaptive_single_gpu_budget_bytes(measured, total)
+    assert budget > 100 * gib
+
+    ckpt_count, pred = resolve_prefix_checkpoint_count(measured, num_layers=36, budget_bytes=budget)
+    assert ckpt_count == 0
+    assert pred == predict_prefix_peak(measured, 36, 0)
+    assert pred <= budget
+
+    # Tight budget forces prefix layers to stay checkpointed.
+    tight_count, tight_pred = resolve_prefix_checkpoint_count(measured, num_layers=36, budget_bytes=25 * gib)
+    assert 0 < tight_count < 36
+    assert tight_pred <= 25 * gib
+
+    model = _DummyBackbone(num_layers=6, checkpointed=True)
+    apply_prefix_checkpointing_policy(model, 2)
+    assert [layer.gradient_checkpointing for layer in model.layers] == [True, True, False, False, False, False]
+
+
+def test_scale_step_memory_to_max_tokens():
+    gib = 2**30
+    measured = StepMemory(
+        peak=14 * gib,
+        head_phase_peak=13 * gib,
+        backward_peak=14 * gib,
+        layer_recompute_bytes=200 * 1024**2,
+        layer_input_bytes=16 * 1024**2,
+        reserved_peak=15 * gib,
+        non_torch_bytes=512 * 1024**2,
+    )
+    scaled = scale_step_memory_to_max_tokens(
+        measured, base_allocated_bytes=10 * gib, measured_tokens=2048, max_tokens=4096
+    )
+    assert scaled is not None
+    assert scaled.layer_recompute_bytes == 400 * 1024**2
+    assert scaled.peak == 18 * gib
+    assert scale_step_memory_to_max_tokens(measured, base_allocated_bytes=10 * gib, measured_tokens=0, max_tokens=4096) is None
+
+
+def test_adaptive_callback_multimodal_reverts_checkpointing():
+    model = _DummyBackbone(num_layers=4, checkpointed=True)
+    apply_prefix_checkpointing_policy(model, 0)
+    assert not any(layer.gradient_checkpointing for layer in model.layers)
+
+    reader = MemoryReader(lambda: 0, lambda: 0, lambda: 0, lambda: None, lambda: 0)
+    cb = AdaptiveSingleGpuCheckpointingCallback(num_layers=4, max_tokens=4096, total_device_bytes=178 * 2**30, reader=reader)
+    cb.checkpointed_layers = 0
+    cb.mark_multimodal(model)
+    assert cb.checkpointed_layers == 4
+    assert all(layer.gradient_checkpointing for layer in model.layers)
+
+
+def test_cuda_graph_runner_guards():
+    backbone = _DummyBackbone(num_layers=2, checkpointed=False)
+    assert not _has_checkpointed_layer(backbone)
+    backbone.layers[0].gradient_checkpointing = True
+    assert _has_checkpointed_layer(backbone)
+    backbone.layers[0].gradient_checkpointing = False
+
+    # PEFT's make_inputs_require_grad hook on embed_tokens is permitted.
+    def make_inputs_require_grad(module, args, output):
+        return output
+
+    h_embed = backbone.embed_tokens.register_forward_hook(make_inputs_require_grad)
+    assert not _has_blocking_hooks(backbone)
+    h_embed.remove()
+
+    # Any other forward hook blocks CUDA graph capture.
+    h_other = backbone.layers[0].register_forward_hook(lambda m, i, o: o)
+    assert _has_blocking_hooks(backbone)
+    h_other.remove()
+
+    # CPU input_ids, position_ids, use_cache=True, and non-all-attended masks are rejected.
+    cpu_ids = torch.zeros((1, 8), dtype=torch.long)
+    assert _is_eligible_backbone_inputs({"input_ids": cpu_ids, "use_cache": False}, all_attended=True) is None
+    assert _is_eligible_backbone_inputs({"input_ids": cpu_ids, "position_ids": cpu_ids}, all_attended=True) is None
+    assert _is_eligible_backbone_inputs({"input_ids": cpu_ids, "use_cache": True}, all_attended=True) is None
+    assert (
+        _is_eligible_backbone_inputs({"input_ids": cpu_ids, "attention_mask": torch.ones_like(cpu_ids)}, all_attended=False)
+        is None
+    )
+
+    runner = BackboneCudaGraphRunner()
+    assert runner.maybe_forward(backbone, {"input_ids": cpu_ids}, all_attended=True, gc_settled=False, autocast_factory=lambda: None) is None
+
+
+def test_sr_seed_from_mix_matches_sr_seed_pair():
+    key = 0xB165EED
+    for step in (1, 2, 17, 100):
+        step_mix = sr_step_mix(key, step)
+        for name in ("model.layers.0.self_attn.q_proj.lora_A.default.weight", "model.layers.35.mlp.down_proj.lora_B.default.weight"):
+            idx = sr_param_index(name)
+            assert sr_seed_from_mix(step_mix, idx) == sr_seed_pair(key, step, idx)[0]
+
+
+def test_extract_cpu_batch_meta():
+    labels_b1 = torch.tensor([[LABEL_IGNORE_INDEX, 10, LABEL_IGNORE_INDEX, 20, 30]])
+    mask_all = torch.ones_like(labels_b1)
+    all_att, valid_idx, shifted_len = _extract_cpu_batch_meta({"attention_mask": mask_all, "labels": labels_b1})
+    assert all_att is True
+    assert shifted_len == 4
+    assert valid_idx.tolist() == [0, 2, 3]
+
+    mask_pad = torch.tensor([[1, 1, 1, 0, 0]])
+    labels_b2 = torch.tensor(
+        [[1, 2, LABEL_IGNORE_INDEX, 4], [LABEL_IGNORE_INDEX, LABEL_IGNORE_INDEX, 5, 6]]
+    )
+    all_att2, valid_idx2, shifted_len2 = _extract_cpu_batch_meta({"attention_mask": mask_pad, "labels": labels_b2})
+    assert all_att2 is False
+    assert shifted_len2 == 8
+    # Row 0 shifted: [2, -100, 4, -100] -> indices 0, 2; Row 1 shifted: [-100, 5, 6, -100] -> indices 5, 6.
+    assert valid_idx2.tolist() == [0, 2, 5, 6]

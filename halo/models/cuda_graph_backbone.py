@@ -1,0 +1,285 @@
+"""Single-GPU static-shape CUDA Graph capture and replay for dense causal-LM backbones (forward + backward),
+auto-guarded against checkpointed layers, hooks, dynamic masks, and tight memory."""
+
+from __future__ import annotations
+
+import gc
+import logging
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+
+from halo.env import env_flag
+from halo.models.introspection.module_tree import decoder_layers
+from halo.runtime.ranks import is_global_main_process
+
+logger = logging.getLogger(__name__)
+
+_CUDA_GRAPH_BACKBONE_ENABLED = env_flag("HALO_CUDA_GRAPH_BACKBONE", True)
+
+# Minimum free device headroom (above current live tensors) required to keep a captured activation graph pool.
+_MIN_CAPTURE_HEADROOM_BYTES = 4 * 1024**3
+# Above 16k tokens per step the GPU is compute-bound and graph capture adds pool memory without reducing latency.
+_MAX_CAPTURE_TOKENS = 16384
+_ALLOWED_BACKBONE_KEYS = frozenset({"input_ids", "attention_mask", "use_cache"})
+_PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
+
+
+def cuda_graph_backbone_enabled() -> bool:
+    return _CUDA_GRAPH_BACKBONE_ENABLED
+
+
+@dataclass
+class _CapturedBackbone:
+    key: tuple
+    trainable_params: tuple[nn.Parameter, ...]
+    param_ptrs: tuple[int, ...]
+    static_input_ids: torch.Tensor
+    static_hidden: torch.Tensor
+    static_grad_hidden: torch.Tensor
+    static_param_grads: tuple[torch.Tensor, ...]
+    fwd_graph: torch.cuda.CUDAGraph
+    bwd_graph: torch.cuda.CUDAGraph
+    pool: object
+
+
+class _GraphedBackboneFn(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        captured: _CapturedBackbone,
+        input_ids: torch.Tensor,
+        *trainable_params: torch.Tensor,
+    ) -> torch.Tensor:
+        captured.static_input_ids.copy_(input_ids)
+        captured.fwd_graph.replay()
+        ctx.captured = captured
+        return captured.static_hidden.view_as(captured.static_hidden)
+
+    @staticmethod
+    def backward(ctx, grad_hidden: torch.Tensor):
+        captured: _CapturedBackbone = ctx.captured
+        captured.static_grad_hidden.copy_(grad_hidden)
+        captured.bwd_graph.replay()
+        return (None, None, *captured.static_param_grads)
+
+
+def _has_checkpointed_layer(backbone: nn.Module) -> bool:
+    layers = decoder_layers(backbone)
+    if layers is None:
+        return True
+    return any(bool(getattr(layer, "gradient_checkpointing", False)) for layer in layers)
+
+
+_ALLOWED_EMBED_HOOK_NAMES = frozenset({"make_inputs_require_grad", "make_inputs_require_grads"})
+
+
+def _has_blocking_hooks(backbone: nn.Module) -> bool:
+    """Allow PEFT/Transformers ``make_inputs_require_grad[s]`` hooks on the input embedding; reject any other hook."""
+    embed = getattr(backbone, "embed_tokens", None)
+    for module in backbone.modules():
+        if module._backward_hooks or module._backward_pre_hooks or module._forward_pre_hooks:
+            return True
+        if module._forward_hooks:
+            if module is not embed:
+                return True
+            if any(getattr(hook, "__name__", "") not in _ALLOWED_EMBED_HOOK_NAMES for hook in module._forward_hooks.values()):
+                return True
+    return False
+
+
+def _is_eligible_backbone_inputs(backbone_inputs: dict, *, all_attended: bool) -> torch.Tensor | None:
+    if not set(backbone_inputs) <= _ALLOWED_BACKBONE_KEYS:
+        return None
+    if backbone_inputs.get("use_cache"):
+        return None
+    mask = backbone_inputs.get("attention_mask")
+    if mask is not None and not all_attended:
+        return None
+    input_ids = backbone_inputs.get("input_ids")
+    if (
+        not isinstance(input_ids, torch.Tensor)
+        or not input_ids.is_cuda
+        or input_ids.ndim != 2
+        or input_ids.numel() > _MAX_CAPTURE_TOKENS
+    ):
+        return None
+    return input_ids
+
+
+class BackboneCudaGraphRunner:
+    """Captures and replays one static-shape ``(fwd_graph, bwd_graph)`` pair for a single-GPU uncheckpointed backbone.
+
+    Wait ``warmup_steps_after_ready`` eager steps after all layers are uncheckpointed so allocator blocks and lazy
+    kernels settle, then capture on a side stream with ``fork_rng`` so capture neither shifts the RNG stream nor
+    mutates model weights or ``.grad`` attributes. Any OOM or capture failure permanently disables capture for that
+    shape key and falls back transparently to eager execution.
+    """
+
+    def __init__(self, *, warmup_steps_after_ready: int = 1):
+        self._warmup_steps_after_ready = warmup_steps_after_ready
+        self._captured: _CapturedBackbone | None = None
+        self._ready_counts: dict[tuple, int] = {}
+        self._disabled_keys: set[tuple] = set()
+        self._last_dynamic_bytes: dict[tuple, int] = {}
+
+    def invalidate(self) -> None:
+        self._captured = None
+
+    def _shape_key(self, backbone: nn.Module, input_ids: torch.Tensor) -> tuple:
+        return (id(backbone), tuple(input_ids.shape), input_ids.dtype, input_ids.device)
+
+    def _params_match(self, captured: _CapturedBackbone) -> bool:
+        return all(
+            p.requires_grad and p.data_ptr() == ptr
+            for p, ptr in zip(captured.trainable_params, captured.param_ptrs, strict=True)
+        )
+
+    def _try_capture(
+        self,
+        key: tuple,
+        backbone: nn.Module,
+        input_ids: torch.Tensor,
+        autocast_factory: Callable[[], AbstractContextManager],
+    ) -> _CapturedBackbone | None:
+        device = input_ids.device
+        trainable = tuple(p for p in backbone.parameters() if p.requires_grad)
+        if not trainable or any(
+            type(p) not in _PLAIN_TENSOR_TYPES or not p.is_cuda or not p.is_contiguous() for p in trainable
+        ):
+            self._disabled_keys.add(key)
+            return None
+        if _has_blocking_hooks(backbone):
+            self._disabled_keys.add(key)
+            return None
+
+        # Release any previously captured graph and uncollected autograd graphs before measuring free VRAM.
+        self._captured = None
+        gc.collect()
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
+        free_bytes, _ = torch.cuda.mem_get_info(device)
+        needed = int(self._last_dynamic_bytes.get(key, 0) * 1.25) + _MIN_CAPTURE_HEADROOM_BYTES
+        if needed > free_bytes:
+            self._disabled_keys.add(key)
+            if is_global_main_process():
+                gib = 2**30
+                logger.info(
+                    f"Skipping backbone CUDA Graph capture for {tuple(input_ids.shape)}: "
+                    f"free {free_bytes / gib:.1f} GiB < required {needed / gib:.1f} GiB"
+                )
+            return None
+
+        try:
+            capture_stream = torch.cuda.Stream(device=device)
+            capture_stream.wait_stream(torch.cuda.current_stream(device))
+            with torch.cuda.stream(capture_stream):
+                static_input_ids = input_ids.detach().clone()
+                kw = {"input_ids": static_input_ids, "use_cache": False}
+
+                # One eager warmup pass on capture_stream initializes cuBLAS/Triton stream handles before capture.
+                with torch.random.fork_rng(devices=[device]):
+                    with autocast_factory():
+                        warm_hidden = backbone(**kw).last_hidden_state
+                    warm_grad = torch.zeros_like(warm_hidden)
+                    warm_param_grads = torch.autograd.grad((warm_hidden,), trainable, (warm_grad,))
+                    del warm_hidden, warm_grad, warm_param_grads
+                capture_stream.synchronize()
+
+                pool = torch.cuda.graph_pool_handle()
+                # Verify allocator/driver graph capture with a 1-op probe before touching CUDA RNG state.
+                probe_graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(probe_graph, pool=pool, stream=capture_stream):
+                    _ = static_input_ids + 1
+                del probe_graph
+
+                fwd_graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(fwd_graph, pool=pool, stream=capture_stream), autocast_factory():
+                    static_hidden = backbone(**kw).last_hidden_state
+
+                static_grad_hidden = torch.zeros_like(static_hidden)
+                bwd_graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(bwd_graph, pool=pool, stream=capture_stream):
+                    static_param_grads = torch.autograd.grad((static_hidden,), trainable, (static_grad_hidden,))
+
+            torch.cuda.current_stream(device).wait_stream(capture_stream)
+            captured = _CapturedBackbone(
+                key=key,
+                trainable_params=trainable,
+                param_ptrs=tuple(p.data_ptr() for p in trainable),
+                static_input_ids=static_input_ids,
+                static_hidden=static_hidden.detach(),
+                static_grad_hidden=static_grad_hidden,
+                static_param_grads=tuple(g.detach() for g in static_param_grads),
+                fwd_graph=fwd_graph,
+                bwd_graph=bwd_graph,
+                pool=pool,
+            )
+            if is_global_main_process():
+                logger.info(
+                    f"Captured backbone CUDA Graph for shape {tuple(input_ids.shape)} "
+                    f"({len(trainable)} trainable params)"
+                )
+            return captured
+        except Exception as exc:
+            self._disabled_keys.add(key)
+            torch.cuda.empty_cache()
+            if is_global_main_process():
+                logger.warning(
+                    f"Backbone CUDA Graph capture skipped for {tuple(input_ids.shape)} ({type(exc).__name__}: {exc}); "
+                    "falling back to eager."
+                )
+            return None
+
+    def maybe_forward(
+        self,
+        backbone: nn.Module,
+        backbone_inputs: dict,
+        *,
+        all_attended: bool,
+        gc_settled: bool,
+        autocast_factory: Callable[[], AbstractContextManager],
+    ) -> torch.Tensor | None:
+        """Return ``last_hidden_state`` replayed from CUDA Graph when eligible, else ``None`` (caller runs eager)."""
+        if (
+            not cuda_graph_backbone_enabled()
+            or not gc_settled
+            or not backbone.training
+            or not torch.is_grad_enabled()
+            or _has_checkpointed_layer(backbone)
+        ):
+            return None
+
+        input_ids = _is_eligible_backbone_inputs(backbone_inputs, all_attended=all_attended)
+        if input_ids is None:
+            return None
+        key = self._shape_key(backbone, input_ids)
+        if key in self._disabled_keys:
+            return None
+
+        captured = self._captured
+        if captured is not None and captured.key == key and self._params_match(captured):
+            return _GraphedBackboneFn.apply(captured, input_ids, *captured.trainable_params)
+
+        seen = self._ready_counts.get(key, 0)
+        if seen < self._warmup_steps_after_ready:
+            self._ready_counts[key] = seen + 1
+            return None
+
+        captured = self._try_capture(key, backbone, input_ids, autocast_factory)
+        if captured is None:
+            return None
+        self._captured = captured
+        return _GraphedBackboneFn.apply(captured, input_ids, *captured.trainable_params)
+
+    def record_eager_dynamic_bytes(
+        self, backbone: nn.Module, backbone_inputs: dict, dynamic_bytes: int, *, all_attended: bool
+    ) -> None:
+        input_ids = _is_eligible_backbone_inputs(backbone_inputs, all_attended=all_attended)
+        if input_ids is None or dynamic_bytes <= 0:
+            return
+        key = self._shape_key(backbone, input_ids)
+        self._last_dynamic_bytes[key] = max(self._last_dynamic_bytes.get(key, 0), dynamic_bytes)
