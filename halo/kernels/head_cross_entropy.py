@@ -248,9 +248,7 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
         row_correct = (
             torch.empty((chunk_rows,), device=device, dtype=torch.float32) if compute_accuracy else row_losses
         )
-        row_entropy = (
-            torch.empty((chunk_rows,), device=device, dtype=torch.float32) if compute_entropy else row_losses
-        )
+        row_entropy = torch.empty((chunk_rows,), device=device, dtype=torch.float32) if compute_entropy else row_losses
         logits_buf = torch.empty((chunk_rows, vocab_size), device=device, dtype=dtype) if bias is None else None
         dhidden_chunk = (
             torch.empty((chunk_rows, hidden_dim), device=device, dtype=dtype)
@@ -344,7 +342,7 @@ class _FusedChunkedHeadCE(torch.autograd.Function):
         dhidden, dweight, dbias = ctx.saved_tensors
         scale = grad_loss_sum.to(torch.float32)
         if dhidden is not None:
-            dhidden = dhidden * scale.to(dhidden.dtype)
+            dhidden = (dhidden.float() * scale).to(dhidden.dtype)
         if dweight is not None:
             dweight = (dweight.float() * scale).to(dweight.dtype)
         if dbias is not None:

@@ -1,4 +1,4 @@
-"""Fused CUDA LoRA linear kernels with ``addmm_`` epilogues, stateless Triton Philox4x32-10 dropout (zero mask
+"""Fused CUDA LoRA linear kernels with ``addmm_`` epilogues, stateless 32-bit bijective-hash Triton dropout (zero mask
 storage and zero ``CUDAGeneratorImpl`` capture state), shared-input grouped projections, fused SwiGLU+down LoRA,
 and sub-layer ``recompute_gu`` fused MLP."""
 
@@ -26,8 +26,9 @@ _HASH_MUL_2 = tl.constexpr(0x45D9F3B)
 _HASH_MASK_31 = tl.constexpr(0x7FFFFFFF)
 _HASH_SCALE_31 = float(1 << 31)
 
-# Mutable per-device Philox step counters and active step seeds (lowercase per Halo conventions).
+# Mutable per-device step counters, initial seeds, and active step seeds (lowercase per Halo conventions).
 _philox_counters: dict[torch.device, torch.Tensor] = {}
+_philox_counter_seeds: dict[torch.device, int] = {}
 _active_step_seeds: dict[torch.device, torch.Tensor] = {}
 
 
@@ -77,13 +78,29 @@ def _dropout_thresh_i31(dropout_p: float) -> int:
     return min(max(int(dropout_p * _HASH_SCALE_31), 0), 0x7FFFFFFF)
 
 
+def _derive_counter_init(seed: int) -> int:
+    """Deterministically mix ``torch.initial_seed()`` into a positive int64 without mutating global RNG state."""
+    x = (int(seed) + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return max(1, (x ^ (x >> 31)) & 0x0FFFFFFFFFFFFFFF)
+
+
 def _get_philox_counter(device: torch.device) -> torch.Tensor:
     counter = _philox_counters.get(device)
+    if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+        if counter is None:
+            raise RuntimeError("LoRA dropout step counter must be initialized before CUDA graph capture")
+        return counter
+    cur_seed = int(torch.initial_seed())
     if counter is None:
-        # Seed from CPU torch RNG (respects torch.manual_seed) without touching CUDA generator state.
-        init_val = int(torch.randint(1, 1 << 60, (), dtype=torch.int64, device="cpu").item())
-        counter = torch.tensor(init_val, dtype=torch.int64, device=device)
+        counter = torch.tensor(_derive_counter_init(cur_seed), dtype=torch.int64, device=device)
         _philox_counters[device] = counter
+        _philox_counter_seeds[device] = cur_seed
+    elif _philox_counter_seeds.get(device) != cur_seed:
+        counter.fill_(_derive_counter_init(cur_seed))
+        _philox_counter_seeds[device] = cur_seed
+        _active_step_seeds.pop(device, None)
     return counter
 
 
@@ -210,6 +227,153 @@ def philox_dropout_add_(
         )
 
 
+@triton.jit(do_not_specialize=["salt0", "salt1", "n_elements", "thresh0", "inv_keep0", "thresh1", "inv_keep1"])
+def _philox_dropout_add2_kernel(
+    dst_ptr,
+    src0_ptr,
+    src1_ptr,
+    seed_ptr,
+    salt0,
+    salt1,
+    n_elements,
+    thresh0,
+    inv_keep0,
+    thresh1,
+    inv_keep1,
+    BLOCK_ELEMS: tl.constexpr,
+):
+    """Fused 2-branch ``dst += drop(src0) + drop(src1)`` in one coalesced pass over ``dst``."""
+    pid = tl.program_id(0).to(tl.int64)
+    elem_idx = pid * BLOCK_ELEMS + tl.arange(0, BLOCK_ELEMS)
+    in_bounds = elem_idx < n_elements
+    step_seed = tl.load(seed_ptr)
+    dst_ty = dst_ptr.dtype.element_ty
+    acc = tl.load(dst_ptr + elem_idx, mask=in_bounds, other=0.0).to(tl.float32)
+
+    k0 = _hash_keep_mask(_mix_philox_seed(step_seed, salt0), elem_idx, thresh0)
+    v0 = tl.load(src0_ptr + elem_idx, mask=in_bounds, other=0.0).to(tl.float32)
+    c0 = tl.where(k0, v0 * inv_keep0, 0.0).to(dst_ty).to(tl.float32)
+    acc = (acc + c0).to(dst_ty).to(tl.float32)
+
+    k1 = _hash_keep_mask(_mix_philox_seed(step_seed, salt1), elem_idx, thresh1)
+    v1 = tl.load(src1_ptr + elem_idx, mask=in_bounds, other=0.0).to(tl.float32)
+    c1 = tl.where(k1, v1 * inv_keep1, 0.0).to(dst_ty).to(tl.float32)
+    tl.store(dst_ptr + elem_idx, (acc + c1).to(dst_ty), mask=in_bounds)
+
+
+@triton.jit(
+    do_not_specialize=[
+        "salt0",
+        "salt1",
+        "salt2",
+        "n_elements",
+        "thresh0",
+        "inv_keep0",
+        "thresh1",
+        "inv_keep1",
+        "thresh2",
+        "inv_keep2",
+    ]
+)
+def _philox_dropout_add3_kernel(
+    dst_ptr,
+    src0_ptr,
+    src1_ptr,
+    src2_ptr,
+    seed_ptr,
+    salt0,
+    salt1,
+    salt2,
+    n_elements,
+    thresh0,
+    inv_keep0,
+    thresh1,
+    inv_keep1,
+    thresh2,
+    inv_keep2,
+    BLOCK_ELEMS: tl.constexpr,
+):
+    """Fused 3-branch ``dst += drop(src0) + drop(src1) + drop(src2)`` in one coalesced pass over ``dst``."""
+    pid = tl.program_id(0).to(tl.int64)
+    elem_idx = pid * BLOCK_ELEMS + tl.arange(0, BLOCK_ELEMS)
+    in_bounds = elem_idx < n_elements
+    step_seed = tl.load(seed_ptr)
+    dst_ty = dst_ptr.dtype.element_ty
+    acc = tl.load(dst_ptr + elem_idx, mask=in_bounds, other=0.0).to(tl.float32)
+
+    k0 = _hash_keep_mask(_mix_philox_seed(step_seed, salt0), elem_idx, thresh0)
+    v0 = tl.load(src0_ptr + elem_idx, mask=in_bounds, other=0.0).to(tl.float32)
+    c0 = tl.where(k0, v0 * inv_keep0, 0.0).to(dst_ty).to(tl.float32)
+    acc = (acc + c0).to(dst_ty).to(tl.float32)
+
+    k1 = _hash_keep_mask(_mix_philox_seed(step_seed, salt1), elem_idx, thresh1)
+    v1 = tl.load(src1_ptr + elem_idx, mask=in_bounds, other=0.0).to(tl.float32)
+    c1 = tl.where(k1, v1 * inv_keep1, 0.0).to(dst_ty).to(tl.float32)
+    acc = (acc + c1).to(dst_ty).to(tl.float32)
+
+    k2 = _hash_keep_mask(_mix_philox_seed(step_seed, salt2), elem_idx, thresh2)
+    v2 = tl.load(src2_ptr + elem_idx, mask=in_bounds, other=0.0).to(tl.float32)
+    c2 = tl.where(k2, v2 * inv_keep2, 0.0).to(dst_ty).to(tl.float32)
+    tl.store(dst_ptr + elem_idx, (acc + c2).to(dst_ty), mask=in_bounds)
+
+
+def philox_dropout_add_multi_(
+    dst: torch.Tensor,
+    items: list[tuple[torch.Tensor, int, float]],
+    seed_tensor: torch.Tensor,
+) -> None:
+    """In-place ``dst += sum(drop(src_i))``, fusing 2-branch (gate+up) and 3-branch (qkv) updates into one pass."""
+    n_items = len(items)
+    n_elements = dst.numel()
+    if n_items == 0 or n_elements == 0:
+        return
+    if n_elements > _MAX_INT32_ELEMS:
+        raise ValueError(f"philox_dropout_add_multi_ supports up to {_MAX_INT32_ELEMS} elements, got {n_elements}")
+    grid = (triton.cdiv(n_elements, _PHILOX_BLOCK_ELEMS),)
+    if n_items == 2:
+        (s0, salt0, p0), (s1, salt1, p1) = items
+        _philox_dropout_add2_kernel[grid](
+            dst.view(-1),
+            (s0 if s0.is_contiguous() else s0.contiguous()).view(-1),
+            (s1 if s1.is_contiguous() else s1.contiguous()).view(-1),
+            seed_tensor,
+            int(salt0),
+            int(salt1),
+            n_elements,
+            _dropout_thresh_i31(p0),
+            float(1.0 / (1.0 - p0)),
+            _dropout_thresh_i31(p1),
+            float(1.0 / (1.0 - p1)),
+            BLOCK_ELEMS=_PHILOX_BLOCK_ELEMS,
+            num_warps=8,
+        )
+        return
+    if n_items == 3:
+        (s0, salt0, p0), (s1, salt1, p1), (s2, salt2, p2) = items
+        _philox_dropout_add3_kernel[grid](
+            dst.view(-1),
+            (s0 if s0.is_contiguous() else s0.contiguous()).view(-1),
+            (s1 if s1.is_contiguous() else s1.contiguous()).view(-1),
+            (s2 if s2.is_contiguous() else s2.contiguous()).view(-1),
+            seed_tensor,
+            int(salt0),
+            int(salt1),
+            int(salt2),
+            n_elements,
+            _dropout_thresh_i31(p0),
+            float(1.0 / (1.0 - p0)),
+            _dropout_thresh_i31(p1),
+            float(1.0 / (1.0 - p1)),
+            _dropout_thresh_i31(p2),
+            float(1.0 / (1.0 - p2)),
+            BLOCK_ELEMS=_PHILOX_BLOCK_ELEMS,
+            num_warps=8,
+        )
+        return
+    for src, salt, dp in items:
+        philox_dropout_add_(dst, src, seed_tensor, salt, dp)
+
+
 def _match_dtype(tensor: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
     return tensor if tensor.dtype == dtype else tensor.to(dtype)
 
@@ -266,7 +430,7 @@ class _FusedLoraLinearFn(torch.autograd.Function):
         x2d, base_weight, lora_a, lora_b, h, seed_tensor = ctx.saved_tensors
         orig_shape, scaling, dropout_p, use_dropout, salt = ctx.meta
         out_features = base_weight.shape[0]
-        dy2d = dy.reshape(-1, out_features)
+        dy2d = _match_dtype(dy.reshape(-1, out_features), x2d.dtype)
         if not dy2d.is_contiguous():
             dy2d = dy2d.contiguous()
 
@@ -411,7 +575,7 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
         hs = saved[3 + 2 * n_lora : 3 + 3 * n_lora]
 
         total_out = packed_base_weight.shape[0]
-        dy2d = dy.reshape(-1, total_out)
+        dy2d = _match_dtype(dy.reshape(-1, total_out), x2d.dtype)
         if not dy2d.is_contiguous():
             dy2d = dy2d.contiguous()
 
@@ -428,8 +592,8 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
             return (dx, None, None, None, None, None, None, None, None, *lora_grads)
 
         dx2d = torch.mm(dy2d, packed_base_weight) if need_dx else None
-        dx_buf: torch.Tensor | None = None
         x_drop_buf: torch.Tensor | None = None
+        drop_dx_items: list[tuple[torch.Tensor, int, float]] = []
         dy_dtype = dy2d.dtype
 
         for idx in range(n_lora):
@@ -471,12 +635,14 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
 
             if need_dx:
                 if use_drop:
-                    if dx_buf is None:
-                        dx_buf = torch.empty_like(dx2d)
-                    torch.mm(dh, lora_a, out=dx_buf)
-                    philox_dropout_add_(dx2d, dx_buf, seed_tensor, salt, dropout_p)
+                    drop_dx_items.append((torch.mm(dh, lora_a), salt, dropout_p))
                 else:
                     dx2d.addmm_(dh, lora_a)
+
+        del x_drop_buf
+        if drop_dx_items:
+            philox_dropout_add_multi_(dx2d, drop_dx_items, seed_tensor)
+            del drop_dx_items
 
         dx = dx2d.view(orig_shape) if dx2d is not None else None
         return (dx, None, None, None, None, None, None, None, None, *lora_grads)
@@ -532,7 +698,8 @@ def _packed_silu_glu_philox_fwd_kernel(
     row0 = tl.program_id(0).to(tl.int64) * ROWS
     cols = tl.program_id(1) * BLOCK_M + tl.arange(0, BLOCK_M)
     col_mask = cols < width
-    seed_u32 = _mix_philox_seed(tl.load(seed_ptr), salt)
+    if WRITE_DROP:
+        seed_u32 = _mix_philox_seed(tl.load(seed_ptr), salt)
     out_ty = act_ptr.dtype.element_ty
     for r in tl.static_range(ROWS):
         row = row0 + r
@@ -574,7 +741,8 @@ def _packed_silu_glu_philox_bwd_kernel(
     row0 = tl.program_id(0).to(tl.int64) * ROWS
     cols = tl.program_id(1) * BLOCK_M + tl.arange(0, BLOCK_M)
     col_mask = cols < width
-    seed_u32 = _mix_philox_seed(tl.load(seed_ptr), salt)
+    if WRITE_ACT and APPLY_DROPOUT:
+        seed_u32 = _mix_philox_seed(tl.load(seed_ptr), salt)
     for r in tl.static_range(ROWS):
         row = row0 + r
         mask = col_mask & (row < n_rows)
@@ -602,7 +770,7 @@ def _packed_silu_glu_philox_bwd_kernel(
 def _silu_glu_philox_fwd(
     gu2d: torch.Tensor,
     width: int,
-    seed_tensor: torch.Tensor,
+    seed_tensor: torch.Tensor | None,
     salt: int,
     dropout_p: float,
     use_dropout: bool,
@@ -621,7 +789,7 @@ def _silu_glu_philox_fwd(
             gu2d[:, width:],
             act,
             act_drop if use_dropout else act,
-            seed_tensor,
+            seed_tensor if seed_tensor is not None else gu2d,
             int(salt),
             n_rows,
             width,
@@ -640,15 +808,21 @@ def _silu_glu_philox_bwd(
     gu2d: torch.Tensor,
     dact: torch.Tensor,
     width: int,
-    seed_tensor: torch.Tensor,
+    seed_tensor: torch.Tensor | None,
     salt: int,
     dropout_p: float,
     use_dropout: bool,
     write_act: bool,
+    *,
+    inplace_gu: bool = False,
+    inplace_dact: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     n_rows = gu2d.shape[0]
-    dgu2d = torch.empty((n_rows, 2 * width), device=gu2d.device, dtype=gu2d.dtype)
-    act_buf = torch.empty((n_rows, width), device=gu2d.device, dtype=gu2d.dtype) if write_act else None
+    dgu2d = gu2d if inplace_gu else torch.empty((n_rows, 2 * width), device=gu2d.device, dtype=gu2d.dtype)
+    if write_act:
+        act_buf = dact if inplace_dact else torch.empty((n_rows, width), device=gu2d.device, dtype=gu2d.dtype)
+    else:
+        act_buf = None
     if n_rows > 0:
         block_m, rows = 512, 8
         grid = (triton.cdiv(n_rows, rows), triton.cdiv(width, block_m))
@@ -660,7 +834,7 @@ def _silu_glu_philox_bwd(
             dgu2d[:, :width],
             dgu2d[:, width:],
             act_buf if write_act else dact,
-            seed_tensor,
+            seed_tensor if seed_tensor is not None else gu2d,
             int(salt),
             n_rows,
             width,
@@ -701,13 +875,10 @@ class _FusedPackedSiluGluLoraFn(torch.autograd.Function):
             gu2d = gu2d.contiguous()
 
         use_dropout = training and dropout_p > 0.0
-        if seed_tensor is None:
-            seed_tensor = (
-                resolve_lora_philox_seed(gu2d.device, salt)
-                if use_dropout
-                else _get_philox_counter(gu2d.device)
-            )
-        act, act_drop = _silu_glu_philox_fwd(gu2d, width, seed_tensor, salt, dropout_p, use_dropout)
+        if use_dropout and seed_tensor is None:
+            seed_tensor = resolve_lora_philox_seed(gu2d.device, salt)
+        active_seed = seed_tensor if use_dropout else None
+        act, act_drop = _silu_glu_philox_fwd(gu2d, width, active_seed, salt, dropout_p, use_dropout)
 
         out = F.linear(act, base_weight)
         la = _match_dtype(lora_a, act.dtype)
@@ -723,7 +894,7 @@ class _FusedPackedSiluGluLoraFn(torch.autograd.Function):
         if out.numel() > 0:
             out.addmm_(h, lb.t(), alpha=scaling)
 
-        ctx.save_for_backward(gu2d, base_weight, lora_a, lora_b, h, seed_tensor)
+        ctx.save_for_backward(gu2d, base_weight, lora_a, lora_b, h, active_seed)
         ctx.meta = (orig_shape, float(scaling), float(dropout_p), use_dropout, int(salt))
         return out.view(*orig_shape[:-1], out_features)
 
@@ -733,7 +904,7 @@ class _FusedPackedSiluGluLoraFn(torch.autograd.Function):
         orig_shape, scaling, dropout_p, use_dropout, salt = ctx.meta
         width = gu2d.shape[1] // 2
         out_features = base_weight.shape[0]
-        dy2d = dy.reshape(-1, out_features)
+        dy2d = _match_dtype(dy.reshape(-1, out_features), gu2d.dtype)
         if not dy2d.is_contiguous():
             dy2d = dy2d.contiguous()
 
@@ -772,7 +943,7 @@ class _FusedPackedSiluGluLoraFn(torch.autograd.Function):
 
         if need_dgu:
             dgu2d, act_buf = _silu_glu_philox_bwd(
-                gu2d, dact, width, seed_tensor, salt, dropout_p, use_dropout, need_da
+                gu2d, dact, width, seed_tensor, salt, dropout_p, use_dropout, need_da, inplace_dact=True
             )
             del dact
             dgu = dgu2d.view(orig_shape)
@@ -848,10 +1019,10 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
             x2d = x2d.contiguous()
 
         use_drop = tuple(dropout_trainings[i] and dropout_ps[i] > 0.0 for i in range(3))
-        if seed_tensor is None:
-            seed_tensor = (
-                resolve_lora_philox_seed(x2d.device, salts[0]) if any(use_drop) else _get_philox_counter(x2d.device)
-            )
+        any_drop = any(use_drop)
+        if any_drop and seed_tensor is None:
+            seed_tensor = resolve_lora_philox_seed(x2d.device, salts[0])
+        active_seed = seed_tensor if any_drop else None
         x_dtype = x2d.dtype
 
         gu = torch.mm(x2d, packed_gu_weight.t())
@@ -859,7 +1030,7 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
 
         la_g_d, lb_g_d = _match_dtype(la_g, x_dtype), _match_dtype(lb_g, x_dtype)
         if use_drop[0] and x_drop_buf is not None:
-            philox_dropout(x2d, seed_tensor, salts[0], dropout_ps[0], out=x_drop_buf)
+            philox_dropout(x2d, active_seed, salts[0], dropout_ps[0], out=x_drop_buf)
             h_g = F.linear(x_drop_buf, la_g_d)
         else:
             h_g = F.linear(x2d, la_g_d)
@@ -868,7 +1039,7 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
 
         la_u_d, lb_u_d = _match_dtype(la_u, x_dtype), _match_dtype(lb_u, x_dtype)
         if use_drop[1] and x_drop_buf is not None:
-            philox_dropout(x2d, seed_tensor, salts[1], dropout_ps[1], out=x_drop_buf)
+            philox_dropout(x2d, active_seed, salts[1], dropout_ps[1], out=x_drop_buf)
             h_u = F.linear(x_drop_buf, la_u_d)
         else:
             h_u = F.linear(x2d, la_u_d)
@@ -876,7 +1047,7 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
             gu[:, width:].addmm_(h_u, lb_u_d.t(), alpha=scalings[1])
         del x_drop_buf
 
-        act, act_drop = _silu_glu_philox_fwd(gu, width, seed_tensor, salts[2], dropout_ps[2], use_drop[2])
+        act, act_drop = _silu_glu_philox_fwd(gu, width, active_seed, salts[2], dropout_ps[2], use_drop[2])
         del gu
 
         out = F.linear(act, down_base_weight)
@@ -893,7 +1064,7 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
             out.addmm_(h_d, lb_d_d.t(), alpha=scalings[2])
 
         ctx.save_for_backward(
-            x2d, packed_gu_weight, down_base_weight, la_g, lb_g, la_u, lb_u, la_d, lb_d, h_g, h_u, h_d, seed_tensor
+            x2d, packed_gu_weight, down_base_weight, la_g, lb_g, la_u, lb_u, la_d, lb_d, h_g, h_u, h_d, active_seed
         )
         ctx.meta = (
             orig_shape,
@@ -924,7 +1095,7 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
         orig_shape, scalings, dropout_ps, use_drop, salts = ctx.meta
         width = packed_gu_weight.shape[0] // 2
         out_features = down_base_weight.shape[0]
-        dy2d = dy.reshape(-1, out_features)
+        dy2d = _match_dtype(dy.reshape(-1, out_features), x2d.dtype)
         if not dy2d.is_contiguous():
             dy2d = dy2d.contiguous()
 
@@ -975,8 +1146,18 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
 
         dgu: torch.Tensor | None = None
         if need_dgu:
+            # Write dgu in-place into reconstructed gu and act_buf in-place into dact (halves transient peak).
             dgu, act_buf = _silu_glu_philox_bwd(
-                gu, dact, width, seed_tensor, salts[2], dropout_ps[2], use_drop[2], need_da_d
+                gu,
+                dact,
+                width,
+                seed_tensor,
+                salts[2],
+                dropout_ps[2],
+                use_drop[2],
+                need_da_d,
+                inplace_gu=True,
+                inplace_dact=True,
             )
             del gu, dact
         elif need_da_d:
@@ -997,7 +1178,7 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
         if need_dgu:
             dx2d = torch.mm(dgu, packed_gu_weight) if need_dx else None
             x_drop_buf: torch.Tensor | None = None
-            dx_buf: torch.Tensor | None = None
+            pending_dx: list[tuple[torch.Tensor, torch.Tensor, bool, int, float]] = []
 
             branches = (
                 (0, width, la_g, lb_g, h_g, scalings[0], dropout_ps[0], use_drop[0], salts[0], need_da_g, need_db_g),
@@ -1037,16 +1218,21 @@ class _FusedMlpRecomputeGuLoraFn(torch.autograd.Function):
                         da_b = _match_dtype(torch.mm(dh_b.t(), x_drop_buf), la_orig.dtype)
                     else:
                         da_b = _match_dtype(torch.mm(dh_b.t(), x2d), la_orig.dtype)
-                if need_dx:
-                    if ud:
-                        if dx_buf is None:
-                            dx_buf = torch.empty_like(dx2d)
-                        torch.mm(dh_b, la_b, out=dx_buf)
-                        philox_dropout_add_(dx2d, dx_buf, seed_tensor, slt, dp)
-                    else:
-                        dx2d.addmm_(dh_b, la_b)
+                if need_dx and dh_b is not None:
+                    pending_dx.append((dh_b, la_b, ud, slt, dp))
                 branch_grads.append((da_b, db_b))
-            del dgu, x_drop_buf, dx_buf
+            # Free dgu (2*I wide) before materializing any dropout dx buffers and fuse both branches in one pass.
+            del dgu, x_drop_buf
+            drop_dx_items: list[tuple[torch.Tensor, int, float]] = []
+            for dh_b, la_b, ud, slt, dp in pending_dx:
+                if ud:
+                    drop_dx_items.append((torch.mm(dh_b, la_b), slt, dp))
+                else:
+                    dx2d.addmm_(dh_b, la_b)
+            del pending_dx
+            if drop_dx_items:
+                philox_dropout_add_multi_(dx2d, drop_dx_items, seed_tensor)
+                del drop_dx_items
             da_g, db_g = branch_grads[0]
             da_u, db_u = branch_grads[1]
             if dx2d is not None:
@@ -1090,7 +1276,7 @@ def fused_mlp_recompute_gu_lora(
 
 
 def warm_lora_philox_kernels(device: torch.device, dtype: torch.dtype) -> None:
-    """Compile the Philox counter and 1D dropout Triton kernels once at setup without touching CUDA RNG."""
+    """Compile the step counter and 1D/multi-branch dropout Triton kernels once at setup without touching CUDA RNG."""
     seed = torch.ones((), dtype=torch.int64, device=device)
     _bump_philox_counter_kernel[(1,)](seed)
     src = torch.zeros((16, 64), device=device, dtype=dtype)
@@ -1098,6 +1284,8 @@ def warm_lora_philox_kernels(device: torch.device, dtype: torch.dtype) -> None:
     philox_dropout(src, seed, 1, 0.05)
     philox_dropout(src, seed, 1, 0.05, out=src)
     philox_dropout_add_(dst, src, seed, 1, 0.05)
+    philox_dropout_add_multi_(dst, [(src, 1, 0.05), (src, 2, 0.05)], seed)
+    philox_dropout_add_multi_(dst, [(src, 1, 0.05), (src, 2, 0.05), (src, 3, 0.05)], seed)
 
 
 def warm_fused_silu_glu_lora_kernels(device: torch.device, dtype: torch.dtype, inter: int) -> None:

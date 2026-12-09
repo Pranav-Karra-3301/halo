@@ -206,77 +206,6 @@ def _adam_bf16_sr_kernel(
         tl.store(p_base + p_off + offsets, sr_round_to_bf16(p, rand_noise), mask=mask)
 
 
-@triton.jit(do_not_specialize=["num_tensors"])
-def _adam_fp32_kernel(
-    p_base,
-    grad_base,
-    ea_base,
-    easq_base,
-    index_table,
-    hparam_table,
-    num_tensors,
-    grad_scale_ptr,
-    skip_ptr,
-    HAS_GRAD_SCALE: tl.constexpr,
-    HAS_SKIP: tl.constexpr,
-    NUMEL_DIVISIBLE: tl.constexpr,
-    P_ALIGNED: tl.constexpr,
-    GRAD_ALIGNED: tl.constexpr,
-    EA_ALIGNED: tl.constexpr,
-    EASQ_ALIGNED: tl.constexpr,
-    TABLE_SIZE: tl.constexpr,
-    BLOCKS_PER_PROGRAM: tl.constexpr,
-    BLOCK_SIZE: tl.constexpr,
-):
-    """Fused multi-tensor AdamW step for fp32 parameters and moments (e.g. PEFT LoRA master weights under bf16)."""
-    tensor, n_elements, first_block, end_block = _program_blocks(
-        index_table, num_tensors, NUMEL_DIVISIBLE, TABLE_SIZE, BLOCKS_PER_PROGRAM, BLOCK_SIZE
-    )
-    if HAS_SKIP:
-        end_block = tl.where(tl.load(skip_ptr), first_block, end_block)
-    p_off = tl.load(index_table + _ROW_P * num_tensors + tensor)
-    grad_off = tl.load(index_table + _ROW_GRAD * num_tensors + tensor)
-    ea_off = tl.load(index_table + _ROW_EA * num_tensors + tensor)
-    easq_off = tl.load(index_table + _ROW_EASQ * num_tensors + tensor)
-    beta1 = tl.load(hparam_table + _ROW_BETA1 * num_tensors + tensor)
-    beta2 = tl.load(hparam_table + _ROW_BETA2 * num_tensors + tensor)
-    step_size = tl.load(hparam_table + _ROW_STEP_SIZE * num_tensors + tensor)
-    bc2_sqrt = tl.load(hparam_table + _ROW_BC2_SQRT * num_tensors + tensor)
-    eps = tl.load(hparam_table + _ROW_EPS * num_tensors + tensor)
-    wd_factor = tl.load(hparam_table + _ROW_WD_FACTOR * num_tensors + tensor)
-    one_minus_beta1 = tl.load(hparam_table + _ROW_ONE_MINUS_BETA1 * num_tensors + tensor)
-    one_minus_beta2 = tl.load(hparam_table + _ROW_ONE_MINUS_BETA2 * num_tensors + tensor)
-    if P_ALIGNED:
-        p_off = tl.multiple_of(p_off, _DIVISIBILITY // p_base.dtype.element_ty.itemsize)
-    if GRAD_ALIGNED:
-        grad_off = tl.multiple_of(grad_off, _DIVISIBILITY // grad_base.dtype.element_ty.itemsize)
-    if EA_ALIGNED:
-        ea_off = tl.multiple_of(ea_off, _DIVISIBILITY // ea_base.dtype.element_ty.itemsize)
-    if EASQ_ALIGNED:
-        easq_off = tl.multiple_of(easq_off, _DIVISIBILITY // easq_base.dtype.element_ty.itemsize)
-
-    for block in range(first_block, end_block):
-        offsets = block * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
-        mask = offsets < n_elements
-
-        p = tl.load(p_base + p_off + offsets, mask=mask)
-        grad = tl.load(grad_base + grad_off + offsets, mask=mask).to(tl.float32)
-        if HAS_GRAD_SCALE:
-            grad = grad * tl.load(grad_scale_ptr)
-        ea = tl.load(ea_base + ea_off + offsets, mask=mask)
-        easq = tl.load(easq_base + easq_off + offsets, mask=mask)
-
-        ea = tl.fma(one_minus_beta1, grad, beta1 * ea)
-        easq = tl.fma(one_minus_beta2 * grad, grad, beta2 * easq)
-        tl.store(ea_base + ea_off + offsets, ea, mask=mask)
-        tl.store(easq_base + easq_off + offsets, easq, mask=mask)
-
-        p = p * wd_factor
-        denom = tl.math.sqrt(easq) / bc2_sqrt + eps
-        p = p - step_size * ea / denom
-        tl.store(p_base + p_off + offsets, p, mask=mask)
-
-
 class _FusedUpdate(NamedTuple):
     param: Tensor
     tensors: tuple[Tensor, Tensor, Tensor, Tensor]  # local p, grad, exp_avg, exp_avg_sq
@@ -381,9 +310,7 @@ class _LaunchStagingPool:
         return slot
 
 
-def _fill_launch_tables_into(
-    updates: Sequence[_FusedUpdate], index_np: np.ndarray, hparams_np: np.ndarray
-) -> int:
+def _fill_launch_tables_into(updates: Sequence[_FusedUpdate], index_np: np.ndarray, hparams_np: np.ndarray) -> int:
     """Populate ``index_np[:, :k]`` and ``hparams_np[:, :k]`` identically to :func:`_launch_tables`."""
     bases = [tensor.data_ptr() for tensor in updates[0].tensors]
     sizes = [tensor.element_size() for tensor in updates[0].tensors]
@@ -479,8 +406,7 @@ def _launch_fused(
             f"{table_size} for {len(updates)} tensors"
         )
     p, grad, exp_avg, exp_avg_sq = updates[0].tensors
-    kernel = _adam_fp32_kernel if p.dtype == torch.float32 else _adam_bf16_sr_kernel
-    kernel[(num_programs,)](
+    _adam_bf16_sr_kernel[(num_programs,)](
         p,
         grad,
         exp_avg,
@@ -643,13 +569,16 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
         self._grad_scale: Tensor | None = None
         self._staging_pool = _LaunchStagingPool()
         self._static_plan: _StaticFusedPlan | None = None
+        self._static_plan_attempted = False
 
     def add_param_group(self, param_group: dict) -> None:
         self._static_plan = None
+        self._static_plan_attempted = False
         super().add_param_group(param_group)
 
     def load_state_dict(self, state_dict: dict) -> None:
         self._static_plan = None
+        self._static_plan_attempted = False
         super().load_state_dict(state_dict)
 
     def _build_static_plan(self) -> _StaticFusedPlan | None:
@@ -731,7 +660,7 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 if (
                     not state
                     or type(p) not in plain_types
-                    or p.dtype not in (torch.bfloat16, torch.float32)
+                    or p.dtype != torch.bfloat16
                     or not p.is_cuda
                     or not p.is_contiguous()
                     or p.numel() == 0
@@ -785,12 +714,9 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
         plan = self._static_plan
         if plan is None:
             return False
-        if (
-            len(self.param_groups) != len(plan.group_ids)
-            or any(
-                id(g) != gid or len(g["params"]) != cnt
-                for g, gid, cnt in zip(self.param_groups, plan.group_ids, plan.param_counts, strict=True)
-            )
+        if len(self.param_groups) != len(plan.group_ids) or any(
+            id(g) != gid or len(g["params"]) != cnt
+            for g, gid, cnt in zip(self.param_groups, plan.group_ids, plan.param_counts, strict=True)
         ):
             self._static_plan = None
             return False
@@ -886,8 +812,7 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
             slot.event.record(torch.cuda.current_stream(chunk.device))
 
             numel_div, p_al, ea_al, easq_al = chunk.static_divisible
-            kernel = _adam_fp32_kernel if chunk.dtype == torch.float32 else _adam_bf16_sr_kernel
-            kernel[(chunk.num_programs,)](
+            _adam_bf16_sr_kernel[(chunk.num_programs,)](
                 chunk.p0,
                 g0,
                 chunk.ea0,
@@ -957,19 +882,7 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 if p.grad is None:
                     continue
 
-                can_fuse_triton = (
-                    self._use_triton
-                    and p.is_cuda
-                    and (
-                        p.dtype == torch.bfloat16
-                        or (
-                            p.dtype == torch.float32
-                            and p.grad.dtype == torch.float32
-                            and state["exp_avg"].dtype == torch.float32
-                            and state["exp_avg_sq"].dtype == torch.float32
-                        )
-                    )
-                )
+                can_fuse_triton = self._use_triton and p.is_cuda and p.dtype == torch.bfloat16
                 if can_fuse_triton:
                     fused_params.append(p)
                     step = state["step"]
@@ -1046,7 +959,12 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 launch_slot += 1
         if fused_params:
             torch.autograd.graph.increment_version(fused_params)
-            if self._static_plan is None and len(fused_params) == sum(len(g["params"]) for g in self.param_groups):
+            if (
+                self._static_plan is None
+                and not self._static_plan_attempted
+                and len(fused_params) == sum(len(g["params"]) for g in self.param_groups)
+            ):
+                self._static_plan_attempted = True
                 self._static_plan = self._build_static_plan()
         return loss
 

@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -61,7 +62,9 @@ VOL_REF_DATA = VOL_ROOT / "ref-data" / "qwen3-4b-4a6c0a60"
 VOL_PREVIEW_OUT = VOL_ROOT / "ref-results" / "opt-hf-sft"
 
 
-def _run_stream(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, check: bool = True) -> tuple[int, str]:
+def _run_stream(
+    cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, check: bool = True
+) -> tuple[int, str]:
     sys.stdout.write(f"+ {' '.join(cmd)}\n")
     sys.stdout.flush()
     proc = subprocess.Popen(
@@ -127,7 +130,9 @@ def _hydrate_repo(work_dir: Path, bundle_bytes: bytes, base_commit: str) -> str:
         bundle_ref = heads.splitlines()[0].split()[1]
         _run_stream(["git", "fetch", str(bundle_path), bundle_ref], cwd=work_dir)
         _run_stream(["git", "checkout", "--force", "FETCH_HEAD"], cwd=work_dir)
-    has_base = subprocess.run(["git", "cat-file", "-e", f"{base_commit}^{{commit}}"], cwd=work_dir, capture_output=True)
+    has_base = subprocess.run(
+        ["git", "cat-file", "-e", f"{base_commit}^{{commit}}"], cwd=work_dir, capture_output=True
+    )
     if has_base.returncode != 0:
         _run_stream(["git", "remote", "add", "halo", UPSTREAM_HALO_URL], cwd=work_dir, check=False)
         _run_stream(["git", "fetch", "halo", base_commit], cwd=work_dir)
@@ -200,7 +205,9 @@ print(inspect.getsource(modeling_qwen3))
 
 
 @app.function(image=IMAGE, cpu=8.0, memory=32768, timeout=1200, volumes={"/vol": vol})
-def test_cpu_remote(bundle_bytes: bytes, test_paths: list[str]) -> dict[str, Any]:
+def test_cpu_remote(
+    bundle_bytes: bytes, test_paths: list[str], format_check_paths: list[str] | None = None
+) -> dict[str, Any]:
     t0 = time.monotonic()
     vol.reload()
     work_dir = Path("/tmp/halo-work")
@@ -208,7 +215,9 @@ def test_cpu_remote(bundle_bytes: bytes, test_paths: list[str]) -> dict[str, Any
     env = _base_env(work_dir, Path("/tmp/ref-root"), offline=True)
 
     _run_stream(["ruff", "check", "halo/", "tests/", "competition/modal_hf_sft.py"], cwd=work_dir, env=env)
-    _run_stream([sys.executable, "-m", "pytest", "-q", *test_paths], cwd=work_dir, env=env)
+    if format_check_paths:
+        _run_stream(["ruff", "format", "--check", *format_check_paths], cwd=work_dir, env=env)
+    _run_stream([sys.executable, "-m", "pytest", "-m", "cpu", "-q", *test_paths], cwd=work_dir, env=env)
 
     return {
         "head_sha": sha,
@@ -216,8 +225,12 @@ def test_cpu_remote(bundle_bytes: bytes, test_paths: list[str]) -> dict[str, Any
     }
 
 
-@app.function(image=IMAGE, gpu="B200", cpu=8.0, memory=65536, timeout=900, volumes={"/vol": vol})
-def verify_gpu_remote(bundle_bytes: bytes, script_source: str) -> dict[str, Any]:
+@app.function(image=IMAGE, gpu="B200", cpu=8.0, memory=65536, timeout=1800, volumes={"/vol": vol})
+def verify_gpu_remote(
+    bundle_bytes: bytes,
+    script_source: str = "",
+    gpu_tests: list[str] | None = None,
+) -> dict[str, Any]:
     t0 = time.monotonic()
     vol.reload()
     work_dir = Path("/tmp/halo-work")
@@ -228,18 +241,41 @@ def verify_gpu_remote(bundle_bytes: bytes, script_source: str) -> dict[str, Any]
         shutil.copytree(VOL_REF_DATA / "data" / ROW_ID, ref_root / "data" / ROW_ID, dirs_exist_ok=True)
     env = _base_env(work_dir, ref_root, offline=True)
 
-    verify_path = Path("/tmp/verify_gpu_run.py")
-    verify_path.write_text(script_source, encoding="utf-8")
-    _, tail = _run_stream([sys.executable, str(verify_path)], cwd=work_dir, env=env)
+    tails: list[str] = []
+    if gpu_tests:
+        _, t = _run_stream([sys.executable, "-m", "pytest", "-v", *gpu_tests], cwd=work_dir, env=env)
+        tails.append(t[-2500:])
+    if script_source:
+        verify_path = Path("/tmp/verify_gpu_run.py")
+        verify_path.write_text(script_source, encoding="utf-8")
+        _, t = _run_stream([sys.executable, str(verify_path)], cwd=work_dir, env=env)
+        tails.append(t[-2500:])
     return {
         "head_sha": sha,
         "cost": _cost_usd(time.monotonic() - t0, b200=True, cpu=8.0, mem_gib=64.0),
-        "tail": tail[-4000:],
+        "tail": "\n".join(tails)[-4000:],
     }
 
 
-@app.function(image=IMAGE, gpu="B200", cpu=8.0, memory=65536, timeout=2400, volumes={"/vol": vol})
-def preview_gpu_remote(bundle_bytes: bytes, points: str = "all", run_name: str = "preview1") -> dict[str, Any]:
+def _sync_dir_to_volume(src: Path, dst: Path) -> None:
+    if not src.exists():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dst, dirs_exist_ok=True)
+    vol.commit()
+
+
+@app.function(image=IMAGE, gpu="B200", cpu=8.0, memory=65536, timeout=21600, volumes={"/vol": vol})
+def preview_gpu_remote(
+    bundle_bytes: bytes,
+    points: str = "all",
+    run_name: str = "preview1",
+    mode: str = "preview",
+    repeats: int = 1,
+    sync_interval_s: int = 120,
+) -> dict[str, Any]:
+    """Run either a relaxed preview (``mode='preview'``) or an official ``compare.py run`` (``mode='official'``) with
+    a 6h timeout and incremental background ``vol.commit()`` checkpoints so preemptions/restarts resume per point."""
     t0 = time.monotonic()
     vol.reload()
     work_dir = Path("/tmp/halo-work")
@@ -253,7 +289,8 @@ def preview_gpu_remote(bundle_bytes: bytes, points: str = "all", run_name: str =
         raise RuntimeError(f"Missing prepared ref data at {VOL_REF_DATA / 'data' / ROW_ID}; run prepare_cpu first")
     shutil.copytree(VOL_REF_DATA / "data" / ROW_ID, ref_root / "data" / ROW_ID, dirs_exist_ok=True)
 
-    out_dir = ref_root / "previews" / f"{ROW_ID}_{run_name}_{sha[:12]}"
+    subdir = "official" if mode == "official" else "previews"
+    out_dir = ref_root / subdir / f"{ROW_ID}_{run_name}_{sha[:12]}"
     vol_out = VOL_PREVIEW_OUT / f"{run_name}_{sha[:12]}"
     if vol_out.exists():
         shutil.copytree(vol_out, out_dir, dirs_exist_ok=True)
@@ -262,24 +299,54 @@ def preview_gpu_remote(bundle_bytes: bytes, points: str = "all", run_name: str =
     # Pin NVIDIA_VISIBLE_DEVICES to "all" so resumed launches share the same kit identity.
     env["NVIDIA_VISIBLE_DEVICES"] = "all"
 
-    cmd = [
-        sys.executable,
-        "competition/relaxed_repeats.py",
-        "preview",
-        "run",
-        ROW_ID,
-        f"--base={BASE_COMMIT}",
-        "--repeats=1",
-        f"--points={points}",
-        f"--root={ref_root}",
-        f"--out={out_dir}",
-    ]
-    # preview always exits 1 because preview verdicts set pass=False; validate result.json directly.
-    rc, tail = _run_stream(cmd, cwd=work_dir, env=env, check=False)
+    if mode == "official":
+        cmd = [
+            sys.executable,
+            "scripts/benchmarks/reference/compare.py",
+            "run",
+            ROW_ID,
+            f"--base={BASE_COMMIT}",
+            f"--repeats={repeats}",
+            f"--points={points}",
+            f"--root={ref_root}",
+            f"--out={out_dir}",
+        ]
+    else:
+        cmd = [
+            sys.executable,
+            "competition/relaxed_repeats.py",
+            "preview",
+            "run",
+            ROW_ID,
+            f"--base={BASE_COMMIT}",
+            f"--repeats={repeats}",
+            f"--points={points}",
+            f"--root={ref_root}",
+            f"--out={out_dir}",
+        ]
+
+    stop_sync = threading.Event()
+
+    def _periodic_sync() -> None:
+        while not stop_sync.wait(sync_interval_s):
+            try:
+                _sync_dir_to_volume(out_dir, vol_out)
+            except Exception as exc:  # pragma: no cover - best-effort incremental backup
+                sys.stderr.write(f"[modal_hf_sft] incremental vol.commit warning: {exc}\n")
+
+    sync_thread = threading.Thread(target=_periodic_sync, daemon=True)
+    sync_thread.start()
+    try:
+        # preview always exits 1 because preview verdicts set pass=False; validate result.json directly.
+        rc, tail = _run_stream(cmd, cwd=work_dir, env=env, check=False)
+    finally:
+        stop_sync.set()
+        sync_thread.join(timeout=30)
+        _sync_dir_to_volume(out_dir, vol_out)
 
     result_path = out_dir / "result.json"
     if not result_path.is_file():
-        raise RuntimeError(f"Preview exited {rc} without writing {result_path}\n--- tail ---\n{tail[-3000:]}")
+        raise RuntimeError(f"Run ({mode}) exited {rc} without writing {result_path}\n--- tail ---\n{tail[-3000:]}")
 
     result_json = json.loads(result_path.read_text(encoding="utf-8"))
     report_proc = subprocess.run(
@@ -292,8 +359,6 @@ def preview_gpu_remote(bundle_bytes: bytes, points: str = "all", run_name: str =
     )
     report_txt = report_proc.stdout + report_proc.stderr
 
-    vol_out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(out_dir, vol_out, dirs_exist_ok=True)
     (vol_out / "report.txt").write_text(report_txt, encoding="utf-8")
     vol.commit()
 
@@ -332,32 +397,43 @@ def prepare_cpu(dump_path: str = "/tmp/qwen3_inspect.txt") -> None:
 
 
 @app.local_entrypoint()
-def test_cpu(tests: str = "tests/cpu/conventions/test_import_layering.py") -> None:
+def test_cpu(
+    tests: str = "tests/cpu/conventions/",
+    format_check: str = "",
+) -> None:
     repo_root = Path(__file__).resolve().parent.parent
     bundle = _make_local_bundle(repo_root)
     paths = [t.strip() for t in tests.split(",") if t.strip()]
-    res = test_cpu_remote.remote(bundle, paths)
+    fmt_paths = [p.strip() for p in format_check.split(",") if p.strip()] or None
+    res = test_cpu_remote.remote(bundle, paths, fmt_paths)
     sys.stdout.write(f"[test_cpu] sha={res['head_sha'][:12]} cost={res['cost']} PASSED\n")
 
 
 @app.local_entrypoint()
-def verify_gpu(script: str) -> None:
+def verify_gpu(script: str = "", gpu_tests: str = "") -> None:
     repo_root = Path(__file__).resolve().parent.parent
     bundle = _make_local_bundle(repo_root)
-    src = Path(script).read_text(encoding="utf-8")
-    res = verify_gpu_remote.remote(bundle, src)
+    src = Path(script).read_text(encoding="utf-8") if script else ""
+    test_list = [t.strip() for t in gpu_tests.split(",") if t.strip()] or None
+    res = verify_gpu_remote.remote(bundle, src, test_list)
     sys.stdout.write(f"[verify_gpu] sha={res['head_sha'][:12]} cost={res['cost']}\n")
 
 
 @app.local_entrypoint()
-def preview_gpu(points: str = "all", run_name: str = "preview1", out_dir: str = "/tmp/opt_hf_sft_preview") -> None:
+def preview_gpu(
+    points: str = "all",
+    run_name: str = "preview1",
+    out_dir: str = "/tmp/opt_hf_sft_preview",
+    mode: str = "preview",
+    repeats: int = 1,
+) -> None:
     repo_root = Path(__file__).resolve().parent.parent
     bundle = _make_local_bundle(repo_root)
-    res = preview_gpu_remote.remote(bundle, points=points, run_name=run_name)
+    res = preview_gpu_remote.remote(bundle, points=points, run_name=run_name, mode=mode, repeats=repeats)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "result.json").write_text(json.dumps(res["result"], indent=2), encoding="utf-8")
     (out / "report.txt").write_text(res["report"], encoding="utf-8")
     (out / "cost.json").write_text(json.dumps(res["cost"], indent=2), encoding="utf-8")
     sys.stdout.write(res["report"] + "\n")
-    sys.stdout.write(f"[preview_gpu] sha={res['head_sha'][:12]} cost={res['cost']} saved to {out}\n")
+    sys.stdout.write(f"[preview_gpu] mode={mode} sha={res['head_sha'][:12]} cost={res['cost']} saved to {out}\n")

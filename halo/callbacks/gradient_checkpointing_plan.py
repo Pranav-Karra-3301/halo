@@ -432,8 +432,10 @@ class AdaptiveSingleGpuCheckpointingCallback(TrainerCallback):
 
     def mark_multimodal(self, model=None) -> None:
         self._saw_multimodal = True
-        if model is not None and self.checkpointed_layers is not None and (
-            self.checkpointed_layers < self.num_layers or self.recompute_gu_layers > 0
+        if (
+            model is not None
+            and self.checkpointed_layers is not None
+            and (self.checkpointed_layers < self.num_layers or self.recompute_gu_layers > 0)
         ):
             apply_prefix_checkpointing_policy(model, self.num_layers)
             self.checkpointed_layers = self.num_layers

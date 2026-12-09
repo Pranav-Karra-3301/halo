@@ -494,6 +494,7 @@ def _norm_rope_fwd_rows(
     sin_ptr,
     out_ptr,
     rstd_ptr,
+    qk_raw_ptr,
     tok0,
     n_tokens,
     seq_len,
@@ -503,10 +504,12 @@ def _norm_rope_fwd_rows(
     HEAD_DIM: tl.constexpr,
     HALF_DIM: tl.constexpr,
     stride_in_tok,
+    stride_qk_raw_tok,
     stride_cos_tok,
     stride_sin_tok,
     eps,
     COS_BROADCAST_BATCH: tl.constexpr,
+    WRITE_QK_RAW: tl.constexpr,
     ROWS: tl.constexpr,
 ):
     half_offs = tl.arange(0, HALF_DIM)
@@ -520,8 +523,14 @@ def _norm_rope_fwd_rows(
         if tok < n_tokens:
             in_base = tok * stride_in_tok + src_col
             out_base = tok * out_stride_tok + local_head * HEAD_DIM
-            x0 = tl.load(in_ptr + in_base + half_offs).to(tl.float32)
-            x1 = tl.load(in_ptr + in_base + HALF_DIM + half_offs).to(tl.float32)
+            x0_raw = tl.load(in_ptr + in_base + half_offs)
+            x1_raw = tl.load(in_ptr + in_base + HALF_DIM + half_offs)
+            if WRITE_QK_RAW:
+                raw_base = tok * stride_qk_raw_tok + src_col
+                tl.store(qk_raw_ptr + raw_base + half_offs, x0_raw)
+                tl.store(qk_raw_ptr + raw_base + HALF_DIM + half_offs, x1_raw)
+            x0 = x0_raw.to(tl.float32)
+            x1 = x1_raw.to(tl.float32)
 
             mean_sq = (tl.sum(x0 * x0, axis=0) + tl.sum(x1 * x1, axis=0)) * (1.0 / HEAD_DIM)
             rstd = tl.math.rsqrt(mean_sq + eps)
@@ -618,6 +627,46 @@ def _norm_rope_bwd_rows(
         tl.atomic_add(dw_ptr + HALF_DIM + half_offs, dw1_acc)
 
 
+def _deterministic_norm_rope_dw(
+    x_raw: torch.Tensor,
+    dy_bshd: torch.Tensor,
+    rstd: torch.Tensor,
+    cos2d: torch.Tensor,
+    sin2d: torch.Tensor,
+    seq_len: int,
+    cos_broadcast: bool,
+    n_heads: int,
+    head_dim: int,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Deterministic fp32 weight-gradient reduction for Q/K RMSNorm+RoPE (avoids non-deterministic ``tl.atomic_add``)."""
+    n_tokens = dy_bshd.shape[0]
+    half = head_dim // 2
+    x = x_raw.reshape(n_tokens, n_heads, head_dim).float()
+    dy = dy_bshd.float()
+    if cos_broadcast:
+        bsz = n_tokens // seq_len
+        c = (
+            cos2d.float()
+            .view(1, seq_len, 1, head_dim)
+            .expand(bsz, seq_len, n_heads, head_dim)
+            .reshape(n_tokens, n_heads, head_dim)
+        )
+        s = (
+            sin2d.float()
+            .view(1, seq_len, 1, head_dim)
+            .expand(bsz, seq_len, n_heads, head_dim)
+            .reshape(n_tokens, n_heads, head_dim)
+        )
+    else:
+        c = cos2d.float().view(n_tokens, 1, head_dim)
+        s = sin2d.float().view(n_tokens, 1, head_dim)
+    dn0 = dy[..., :half] * c[..., :half] + dy[..., half:] * s[..., half:]
+    dn1 = dy[..., half:] * c[..., half:] - dy[..., :half] * s[..., :half]
+    dn = torch.cat((dn0, dn1), dim=-1)
+    return (dn * x * rstd.unsqueeze(-1)).sum(dim=(0, 1)).to(out_dtype)
+
+
 @triton.jit(do_not_specialize=["n_tokens", "seq_len", "eps"])
 def _packed_qkv_norm_rope_fwd_kernel(
     qkv_ptr,
@@ -630,6 +679,7 @@ def _packed_qkv_norm_rope_fwd_kernel(
     v_out_ptr,
     rstd_q_ptr,
     rstd_k_ptr,
+    qk_raw_ptr,
     n_tokens,
     seq_len,
     n_q_heads: tl.constexpr,
@@ -637,14 +687,17 @@ def _packed_qkv_norm_rope_fwd_kernel(
     HEAD_DIM: tl.constexpr,
     HALF_DIM: tl.constexpr,
     stride_qkv_tok,
+    stride_qk_raw_tok,
     stride_cos_tok,
     stride_sin_tok,
     eps,
     COS_BROADCAST_BATCH: tl.constexpr,
+    WRITE_QK_RAW: tl.constexpr,
     ROWS: tl.constexpr,
 ):
     """Single launch over ``(n_tokens // ROWS, n_q_heads + 2 * n_kv_heads)``: weighted QK-RMSNorm + RoPE for Q and K
-    plus contiguous V-extract directly from packed ``qkv [B*S, dq+dk+dv]`` into physical ``[B, S, H, D]`` tensors."""
+    plus contiguous V-extract directly from packed ``qkv [B*S, dq+dk+dv]`` into physical ``[B, S, H, D]`` tensors,
+    optionally compacting ``qk_raw [B*S, dq+dk]`` so the unused V slice is not retained for backward."""
     tok0 = tl.program_id(0).to(tl.int64) * ROWS
     head_idx = tl.program_id(1)
     dq: tl.constexpr = n_q_heads * HEAD_DIM
@@ -658,6 +711,7 @@ def _packed_qkv_norm_rope_fwd_kernel(
             sin_ptr,
             q_out_ptr,
             rstd_q_ptr,
+            qk_raw_ptr,
             tok0,
             n_tokens,
             seq_len,
@@ -667,10 +721,12 @@ def _packed_qkv_norm_rope_fwd_kernel(
             HEAD_DIM,
             HALF_DIM,
             stride_qkv_tok,
+            stride_qk_raw_tok,
             stride_cos_tok,
             stride_sin_tok,
             eps,
             COS_BROADCAST_BATCH,
+            WRITE_QK_RAW,
             ROWS,
         )
     elif head_idx < n_q_heads + n_kv_heads:
@@ -682,6 +738,7 @@ def _packed_qkv_norm_rope_fwd_kernel(
             sin_ptr,
             k_out_ptr,
             rstd_k_ptr,
+            qk_raw_ptr,
             tok0,
             n_tokens,
             seq_len,
@@ -691,10 +748,12 @@ def _packed_qkv_norm_rope_fwd_kernel(
             HEAD_DIM,
             HALF_DIM,
             stride_qkv_tok,
+            stride_qk_raw_tok,
             stride_cos_tok,
             stride_sin_tok,
             eps,
             COS_BROADCAST_BATCH,
+            WRITE_QK_RAW,
             ROWS,
         )
     else:
@@ -866,7 +925,11 @@ class _FusedPackedQKVNormRoPEFn(torch.autograd.Function):
         cos2d = cos_c.view(-1, head_dim)
         sin2d = sin_c.view(-1, head_dim)
 
-        rows = 4
+        # Function.forward executes under no_grad; check tensor requires_grad directly (False under outer no_grad).
+        save_qk = bool(qkv.requires_grad or q_weight.requires_grad or k_weight.requires_grad)
+        qk_raw = torch.empty((n_tokens, dq + dk), device=qkv.device, dtype=qkv.dtype) if save_qk else qkv2d
+
+        rows = 16
         if n_tokens > 0:
             grid = (triton.cdiv(n_tokens, rows), n_q_heads + 2 * n_kv_heads)
             _packed_qkv_norm_rope_fwd_kernel[grid](
@@ -880,6 +943,7 @@ class _FusedPackedQKVNormRoPEFn(torch.autograd.Function):
                 v_out,
                 rstd_q,
                 rstd_k,
+                qk_raw,
                 n_tokens,
                 seq_len,
                 n_q_heads,
@@ -887,41 +951,48 @@ class _FusedPackedQKVNormRoPEFn(torch.autograd.Function):
                 HEAD_DIM=head_dim,
                 HALF_DIM=head_dim // 2,
                 stride_qkv_tok=qkv2d.stride(0),
+                stride_qk_raw_tok=qk_raw.stride(0),
                 stride_cos_tok=cos2d.stride(0),
                 stride_sin_tok=sin2d.stride(0),
                 eps=float(eps),
                 COS_BROADCAST_BATCH=cos_broadcast,
+                WRITE_QK_RAW=save_qk,
                 ROWS=rows,
                 num_warps=2,
             )
 
-        ctx.save_for_backward(qkv2d, q_weight, k_weight, rstd_q, rstd_k, cos2d, sin2d)
+        ctx.save_for_backward(qk_raw if save_qk else None, q_weight, k_weight, rstd_q, rstd_k, cos2d, sin2d)
         ctx.meta = (bsz, seq_len, n_q_heads, n_kv_heads, head_dim, cos_broadcast)
         # Return [B, H, S, D] views backed by contiguous [B, S, H, D] storage so FA4's transpose(1, 2) is zero-copy.
         return q_out.transpose(1, 2), k_out.transpose(1, 2), v_out.transpose(1, 2)
 
     @staticmethod
     def backward(ctx, dq_bhsd: torch.Tensor, dk_bhsd: torch.Tensor, dv_bhsd: torch.Tensor):
-        qkv2d, q_weight, k_weight, rstd_q, rstd_k, cos2d, sin2d = ctx.saved_tensors
+        qk_raw, q_weight, k_weight, rstd_q, rstd_k, cos2d, sin2d = ctx.saved_tensors
         bsz, seq_len, n_q_heads, n_kv_heads, head_dim, cos_broadcast = ctx.meta
         n_tokens = bsz * seq_len
-        total_w = (n_q_heads + 2 * n_kv_heads) * head_dim
+        dq = n_q_heads * head_dim
+        dk = n_kv_heads * head_dim
+        total_w = dq + 2 * dk
 
         dq_out = _ensure_bshd_grad(dq_bhsd)
         dk_out = _ensure_bshd_grad(dk_bhsd)
         dv_out = _ensure_bshd_grad(dv_bhsd)
-        dqkv = torch.empty((n_tokens, total_w), device=qkv2d.device, dtype=qkv2d.dtype)
+        dqkv = torch.empty((n_tokens, total_w), device=qk_raw.device, dtype=qk_raw.dtype)
 
         need_dw_q = ctx.needs_input_grad[3]
         need_dw_k = ctx.needs_input_grad[4]
-        dw_q_f32 = torch.zeros((head_dim,), device=qkv2d.device, dtype=torch.float32) if need_dw_q else rstd_q
-        dw_k_f32 = torch.zeros((head_dim,), device=qkv2d.device, dtype=torch.float32) if need_dw_k else rstd_k
+        det = torch.are_deterministic_algorithms_enabled()
+        atomic_dw_q = need_dw_q and not det
+        atomic_dw_k = need_dw_k and not det
+        dw_q_f32 = torch.zeros((head_dim,), device=qk_raw.device, dtype=torch.float32) if atomic_dw_q else rstd_q
+        dw_k_f32 = torch.zeros((head_dim,), device=qk_raw.device, dtype=torch.float32) if atomic_dw_k else rstd_k
 
-        rows = 4
+        rows = 16
         if n_tokens > 0:
             grid = (triton.cdiv(n_tokens, rows), n_q_heads + 2 * n_kv_heads)
             _packed_qkv_norm_rope_bwd_kernel[grid](
-                qkv2d,
+                qk_raw,
                 q_weight,
                 k_weight,
                 cos2d,
@@ -940,7 +1011,7 @@ class _FusedPackedQKVNormRoPEFn(torch.autograd.Function):
                 n_kv_heads,
                 HEAD_DIM=head_dim,
                 HALF_DIM=head_dim // 2,
-                stride_qkv_tok=qkv2d.stride(0),
+                stride_qkv_tok=qk_raw.stride(0),
                 stride_dqkv_tok=dqkv.stride(0),
                 stride_dq_out_tok=dq_out.stride(0),
                 stride_dq_out_head=dq_out.stride(1),
@@ -951,14 +1022,50 @@ class _FusedPackedQKVNormRoPEFn(torch.autograd.Function):
                 stride_cos_tok=cos2d.stride(0),
                 stride_sin_tok=sin2d.stride(0),
                 COS_BROADCAST_BATCH=cos_broadcast,
-                COMPUTE_DW_Q=need_dw_q,
-                COMPUTE_DW_K=need_dw_k,
+                COMPUTE_DW_Q=atomic_dw_q,
+                COMPUTE_DW_K=atomic_dw_k,
                 ROWS=rows,
                 num_warps=2,
             )
 
-        dw_q = dw_q_f32.to(q_weight.dtype) if need_dw_q else None
-        dw_k = dw_k_f32.to(k_weight.dtype) if need_dw_k else None
+        if need_dw_q:
+            dw_q = (
+                _deterministic_norm_rope_dw(
+                    qk_raw[:, :dq],
+                    dq_out,
+                    rstd_q,
+                    cos2d,
+                    sin2d,
+                    seq_len,
+                    cos_broadcast,
+                    n_q_heads,
+                    head_dim,
+                    q_weight.dtype,
+                )
+                if det and n_tokens > 0
+                else (torch.zeros_like(q_weight) if n_tokens == 0 else dw_q_f32.to(q_weight.dtype))
+            )
+        else:
+            dw_q = None
+        if need_dw_k:
+            dw_k = (
+                _deterministic_norm_rope_dw(
+                    qk_raw[:, dq : dq + dk],
+                    dk_out,
+                    rstd_k,
+                    cos2d,
+                    sin2d,
+                    seq_len,
+                    cos_broadcast,
+                    n_kv_heads,
+                    head_dim,
+                    k_weight.dtype,
+                )
+                if det and n_tokens > 0
+                else (torch.zeros_like(k_weight) if n_tokens == 0 else dw_k_f32.to(k_weight.dtype))
+            )
+        else:
+            dw_k = None
         return dqkv.view(bsz, seq_len, total_w), None, None, dw_q, dw_k, None, None, None, None
 
 
@@ -1015,6 +1122,7 @@ def _qwen3_qk_norm_rope_fwd_kernel(
             sin_ptr,
             q_out_ptr,
             rstd_q_ptr,
+            q_ptr,
             tok0,
             n_tokens,
             seq_len,
@@ -1024,10 +1132,12 @@ def _qwen3_qk_norm_rope_fwd_kernel(
             HEAD_DIM,
             HALF_DIM,
             stride_q_tok,
+            stride_q_tok,
             stride_cos_tok,
             stride_sin_tok,
             eps,
             COS_BROADCAST_BATCH,
+            False,
             ROWS,
         )
     else:
@@ -1039,6 +1149,7 @@ def _qwen3_qk_norm_rope_fwd_kernel(
             sin_ptr,
             k_out_ptr,
             rstd_k_ptr,
+            k_ptr,
             tok0,
             n_tokens,
             seq_len,
@@ -1048,10 +1159,12 @@ def _qwen3_qk_norm_rope_fwd_kernel(
             HEAD_DIM,
             HALF_DIM,
             stride_k_tok,
+            stride_k_tok,
             stride_cos_tok,
             stride_sin_tok,
             eps,
             COS_BROADCAST_BATCH,
+            False,
             ROWS,
         )
 
@@ -1188,7 +1301,7 @@ class _FusedQwen3QKNormRoPEFn(torch.autograd.Function):
         cos2d = cos_c.view(-1, head_dim)
         sin2d = sin_c.view(-1, head_dim)
 
-        rows = 4
+        rows = 16
         if n_tokens > 0:
             grid = (triton.cdiv(n_tokens, rows), n_q_heads + n_kv_heads)
             _qwen3_qk_norm_rope_fwd_kernel[grid](
@@ -1235,10 +1348,13 @@ class _FusedQwen3QKNormRoPEFn(torch.autograd.Function):
 
         need_dw_q = ctx.needs_input_grad[2]
         need_dw_k = ctx.needs_input_grad[3]
-        dw_q_f32 = torch.zeros((head_dim,), device=q2d.device, dtype=torch.float32) if need_dw_q else rstd_q
-        dw_k_f32 = torch.zeros((head_dim,), device=k2d.device, dtype=torch.float32) if need_dw_k else rstd_k
+        det = torch.are_deterministic_algorithms_enabled()
+        atomic_dw_q = need_dw_q and not det
+        atomic_dw_k = need_dw_k and not det
+        dw_q_f32 = torch.zeros((head_dim,), device=q2d.device, dtype=torch.float32) if atomic_dw_q else rstd_q
+        dw_k_f32 = torch.zeros((head_dim,), device=k2d.device, dtype=torch.float32) if atomic_dw_k else rstd_k
 
-        rows = 4
+        rows = 16
         if n_tokens > 0:
             grid = (triton.cdiv(n_tokens, rows), n_q_heads + n_kv_heads)
             _qwen3_qk_norm_rope_bwd_kernel[grid](
@@ -1271,14 +1387,32 @@ class _FusedQwen3QKNormRoPEFn(torch.autograd.Function):
                 stride_cos_tok=cos2d.stride(0),
                 stride_sin_tok=sin2d.stride(0),
                 COS_BROADCAST_BATCH=cos_broadcast,
-                COMPUTE_DW_Q=need_dw_q,
-                COMPUTE_DW_K=need_dw_k,
+                COMPUTE_DW_Q=atomic_dw_q,
+                COMPUTE_DW_K=atomic_dw_k,
                 ROWS=rows,
                 num_warps=2,
             )
 
-        dw_q = dw_q_f32.to(q_weight.dtype) if need_dw_q else None
-        dw_k = dw_k_f32.to(k_weight.dtype) if need_dw_k else None
+        if need_dw_q:
+            dw_q = (
+                _deterministic_norm_rope_dw(
+                    q2d, dq_out, rstd_q, cos2d, sin2d, seq_len, cos_broadcast, n_q_heads, head_dim, q_weight.dtype
+                )
+                if det and n_tokens > 0
+                else (torch.zeros_like(q_weight) if n_tokens == 0 else dw_q_f32.to(q_weight.dtype))
+            )
+        else:
+            dw_q = None
+        if need_dw_k:
+            dw_k = (
+                _deterministic_norm_rope_dw(
+                    k2d, dk_out, rstd_k, cos2d, sin2d, seq_len, cos_broadcast, n_kv_heads, head_dim, k_weight.dtype
+                )
+                if det and n_tokens > 0
+                else (torch.zeros_like(k_weight) if n_tokens == 0 else dw_k_f32.to(k_weight.dtype))
+            )
+        else:
+            dw_k = None
         return (
             dq_in.view(bsz, seq_len, n_q_heads * head_dim),
             dk_in.view(bsz, seq_len, n_kv_heads * head_dim),

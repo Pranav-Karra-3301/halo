@@ -26,8 +26,8 @@ _CUDA_GRAPH_BACKBONE_ENABLED = env_flag("HALO_CUDA_GRAPH_BACKBONE", True)
 
 # Minimum free device headroom (above current live tensors) required to keep a captured activation graph pool.
 _MIN_CAPTURE_HEADROOM_BYTES = 4 * 1024**3
-# Above 16k tokens per step the GPU is compute-bound and graph capture adds pool memory without reducing latency.
-_MAX_CAPTURE_TOKENS = 16384
+# Capture launch-bound shapes (1k-2k tokens); >=4k tokens is compute-bound where graph pools add memory without gain.
+_MAX_CAPTURE_TOKENS = 2048
 _ALLOWED_BACKBONE_KEYS = frozenset({"input_ids", "attention_mask", "use_cache"})
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 
@@ -41,6 +41,8 @@ class _CapturedBackbone:
     key: tuple
     trainable_params: tuple[nn.Parameter, ...]
     param_ptrs: tuple[int, ...]
+    peft_modules: tuple[PeftLoraLinear, ...]
+    peft_states: tuple[tuple[bool, bool, tuple[str, ...]], ...]
     static_input_ids: torch.Tensor
     static_hidden: torch.Tensor
     static_grad_hidden: torch.Tensor
@@ -119,7 +121,10 @@ def _has_blocking_hooks(backbone: nn.Module) -> bool:
         if module._forward_hooks:
             if module is not embed:
                 return True
-            if any(getattr(hook, "__name__", "") not in _ALLOWED_EMBED_HOOK_NAMES for hook in module._forward_hooks.values()):
+            if any(
+                getattr(hook, "__name__", "") not in _ALLOWED_EMBED_HOOK_NAMES
+                for hook in module._forward_hooks.values()
+            ):
                 return True
     return False
 
@@ -165,10 +170,25 @@ class BackboneCudaGraphRunner:
     def _shape_key(self, backbone: nn.Module, input_ids: torch.Tensor) -> tuple:
         return (id(backbone), tuple(input_ids.shape), input_ids.dtype, input_ids.device)
 
-    def _params_match(self, captured: _CapturedBackbone) -> bool:
+    def _peft_adapter_snapshot(
+        self, backbone: nn.Module
+    ) -> tuple[tuple[PeftLoraLinear, ...], tuple[tuple[bool, bool, tuple[str, ...]], ...]]:
+        mods = tuple(m for m in backbone.modules() if type(m) is PeftLoraLinear)
+        states = tuple((bool(m.disable_adapters), bool(m.merged), tuple(m.active_adapters)) for m in mods)
+        return mods, states
+
+    def _params_match(self, backbone: nn.Module, captured: _CapturedBackbone) -> bool:
+        live_trainable = tuple(p for p in backbone.parameters() if p.requires_grad)
+        if len(live_trainable) != len(captured.trainable_params):
+            return False
+        if any(
+            lp is not cp or lp.data_ptr() != ptr
+            for lp, cp, ptr in zip(live_trainable, captured.trainable_params, captured.param_ptrs, strict=True)
+        ):
+            return False
         return all(
-            p.requires_grad and p.data_ptr() == ptr
-            for p, ptr in zip(captured.trainable_params, captured.param_ptrs, strict=True)
+            (bool(m.disable_adapters), bool(m.merged), tuple(m.active_adapters)) == st
+            for m, st in zip(captured.peft_modules, captured.peft_states, strict=True)
         )
 
     def _try_capture(
@@ -217,9 +237,7 @@ class BackboneCudaGraphRunner:
                 with autocast_factory():
                     warm_hidden = backbone(**kw).last_hidden_state
                 warm_grad = torch.zeros_like(warm_hidden)
-                warm_param_grads = torch.autograd.grad(
-                    (warm_hidden,), trainable, (warm_grad,), allow_unused=True
-                )
+                warm_param_grads = torch.autograd.grad((warm_hidden,), trainable, (warm_grad,), allow_unused=True)
                 del warm_hidden, warm_grad, warm_param_grads
                 capture_stream.synchronize()
 
@@ -236,10 +254,13 @@ class BackboneCudaGraphRunner:
                     )
 
             torch.cuda.current_stream(device).wait_stream(capture_stream)
+            peft_modules, peft_states = self._peft_adapter_snapshot(backbone)
             captured = _CapturedBackbone(
                 key=key,
                 trainable_params=trainable,
                 param_ptrs=tuple(p.data_ptr() for p in trainable),
+                peft_modules=peft_modules,
+                peft_states=peft_states,
                 static_input_ids=static_input_ids,
                 static_hidden=static_hidden.detach(),
                 static_grad_hidden=static_grad_hidden,
@@ -291,7 +312,7 @@ class BackboneCudaGraphRunner:
             return None
 
         captured = self._captured
-        if captured is not None and captured.key == key and self._params_match(captured):
+        if captured is not None and captured.key == key and self._params_match(backbone, captured):
             return _GraphedBackboneFn.apply(captured, input_ids, *captured.trainable_params)
 
         seen = self._ready_counts.get(key, 0)

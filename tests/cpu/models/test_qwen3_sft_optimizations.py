@@ -8,7 +8,9 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 from halo.callbacks.gradient_checkpointing_plan import AdaptiveSingleGpuCheckpointingCallback, MemoryReader
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
+from halo.kernels.lora_linear import _derive_counter_init
 from halo.models.cuda_graph_backbone import (
+    _MAX_CAPTURE_TOKENS,
     BackboneCudaGraphRunner,
     _has_active_dropout,
     _has_blocking_hooks,
@@ -31,9 +33,7 @@ from halo.models.gradient_checkpointing_plan import (
     scale_step_memory_to_max_tokens,
 )
 from halo.optimizers.stochastic_rounding import sr_param_index, sr_seed_from_mix, sr_seed_pair, sr_step_mix
-from halo.trainers.sft import _extract_cpu_batch_meta, _is_uniform_causal_batch_cpu
-
-pytestmark = pytest.mark.cpu
+from halo.trainers.single_gpu_sft import extract_cpu_batch_meta, is_uniform_causal_batch_cpu
 
 
 class _DummyLayer(GradientCheckpointingLayer):
@@ -96,7 +96,10 @@ def test_scale_step_memory_to_max_tokens():
     assert scaled is not None
     assert scaled.layer_recompute_bytes == 400 * 1024**2
     assert scaled.peak == 18 * gib
-    assert scale_step_memory_to_max_tokens(measured, base_allocated_bytes=10 * gib, measured_tokens=0, max_tokens=4096) is None
+    assert (
+        scale_step_memory_to_max_tokens(measured, base_allocated_bytes=10 * gib, measured_tokens=0, max_tokens=4096)
+        is None
+    )
 
 
 def test_adaptive_callback_multimodal_reverts_checkpointing():
@@ -105,7 +108,9 @@ def test_adaptive_callback_multimodal_reverts_checkpointing():
     assert not any(layer.gradient_checkpointing for layer in model.layers)
 
     reader = MemoryReader(lambda: 0, lambda: 0, lambda: 0, lambda: None, lambda: 0)
-    cb = AdaptiveSingleGpuCheckpointingCallback(num_layers=4, max_tokens=4096, total_device_bytes=178 * 2**30, reader=reader)
+    cb = AdaptiveSingleGpuCheckpointingCallback(
+        num_layers=4, max_tokens=4096, total_device_bytes=178 * 2**30, reader=reader
+    )
     cb.checkpointed_layers = 0
     cb.mark_multimodal(model)
     assert cb.checkpointed_layers == 4
@@ -149,19 +154,29 @@ def test_cuda_graph_runner_guards():
     assert _is_eligible_backbone_inputs({"input_ids": cpu_ids, "position_ids": cpu_ids}, all_attended=True) is None
     assert _is_eligible_backbone_inputs({"input_ids": cpu_ids, "use_cache": True}, all_attended=True) is None
     assert (
-        _is_eligible_backbone_inputs({"input_ids": cpu_ids, "attention_mask": torch.ones_like(cpu_ids)}, all_attended=False)
+        _is_eligible_backbone_inputs(
+            {"input_ids": cpu_ids, "attention_mask": torch.ones_like(cpu_ids)}, all_attended=False
+        )
         is None
     )
 
     runner = BackboneCudaGraphRunner()
-    assert runner.maybe_forward(backbone, {"input_ids": cpu_ids}, all_attended=True, gc_settled=False, autocast_factory=lambda: None) is None
+    assert (
+        runner.maybe_forward(
+            backbone, {"input_ids": cpu_ids}, all_attended=True, gc_settled=False, autocast_factory=lambda: None
+        )
+        is None
+    )
 
 
 def test_sr_seed_from_mix_matches_sr_seed_pair():
     key = 0xB165EED
     for step in (1, 2, 17, 100):
         step_mix = sr_step_mix(key, step)
-        for name in ("model.layers.0.self_attn.q_proj.lora_A.default.weight", "model.layers.35.mlp.down_proj.lora_B.default.weight"):
+        for name in (
+            "model.layers.0.self_attn.q_proj.lora_A.default.weight",
+            "model.layers.35.mlp.down_proj.lora_B.default.weight",
+        ):
             idx = sr_param_index(name)
             assert sr_seed_from_mix(step_mix, idx) == sr_seed_pair(key, step, idx)[0]
 
@@ -171,7 +186,7 @@ def test_extract_cpu_batch_meta():
     ids_b1 = torch.tensor([[1, 2, 3, 4, 5]])
     mask_all = torch.ones_like(labels_b1)
     cu_one_doc = torch.tensor([0, 5], dtype=torch.int32)
-    all_att, uniform_causal, valid_idx, shifted_len = _extract_cpu_batch_meta(
+    all_att, uniform_causal, valid_idx, shifted_len = extract_cpu_batch_meta(
         {
             "input_ids": ids_b1,
             "attention_mask": mask_all,
@@ -190,7 +205,7 @@ def test_extract_cpu_batch_meta():
     # Multi-document packed varlen must NOT be treated as uniform causal.
     cu_two_doc = torch.tensor([0, 2, 5], dtype=torch.int32)
     assert (
-        _is_uniform_causal_batch_cpu(
+        is_uniform_causal_batch_cpu(
             {
                 "input_ids": ids_b1,
                 "attention_mask": mask_all,
@@ -206,13 +221,13 @@ def test_extract_cpu_batch_meta():
 
     # Restarting position_ids or explicit seq_idx must NOT be treated as uniform causal.
     assert (
-        _is_uniform_causal_batch_cpu(
+        is_uniform_causal_batch_cpu(
             {"input_ids": ids_b1, "attention_mask": mask_all, "position_ids": torch.tensor([[0, 1, 0, 1, 2]])}, True
         )
         is False
     )
     assert (
-        _is_uniform_causal_batch_cpu(
+        is_uniform_causal_batch_cpu(
             {"input_ids": ids_b1, "attention_mask": mask_all, "seq_idx": torch.zeros_like(ids_b1, dtype=torch.int32)},
             True,
         )
@@ -220,10 +235,8 @@ def test_extract_cpu_batch_meta():
     )
 
     mask_pad = torch.tensor([[1, 1, 1, 0, 0]])
-    labels_b2 = torch.tensor(
-        [[1, 2, LABEL_IGNORE_INDEX, 4], [LABEL_IGNORE_INDEX, LABEL_IGNORE_INDEX, 5, 6]]
-    )
-    all_att2, uniform_causal2, valid_idx2, shifted_len2 = _extract_cpu_batch_meta(
+    labels_b2 = torch.tensor([[1, 2, LABEL_IGNORE_INDEX, 4], [LABEL_IGNORE_INDEX, LABEL_IGNORE_INDEX, 5, 6]])
+    all_att2, uniform_causal2, valid_idx2, shifted_len2 = extract_cpu_batch_meta(
         {"input_ids": ids_b1, "attention_mask": mask_pad, "labels": labels_b2}
     )
     assert all_att2 is False
@@ -285,3 +298,25 @@ def test_two_tier_recompute_gu_plan_and_policy():
 
     apply_two_tier_checkpointing_policy(model, 0, 0)
     assert _has_checkpointed_layer(model) is False
+
+    # Budget tiers: 0.88 on <=96 GiB GPUs vs 0.90 on >=140 GiB GPUs.
+    b80 = adaptive_single_gpu_budget_bytes(measured, 80 * gib)
+    b178 = adaptive_single_gpu_budget_bytes(measured, 178 * gib)
+    assert b80 < int(80 * gib * 0.88)
+    assert b178 > int(178 * gib * 0.80)
+    # Recompute-GU backward workspace (1.5 * gu_saved) is reflected when unckpt == 0.
+    pred_all_gu = predict_two_tier_peak(measured, 36, 0, 36, gu_saved)
+    gu_delta = measured.layer_recompute_bytes - gu_saved - measured.layer_input_bytes
+    expected_bwd = measured.backward_peak + 36 * gu_delta - measured.layer_recompute_bytes + (3 * gu_saved) // 2
+    assert pred_all_gu >= expected_bwd
+    # CUDA graph capture cap stays at 2048 tokens (launch-bound regime).
+    assert _MAX_CAPTURE_TOKENS == 2048
+    # Counter seed derivation never mutates CPU RNG state.
+    torch.manual_seed(42)
+    rng_before = torch.get_rng_state().clone()
+    assert _derive_counter_init(torch.initial_seed()) == _derive_counter_init(torch.initial_seed())
+    assert torch.equal(rng_before, torch.get_rng_state())
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

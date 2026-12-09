@@ -18,7 +18,9 @@ CHECKPOINTING_OFF = 0
 # Device share a prediction may fill. Dropless EP routing moves the hot rank's receive count from step to
 # step, so an EP group plans with more headroom than its measured step showed.
 DENSE_BUDGET_FRACTION = 0.85
-SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.92
+SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.88
+SINGLE_GPU_LARGE_VRAM_BUDGET_FRACTION = 0.90
+SINGLE_GPU_LARGE_VRAM_BYTES = 140 * 2**30
 EP_BUDGET_FRACTION = 0.75
 RECOMPUTE_GU_ATTR = "_halo_recompute_gu"
 RECOMPUTE_GU_BYTES_PER_TOK_ATTR = "_halo_recompute_gu_bytes_per_token"
@@ -162,8 +164,14 @@ def plan_budget_bytes(step: StepMemory, total_device_bytes: int, ep_group_size: 
 
 
 def adaptive_single_gpu_budget_bytes(step: StepMemory, total_device_bytes: int) -> int:
-    """Single-GPU dense budget for :class:`AdaptiveSingleGpuCheckpointingCallback` (no cross-rank routing skew)."""
-    device_share = int(total_device_bytes * SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION) - step.non_torch_bytes
+    """Single-GPU dense budget for :class:`AdaptiveSingleGpuCheckpointingCallback` (0.88 on <=96 GiB GPUs, 0.90 on
+    >=140 GiB GPUs such as H200/B200/B300)."""
+    fraction = (
+        SINGLE_GPU_LARGE_VRAM_BUDGET_FRACTION
+        if total_device_bytes >= SINGLE_GPU_LARGE_VRAM_BYTES
+        else SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION
+    )
+    device_share = int(total_device_bytes * fraction) - step.non_torch_bytes
     return device_share * step.peak // max(step.reserved_peak, step.peak)
 
 
@@ -233,14 +241,16 @@ def predict_two_tier_peak(
     gu_layer_delta = max(step.layer_recompute_bytes - gu_saved_bytes - step.layer_input_bytes, 0)
     extra_saved = unckpt * layer_delta + recompute_gu * gu_layer_delta
     head_phase = step.head_phase_peak + extra_saved
+    # In-place recompute_gu backward holds reconstructed gu (2*I) + dact (I) = 1.5 * gu_saved_bytes concurrently.
+    gu_bwd_workspace = (3 * gu_saved_bytes) // 2
+    bwd_peaks = [step.peak]
     if unckpt > 0:
-        bwd_offset = -step.layer_recompute_bytes
-    elif recompute_gu > 0:
-        bwd_offset = -(step.layer_recompute_bytes - gu_saved_bytes)
-    else:
-        bwd_offset = 0
-    backward = step.backward_peak + extra_saved + bwd_offset
-    return max(head_phase, backward, step.peak)
+        bwd_peaks.append(step.backward_peak + extra_saved - step.layer_recompute_bytes)
+    if recompute_gu > 0:
+        bwd_peaks.append(
+            step.backward_peak + recompute_gu * gu_layer_delta - step.layer_recompute_bytes + gu_bwd_workspace
+        )
+    return max(head_phase, *bwd_peaks)
 
 
 def resolve_two_tier_checkpoint_plan(
@@ -262,9 +272,7 @@ def resolve_two_tier_checkpoint_plan(
     raise AssertionError("unreachable: full checkpointing is always a candidate")
 
 
-def apply_two_tier_checkpointing_policy(
-    model: torch.nn.Module, full_ckpt: int, recompute_gu: int
-) -> tuple[int, int]:
+def apply_two_tier_checkpointing_policy(model: torch.nn.Module, full_ckpt: int, recompute_gu: int) -> tuple[int, int]:
     """Apply leading full-GC, middle ``recompute_gu`` MLP-only recompute, and trailing uncheckpointed flags."""
     layers = plan_layers(model)
     if not layers:

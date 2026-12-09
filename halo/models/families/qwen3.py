@@ -70,19 +70,13 @@ class _PackedProjectionGroup:
 
 def _is_plain_cuda_tensor(tensor: torch.Tensor | None) -> bool:
     return (
-        tensor is not None
-        and tensor.is_cuda
-        and tensor.dtype in _FAST_DTYPES
-        and type(tensor) in _PLAIN_TENSOR_TYPES
+        tensor is not None and tensor.is_cuda and tensor.dtype in _FAST_DTYPES and type(tensor) in _PLAIN_TENSOR_TYPES
     )
 
 
 def _has_hooks(module: nn.Module) -> bool:
     return bool(
-        module._forward_hooks
-        or module._forward_pre_hooks
-        or module._backward_hooks
-        or module._backward_pre_hooks
+        module._forward_hooks or module._forward_pre_hooks or module._backward_hooks or module._backward_pre_hooks
     )
 
 
@@ -212,9 +206,7 @@ def _pack_frozen_group(modules: tuple[nn.Module, ...]) -> _PackedProjectionGroup
         bases.append(base)
     first_w = bases[0].weight
     if any(
-        b.weight.device != first_w.device
-        or b.weight.dtype != first_w.dtype
-        or b.weight.shape[1] != first_w.shape[1]
+        b.weight.device != first_w.device or b.weight.dtype != first_w.dtype or b.weight.shape[1] != first_w.shape[1]
         for b in bases[1:]
     ):
         return None
@@ -303,7 +295,14 @@ def _resolve_packed_group_call(
         else:
             return None
 
-    return tuple(lora_indices), tuple(scalings), tuple(dropout_ps), tuple(dropout_trainings), tuple(salts), lora_weights
+    return (
+        tuple(lora_indices),
+        tuple(scalings),
+        tuple(dropout_ps),
+        tuple(dropout_trainings),
+        tuple(salts),
+        lora_weights,
+    )
 
 
 def install_packed_qwen3_projections(model: nn.Module) -> int:
@@ -664,6 +663,14 @@ def _patch_model() -> None:
         use_cache: bool | None = None,
         **kwargs,
     ) -> BaseModelOutputWithPast:
+        # Advance the device-resident LoRA dropout step counter at the top of every training forward (before any
+        # fallback branch) so SDPA, padded, sliding-window, and Liger fallbacks never reuse a frozen mask.
+        step_seed: torch.Tensor | None = None
+        if self.training and torch.is_grad_enabled() and fused_lora_linear_enabled():
+            src_tensor = inputs_embeds if inputs_embeds is not None else input_ids
+            if isinstance(src_tensor, torch.Tensor) and src_tensor.is_cuda:
+                step_seed = advance_lora_philox_step(src_tensor.device)
+
         if (input_ids is None) == (inputs_embeds is None) or use_cache or cache is not None:
             return stock(
                 self,
@@ -695,11 +702,6 @@ def _patch_model() -> None:
             position_ids = torch.arange(hidden_in.shape[1], device=hidden_in.device).unsqueeze(0)
         position_embeddings = self.rotary_emb(hidden_in, position_ids)
 
-        # Advance device-resident Philox step counter once per training step (CUDA-graph-safe, zero host sync).
-        step_seed: torch.Tensor | None = None
-        if self.training and torch.is_grad_enabled() and fused_lora_linear_enabled():
-            step_seed = advance_lora_philox_step(hidden_in.device)
-
         layers = self.layers[: self.config.num_hidden_layers]
         n_layers = len(layers)
         hidden_states = hidden_in
@@ -725,9 +727,7 @@ def _patch_model() -> None:
 
             if normed is None:
                 residual = hidden_states
-                normed = qwen3_rms_norm(
-                    residual, layer.input_layernorm.weight, layer.input_layernorm.variance_epsilon
-                )
+                normed = qwen3_rms_norm(residual, layer.input_layernorm.weight, layer.input_layernorm.variance_epsilon)
 
             attn_out, _ = layer.self_attn(
                 hidden_states=normed,
