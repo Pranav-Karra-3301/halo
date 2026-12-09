@@ -234,6 +234,24 @@ class PolicyGateV4TestSuite(unittest.TestCase):
             self.assertEqual(report["mutant_checker_tests"]["passed"], 15)
             self.assertLess(report["jsonl_audits"]["sft_v4_train.jsonl"]["overall_max_5gram_jaccard_vs_sealed"], 0.05)
 
+    def test_08_locked_soup_parent_corpus_sha256_exact_reproduction(self) -> None:
+        """Verify build_calibration_replay_v4.py reproduces BOTH locked Halo Native Soup v4.1 parent corpora bit-for-bit."""
+        from policygate.v4.build_calibration_replay_v4 import build_calibrated_sft_v4
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            drp = build_calibrated_sft_v4(tdp / "drp.jsonl", seed=42, include_drp=True, key_order="canonical")
+            self.assertEqual(drp["n_total"], 2556)
+            self.assertEqual(drp["sha256"], "a4911e72608119b6ec3d99ab413b900308de5b1f6083c797d04d93aabcc76364")
+
+            cal_tf = build_calibrated_sft_v4(tdp / "cal_tf.jsonl", seed=42, include_drp=False, key_order="target-first")
+            self.assertEqual(cal_tf["n_total"], 2076)
+            self.assertEqual(cal_tf["sha256"], "1454c9995433212f773def7735638da871cbc4ea37682d45585de8206b921285")
+
+            cal_can = build_calibrated_sft_v4(tdp / "cal_can.jsonl", seed=42, include_drp=False, key_order="canonical")
+            self.assertEqual(cal_can["n_total"], 2076)
+            self.assertEqual(cal_can["sha256"], "6783f481bbadac615397fff45de277a540ab69f122a9368c7d3a690d1eb48103")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

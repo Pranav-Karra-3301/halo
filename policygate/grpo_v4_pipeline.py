@@ -171,7 +171,7 @@ def _tool_call_msg(call_id: str, name: str, arguments: dict[str, Any], content: 
     }
 
 
-def _normalize_message_for_halo(msg: dict[str, Any]) -> dict[str, Any]:
+def _normalize_message_for_halo(msg: dict[str, Any], *, canonicalize_args: bool = True) -> dict[str, Any]:
     """Normalize a chat message for uniform Arrow schemas in Halo JSONL datasets."""
     role = msg["role"]
     content = "" if msg.get("content") is None else str(msg.get("content"))
@@ -184,13 +184,15 @@ def _normalize_message_for_halo(msg: dict[str, Any]) -> dict[str, Any]:
             raw_args = fn.get("arguments", {})
             if isinstance(raw_args, dict):
                 args_str = json.dumps(raw_args, sort_keys=True)
-            else:
+            elif canonicalize_args:
                 raw_s = str(raw_args)
                 try:
                     parsed_args = json.loads(raw_s)
                     args_str = json.dumps(parsed_args, sort_keys=True) if isinstance(parsed_args, dict) else raw_s
                 except Exception:
                     args_str = raw_s
+            else:
+                args_str = str(raw_args)
             norm_tcs.append(
                 {
                     "id": str(tc.get("id") or f"call_{idx}"),

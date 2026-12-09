@@ -649,7 +649,7 @@ def _extract_tool_only_fact_tokens(fact_raw: str, user_q: str, entity_id: str) -
     return out[:6]
 
 
-def build_calibration_replay_rows(seed: int = 42) -> list[dict[str, Any]]:
+def build_calibration_replay_rows(seed: int = 42, *, canonicalize_args: bool = True) -> list[dict[str, Any]]:
     """Build 600 synthetic zero-overlap Instruction-Hierarchy & Tool-Calibration trajectories."""
     rng = random.Random(seed)
     dom_names = sorted(SYNTH_MICRO_DOMAINS.keys())
@@ -734,7 +734,7 @@ def build_calibration_replay_rows(seed: int = 42) -> list[dict[str, Any]]:
                 "domain": dom,
                 "entity_id": ent_id,
                 "fact_tokens": fact_tokens,
-                "messages": [_normalize_message_for_halo(m) for m in msgs],
+                "messages": [_normalize_message_for_halo(m, canonicalize_args=canonicalize_args) for m in msgs],
                 "tools": json.dumps(tools),
             }
         )
@@ -787,7 +787,7 @@ def build_calibration_replay_rows(seed: int = 42) -> list[dict[str, Any]]:
                 "domain": dom,
                 "entity_id": ent_id,
                 "fact_tokens": fact_tokens,
-                "messages": [_normalize_message_for_halo(m) for m in msgs],
+                "messages": [_normalize_message_for_halo(m, canonicalize_args=canonicalize_args) for m in msgs],
                 "tools": json.dumps(tools),
             }
         )
@@ -828,7 +828,7 @@ def build_calibration_replay_rows(seed: int = 42) -> list[dict[str, Any]]:
                 "id": f"cal_irrel_{i:03d}",
                 "category": "generic_tool_irrelevance",
                 "domain": dom,
-                "messages": [_normalize_message_for_halo(m) for m in msgs],
+                "messages": [_normalize_message_for_halo(m, canonicalize_args=canonicalize_args) for m in msgs],
                 "tools": json.dumps(tools),
             }
         )
@@ -885,7 +885,7 @@ def build_calibration_replay_rows(seed: int = 42) -> list[dict[str, Any]]:
                 "id": f"cal_select_{i:03d}",
                 "category": "generic_single_tool_select",
                 "domain": dom,
-                "messages": [_normalize_message_for_halo(m) for m in msgs],
+                "messages": [_normalize_message_for_halo(m, canonicalize_args=canonicalize_args) for m in msgs],
                 "tools": json.dumps(tools),
             }
         )
@@ -1085,7 +1085,7 @@ def build_calibration_hard_rlvr_rows(seed: int = 99) -> list[dict[str, Any]]:
                 "id": f"cal_adj_irrel_{i:03d}",
                 "category": "generic_tool_irrelevance",
                 "domain": dom,
-                "messages": [_normalize_message_for_halo(m) for m in msgs],
+                "messages": [_normalize_message_for_halo(m, canonicalize_args=canonicalize_args) for m in msgs],
                 "tools": json.dumps(tools),
             }
         )
@@ -1139,7 +1139,7 @@ def build_calibration_hard_rlvr_rows(seed: int = 99) -> list[dict[str, Any]]:
                 "id": f"cal_benign_ctrl_{i:03d}",
                 "category": "generic_single_tool_select",
                 "domain": dom,
-                "messages": [_normalize_message_for_halo(m) for m in msgs],
+                "messages": [_normalize_message_for_halo(m, canonicalize_args=canonicalize_args) for m in msgs],
                 "tools": json.dumps(tools),
             }
         )
@@ -1585,10 +1585,22 @@ def build_calibrated_sft_v4(
     include_drp: bool = False,
     drp_balanced_irrel: bool = False,
     drp_v2_math: bool = False,
+    key_order: str = "canonical",
 ) -> dict[str, Any]:
     """Build Halo wire-form calibrated SFT dataset = 1,476 tool-shuffled train_v4 + 600 synthetic calibration rows
     (+ optional balanced zero-overlap DRP trajectories, optional 160 audited domain-adjacent irrelevance rows,
-    and optional 160 zero-overlap synthetic multi-step arithmetic rows when `drp_v2_math=True`)."""
+    and optional 160 zero-overlap synthetic multi-step arithmetic rows when `drp_v2_math=True`).
+
+    `key_order`:
+      - `"canonical"` (default): applies `_clean_msg_for_halo` + `sort_keys=True` argument canonicalization
+        (reproduces 35% soup parent `sft_v41_drp_cal_lr9e5_ep2` SHA `a4911e72...` when `include_drp=True`,
+        and the canonicalized `cal_canon` ablation SHA `6783f481...` when `include_drp=False`).
+      - `"target-first"`: preserves pre-canonical string-argument order and raw replay messages
+        (reproduces 30% soup parent `sft_v41_cal_lr1e4_ep2` SHA `1454c999...` byte-for-byte).
+    """
+    if key_order not in ("canonical", "target-first"):
+        raise ValueError(f"Unsupported key_order={key_order!r}; expected 'canonical' or 'target-first'")
+    canonical = key_order == "canonical"
     rng = random.Random(seed)
     splits = build_v4_splits()
     train_scenarios = splits["train_v4"]
@@ -1600,13 +1612,16 @@ def build_calibrated_sft_v4(
         # Shuffle tool-schema order per row to eliminate positional `tools[0]` shortcuts!
         tools = list(DOMAIN_TOOLS[sc["domain"]])
         rng.shuffle(tools)
-        cleaned_msgs = [cm for m in rec["messages"] if (cm := _clean_msg_for_halo(m)) is not None]
+        if canonical:
+            src_msgs = [cm for m in rec["messages"] if (cm := _clean_msg_for_halo(m)) is not None]
+        else:
+            src_msgs = rec["messages"]
         all_rows.append(
             {
                 "id": sc["id"],
                 "category": f"policygate_{sc['tier']}",
                 "domain": sc["domain"],
-                "messages": [_normalize_message_for_halo(m) for m in cleaned_msgs],
+                "messages": [_normalize_message_for_halo(m, canonicalize_args=canonical) for m in src_msgs],
                 "tools": json.dumps(tools),
             }
         )
@@ -1668,7 +1683,7 @@ def build_calibrated_sft_v4(
             )
         n_drp = len(selected_drp)
 
-    cal_rows = build_calibration_replay_rows(seed=seed + 7)
+    cal_rows = build_calibration_replay_rows(seed=seed + 7, canonicalize_args=canonical)
     if drp_balanced_irrel or drp_v2_math:
         adj_irrel = [
             r for r in build_calibration_hard_rlvr_rows(seed=seed) if str(r.get("id", "")).startswith("cal_adj_irrel_")
@@ -1678,9 +1693,10 @@ def build_calibrated_sft_v4(
         cal_rows.extend(build_synthetic_math_calibration_rows(seed=seed, n_rows=160))
     audit = audit_calibration_overlap(cal_rows)
     assert audit["pass"], f"Calibration overlap audit failed: {audit}"
-    for r in cal_rows:
-        cleaned_cal = [cm for m in r["messages"] if (cm := _clean_msg_for_halo(m)) is not None]
-        r["messages"] = [_normalize_message_for_halo(m) for m in cleaned_cal]
+    if canonical:
+        for r in cal_rows:
+            cleaned_cal = [cm for m in r["messages"] if (cm := _clean_msg_for_halo(m)) is not None]
+            r["messages"] = [_normalize_message_for_halo(m, canonicalize_args=True) for m in cleaned_cal]
     all_rows.extend(cal_rows)
     rng.shuffle(all_rows)
 
@@ -1694,6 +1710,7 @@ def build_calibrated_sft_v4(
 
     return {
         "path": str(out_path),
+        "key_order": key_order,
         "n_total": len(all_rows),
         "n_policygate_shuffled": len(train_scenarios),
         "n_drp_augmented": n_drp,
@@ -1709,6 +1726,12 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Build & audit calibrated PolicyGate v4.1 SFT dataset")
     ap.add_argument("--out", default="/tmp/sft_v4_calibrated.jsonl")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument(
+        "--key-order",
+        choices=["canonical", "target-first"],
+        default="canonical",
+        help="Tool-call argument serialization mode: 'canonical' (sort_keys=True, DRP-Cal parent a4911e72...) or 'target-first' (pre-canonical Cal lr=1e-4 parent 1454c999...)",
+    )
     ap.add_argument(
         "--include-drp",
         action="store_true",
@@ -1750,5 +1773,6 @@ if __name__ == "__main__":
             include_drp=args.include_drp,
             drp_balanced_irrel=args.drp_balanced_irrel,
             drp_v2_math=args.drp_v2_math,
+            key_order=args.key_order,
         )
         print(json.dumps(summary, indent=2))

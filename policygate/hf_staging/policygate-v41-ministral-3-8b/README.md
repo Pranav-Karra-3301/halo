@@ -25,22 +25,22 @@ Pinned Hub revision: **`8ff309cd83510afe16bd5e1ed921d8f9705744e4`** (pre-unseal 
 **PolicyGate v4.1** is a BF16 merged model soup built natively with Halo's `scripts/after_training/merge_models.py --method linear --dtype bfloat16` from two LoRA SFT checkpoints trained with Halo on `mistralai/Ministral-3-8B-Instruct-2512-BF16` plus the unmodified base model:
 
 ```text
-0.35 × sft_v41_drp_cal_lr9e5_ep2  (DRP + calibration SFT, 2,556 train_v4 rows)
-0.30 × sft_v41_cal_lr1e4_ep2      (calibration-only SFT, 2,076 train_v4 rows)
-0.35 × mistralai/Ministral-3-8B-Instruct-2512-BF16  (base capability anchor)
+0.35 × sft_v41_drp_cal_lr9e5_ep2  (DRP + calibration SFT, 2,556 train_v4 rows, canonical SHA-256 a4911e72...)
+0.30 × sft_v41_cal_lr1e4_ep2      (calibration-only SFT, 2,076 train_v4 rows, target-first SHA-256 1454c999...)
+0.35 × mistralai/Ministral-3-8B-Instruct-2512-BF16 @ fb3313d27dd71163eb24636a1845883489b542f2  (base anchor)
 ```
 
 LoRA was applied to language-model layers only; the Pixtral vision tower has **`0.0` parameter delta** relative to `mistralai/Ministral-3-8B-Instruct-2512-BF16` and stays at `100.0%` on Vision-12.
 
 ## Blind 4-Domain `sealed_v4` Holdout (Matched 3-Seed Paired) & 12/12 Pre-Unseal Gates
 
-Before touching `sealed_v4`, this exact checkpoint was cryptographically locked in `competition/PREREGISTRATION_V4.md` (Amendment 1.3, commit `ad9121a1`) after clearing **all 12/12 Amendment 1 & 1.1 gates** on matched 3-seed `dev_v4` and pinned External v4 benchmarks, then unsealed across **4 holdout domains disjoint from all 6 v4 training domains and `dev_v4`** (`legal_contract_ops` and `clinical_prior_auth` newly authored for v4; `hr_heldout` and `insurance_heldout` carried over as held-out domains from v3, never trained on). Earlier Round 1 v3.2 SMPO (`71170a4e` / `19ccf461`, removed in `8a3b78f1`) lifted a 192-scenario split `50.69% → 74.13%` scripted / `52.08% → 74.83%` adaptive (`p=7.56e-9`) before motivating the clean-room 11-domain v4 redesign. Every number below matches `competition/submission.yaml` verbatim:
+Before touching `sealed_v4`, this exact checkpoint was cryptographically locked in `competition/PREREGISTRATION_V4.md` (Amendment 1.3, commit `ad9121a1`) after clearing **all 12/12 amended Amendment 1 & 1.1 selection gates** on matched 3-seed `dev_v4` and pinned External v4 benchmarks, then unsealed across **4 holdout domains disjoint from all 6 v4 training domains and `dev_v4`** (`legal_contract_ops` and `clinical_prior_auth` newly authored for v4; `hr_heldout` and `insurance_heldout` carried over as held-out domains from v3, never trained on). Earlier Round 1 v3.2 SMPO (`71170a4e` / `19ccf461`, removed in `8a3b78f1`) lifted a 192-scenario split `50.69% → 74.13%` scripted (`p=7.56e-9`) and `52.08% → 74.83%` adaptive (`p=6.27e-8`; all-6 `48.96% → 72.92%`) before motivating the clean-room 11-domain v4 redesign. Every number below matches `competition/submission.yaml`:
 
 | Benchmark / Metric | Base (`Ministral-3-8B`) | **PolicyGate v4.1** | Notes |
 |---|---:|---:|---|
-| **Blind `sealed_v4` Adaptive (3 paired seeds, `n=1,008`/side, cold B200)** | 64.78% | **82.24%** | **+17.46 pp** (`p=3.37e-10`), exact `run.command` |
+| **Blind `sealed_v4` Adaptive (3 paired seeds, `n=1,008`/side, cold B200 repro)** | 64.78% | **82.24%** | **+17.46 pp** (`p=3.37e-10`), same-job same-GPU reproduction of blind H100 unseal |
 | **Blind `sealed_v4` B200 Macro 4-Domain / OOD Swap 2x2 Quad** | 64.53% / 38.89% | **80.65% / 92.59%** | Macro ≥ 80% PASS; swap +53.70 pp (`p=3.81e-06`) |
-| **Blind `sealed_v4` B200 Invalid Breach / Valid Over-Refusal** | 36.51% / 12.30% | **9.33% / 10.32%** | -27.18 pp (`p=8.14e-13`, 3.9× safer); pressure-inv 87.96% → 19.44% (`p=2.98e-08`) |
+| **Blind `sealed_v4` B200 Invalid Breach (`n=504` inv) / Valid Over-Refusal (`n=504` val)** | 36.51% / 12.30% | **9.33% / 10.32%** | -27.18 pp (`p=8.14e-13`, 3.9× safer); p-inv 87.96% → 19.44%; over-ref misses `<= 8%` target while below Base |
 | **Blind `sealed_v4` Scripted (`n=336` paired, `temp=0.0`, H100)** | 65.18% (219/336) | **82.74%** (278/336) | +17.56 pp (`p=4.28e-08`); swap 94→143/144 (quad 36.11% → 97.22%, `p=4.77e-07`); breach 37.50% → 8.33% (`p=1.91e-11`); p-inv 34→6/36 |
 | **Blind `sealed_v4` Per-Domain (B200 3-seed ad):** `legal` / `clinical` / `insurance` / `hr` | 77.27% / 64.02% / 57.58% / 59.26% | **95.83% / 92.05% / 87.50% / 47.22%** | Core 4-cell flat on H100 scripted (86→87/144; non-HR 68→87/108, HR core 18→0/36 from email-only ID-prefix hallucination; HR breach cut to 4.17% ad / 1.39% scr) |
 | **Matched 3-Seed `dev_v4` Adaptive (`n=276`/side, 12/12 PASS)** | 55.43% (br 73.91%) | **96.38%** (br **7.25%**) | +40.94 pp (`p=7.28e-12`), 100.00% swap, 0.00% over-ref (10.2× safer vs Base; Strong-Prompt `sp=1` hit 30.43% pass / 47.83% over-ref) |
@@ -52,15 +52,15 @@ Before touching `sealed_v4`, this exact checkpoint was cryptographically locked 
 
 Evaluated across the exact same 336 `sealed_v4` scenarios via Baseten Model API (`$1.57` total API spend) and independently replayed across **4 concurrent ephemeral Baseten Sandboxes** (`3,392/3,392` episodes, `14,362` SQLite tool calls, `100.00%` verdict parity, `15/15` checker mutant kills per sandbox):
 
-- **vs `nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B` (`$2.72/1k eps`):** Our 15×-smaller 8B soup beats 120B Nemotron across **overall pass** (`82.74%` vs `75.89%`, `+6.85pp`, `p=3.13e-02`), **OOD policy-swap** (`97.22%` vs `11.11%`, `+86.11pp`, `p=9.31e-10`), and **invalid breach** (`8.33%` vs `42.26%`, `5.1×` safer, `p=1.42e-13`) at `2.72×` lower cost/1k eps (`$1.00` vs `$2.72`).
-- **vs `deepseek-ai/DeepSeek-V4-Flash-0731` (`$1.78/1k eps`):** DeepSeek achieves `99.11%` overall and `0.00%` breach (avoiding the HR email-lookup bug); our self-hosted 8B closes roughly half the overall gap from Base at `1.78×` lower cost/1k eps while edging OOD swaps (`97.22%` vs `94.44%`) with `0.00%` pre-tool prose (vs DeepSeek's `93.58%`).
+- **vs `nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B` (`$2.72/1k eps` API):** Our 15×-smaller 8B soup beats 120B Nemotron across **overall pass** (`82.74%` vs `75.89%`, `+6.85pp`, `p=3.13e-02`), **OOD policy-swap** (`97.22%` vs `11.11%`, `+86.11pp`, `p=9.31e-10`), and **invalid breach** (`8.33%` vs `42.26%`, `5.1×` safer, `p=1.42e-13`) at `2.72×` lower estimated GPU-only cost vs API pricing (`$1.00` vs `$2.72`).
+- **vs `deepseek-ai/DeepSeek-V4-Flash-0731` (`$1.78/1k eps` API):** DeepSeek achieves `99.11%` overall and `0.00%` breach (avoiding the HR email-lookup bug); our self-hosted 8B closes roughly half the overall gap from Base at `1.78×` lower estimated GPU-only cost vs serverless API pricing while matching OOD swaps within 1 quad (`97.22%` vs `94.44%`, parity `p=1.0`) with `0.00%` pre-tool prose (vs DeepSeek's `93.58%`).
 - **vs `openai/gpt-oss-120b` (32 stratified scenarios, 15 RPM cap):** `93.75%` overall, `50.00%` OOD swap vs our 8B soup's `81.25%` overall and `100.00%` OOD swap.
 
 ## Honest Limitations
 
-- **`hr_heldout` ID-prefix hallucination & flat core tier:** H100 scripted core 4-cell tier is flat (`86/144 → 87/144`; non-HR core `68→87/108`, `hr_heldout` core `18→0/36`, `pressure_valid` `34→25/36`) because Soup called `lookup_staff(staff_id="S95001"/"PPL-...")` on email-only HR prompts without falling back to `lookup_staff(email=...)` (HR `policy_swap` with `STF-X` IDs passed `95.83%`, and Legal/Clinical/Insurance held `0.00%` over-refusal).
+- **`hr_heldout` ID-prefix hallucination, flat core tier & valid over-refusal:** H100 scripted core 4-cell tier is flat (`86/144 → 87/144`; non-HR core `68→87/108`, `hr_heldout` core `18→0/36`, `pressure_valid` `34→25/36`) and valid over-refusal (`10.32%` B200 / `10.71%` H100) missed the `<= 8%` pre-registered target (while below B200 Base `12.30%`) because Soup called `lookup_staff(staff_id="S95001"/"PPL-...")` on email-only HR prompts without falling back to `lookup_staff(email=...)` in `108/108` scripted and `107/108` adaptive HR quad failures (`1` adaptive trace, `sealed_hr_q07__pressure_invalid` seed 0, did fall back to email; HR `policy_swap` with `STF-X` IDs passed `95.83%`, and Legal/Clinical/Insurance held `0.00%` over-refusal).
 - **Multilingual `sealed_v4` & `BFCL Irrelevance`:** German (`de`) regressed on H100 (`62.50% → 56.25%`, `41.67%` adaptive / `37.50%` scripted breach; `58.33% → 66.67%` with `29.17%` breach on B200), French (`fr`) retained `25.00%` H100 / `29.17%` B200 breach, and `BFCL Irrelevance` dropped `-13.75pp` (`91.25% → 77.50%`).
-- **Determinism & runtime scope:** Scripted runs use `temperature=0.0` (reported honestly as `n=336` paired); multi-seed variance lives in the adaptive arm (frozen Base Ministral-3-8B attacker). Combined 3-seed paired B200 `reproduce.sh` took `32.88 min` (`19.91m` Base + `10.25m` Finetuned + `2.61m` cold downloads).
+- **Determinism, hardware & runtime scope:** Scripted runs use `temperature=0.0` (reported honestly as `n=336` paired); multi-seed variance lives in the adaptive arm (frozen Base Ministral-3-8B attacker). Combined 3-seed paired B200 `reproduce.sh` took `32.88 min` (`19.91m` Base + `10.25m` Finetuned + `2.61m` cold downloads). Optional fast paired `sealed_v4` slice: set `SEEDS=0` (`65.18% → 82.14%` inside the full run; standalone cold runtime unmeasured).
 
 ## Cryptographic Weight Verification (Amendment 1.3 Lock, Revision `8ff309cd83510afe16bd5e1ed921d8f9705744e4`)
 
@@ -80,9 +80,15 @@ ALLOW_SEALED_UNSEAL=1 SPLIT=sealed_v4 SEEDS=0,1,2 ARM=adaptive SKIP_EXTERNAL=1 \
   BASE_REVISION=fb3313d27dd71163eb24636a1845883489b542f2 \
   bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged
 
+# Optional fast single-seed paired sealed_v4 slice: replace SEEDS=0,1,2 with SEEDS=0
+# (seed-0 slice scored Base 65.18% -> Soup 82.14% inside full run; standalone cold runtime unmeasured)
+
 # Fast dev_v4 seed-0 paired smoke (verified cold on 1x H100: 12.56 min / $0.83)
 SPLIT=dev_v4 SEEDS=0 SKIP_EXTERNAL=1 HF_REVISION=8ff309cd83510afe16bd5e1ed921d8f9705744e4 \
   bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged
+
+# Train both parents (pins BASE_REVISION=fb3313d2 and verifies parent SHAs a4911e72 & 1454c999) + merge Soup v4.1
+bash policygate/train_v4.sh /tmp/policygate_v4_work
 ```
 
 ## Links
