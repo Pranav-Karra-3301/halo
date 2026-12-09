@@ -1,0 +1,11 @@
+inkling2-mini-sft-lora-1gpu: base 4a6c0a604202, head e6ef78818899
+point                    base tokens/s/GPU   head tokens/s/GPU  speedup  base GiB  head GiB  checks
+seq 1k, batch 1                    1,932.2             5,603.4    2.900      53.6      60.2  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+seq 1k, batch 16                   3,649.4            13,436.0    3.682     119.1     150.0  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+gain (geometric mean over 2 of 2 points): -
+FAIL PREVIEW at 1 repeat per side, never a judged result. One launch a side has no spread: each point's speedup is the ratio of its two launches, with no noise margin and no verdict; loss_mean, where the row lists it, is not computed; a loss or signal check's band is its floor alone, so a FAIL there may be noise to confirm at 2 repeats
+
+No result block:
+- a check failed: PREVIEW at 1 repeat per side, never a judged result. One launch a side has no spread: each point's speedup is the ratio of its two launches, with no noise margin and no verdict; loss_mean, where the row lists it, is not computed; a loss or signal check's band is its floor alone, so a FAIL there may be noise to confirm at 2 repeats
+- --points left out 1024xmax, 2048x1, 2048xmax, 4096x1, 4096xmax, 8192x1, 8192xmax, 16384x1, 16384xmax, 32768x1, 32768xmax; the result block reports every point of the row
+- --points added 1024x16, which the row does not have
