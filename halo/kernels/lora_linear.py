@@ -126,6 +126,51 @@ def resolve_lora_philox_seed(device: torch.device, salt: int) -> torch.Tensor:
     return advance_lora_philox_step(device)
 
 
+def get_lora_dropout_counter_state(device: torch.device | None = None) -> dict[str, int]:
+    """Snapshot live per-device LoRA dropout step counters for checkpoint save (no sync when unused)."""
+    if device is not None:
+        counter = _philox_counters.get(device)
+        return {} if counter is None else {str(device): int(counter.item())}
+    return {str(dev): int(counter.item()) for dev, counter in _philox_counters.items()}
+
+
+def load_lora_dropout_counter_state(state: dict[str, int], *, device: torch.device | None = None) -> None:
+    """Restore persisted per-device LoRA dropout step counters so checkpoint resume continues the exact mask stream."""
+    if not state:
+        return
+    cur_seed = int(torch.initial_seed())
+    entries = list(state.items())
+    if device is not None and len(entries) == 1 and str(device) not in state:
+        entries = [(str(device), entries[0][1])]
+    for dev_str, counter_val in entries:
+        target = torch.device(dev_str)
+        if target.type == "cuda" and not torch.cuda.is_available():
+            continue
+        val = int(counter_val)
+        existing = _philox_counters.get(target)
+        if existing is not None:
+            existing.fill_(val)
+        else:
+            _philox_counters[target] = torch.tensor(val, dtype=torch.int64, device=target)
+        _philox_counter_seeds[target] = cur_seed
+        _active_step_seeds.pop(target, None)
+
+
+def advance_lora_dropout_counter_from_step(device: torch.device, step_offset: int) -> None:
+    """Position a device counter after ``step_offset`` forwards when resuming a checkpoint without our RNG sidecar."""
+    if step_offset <= 0 or (device.type == "cuda" and not torch.cuda.is_available()):
+        return
+    cur_seed = int(torch.initial_seed())
+    val = _derive_counter_init(cur_seed) + int(step_offset)
+    existing = _philox_counters.get(device)
+    if existing is not None:
+        existing.fill_(val)
+    else:
+        _philox_counters[device] = torch.tensor(val, dtype=torch.int64, device=device)
+    _philox_counter_seeds[device] = cur_seed
+    _active_step_seeds.pop(device, None)
+
+
 @triton.jit(do_not_specialize=["salt", "n_elements", "thresh_i31", "inv_keep"])
 def _philox_dropout_fwd_kernel(
     src_ptr,

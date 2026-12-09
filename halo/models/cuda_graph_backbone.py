@@ -26,14 +26,22 @@ _CUDA_GRAPH_BACKBONE_ENABLED = env_flag("HALO_CUDA_GRAPH_BACKBONE", True)
 
 # Minimum free device headroom (above current live tensors) required to keep a captured activation graph pool.
 _MIN_CAPTURE_HEADROOM_BYTES = 4 * 1024**3
-# Capture launch-bound shapes (1k-4k tokens, <=22 GiB on 4B); >=8k is compute-bound where graph pools bloat VRAM.
-_MAX_CAPTURE_TOKENS = 4096
+# Cap captured activation pools at 10% of device VRAM: captures small launch-bound shapes without bloating large runs.
+_MAX_CAPTURE_VRAM_FRACTION = 0.10
+_DEFAULT_MAX_CAPTURES = 2
 _ALLOWED_BACKBONE_KEYS = frozenset({"input_ids", "attention_mask", "use_cache"})
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 
 
 def cuda_graph_backbone_enabled() -> bool:
     return _CUDA_GRAPH_BACKBONE_ENABLED
+
+
+def exceeds_vram_capture_cap(dynamic_bytes: int, total_device_bytes: int) -> bool:
+    """True when one eager forward's dynamic activation footprint exceeds the private graph-pool VRAM budget."""
+    if dynamic_bytes <= 0 or total_device_bytes <= 0:
+        return False
+    return dynamic_bytes > int(total_device_bytes * _MAX_CAPTURE_VRAM_FRACTION)
 
 
 @dataclass
@@ -138,12 +146,7 @@ def _is_eligible_backbone_inputs(backbone_inputs: dict, *, all_attended: bool) -
     if mask is not None and not all_attended:
         return None
     input_ids = backbone_inputs.get("input_ids")
-    if (
-        not isinstance(input_ids, torch.Tensor)
-        or not input_ids.is_cuda
-        or input_ids.ndim != 2
-        or input_ids.numel() > _MAX_CAPTURE_TOKENS
-    ):
+    if not isinstance(input_ids, torch.Tensor) or not input_ids.is_cuda or input_ids.ndim != 2:
         return None
     return input_ids
 
@@ -157,15 +160,21 @@ class BackboneCudaGraphRunner:
     permanently disables capture for that shape key and falls back transparently to eager execution.
     """
 
-    def __init__(self, *, warmup_steps_after_ready: int = 1):
+    def __init__(self, *, warmup_steps_after_ready: int = 1, max_captures: int = _DEFAULT_MAX_CAPTURES):
         self._warmup_steps_after_ready = warmup_steps_after_ready
+        self._max_captures = max_captures
         self._captured: _CapturedBackbone | None = None
-        self._ready_counts: dict[tuple, int] = {}
+        self._last_shape_key: tuple | None = None
+        self._consecutive_count: int = 0
+        self._capture_count: int = 0
+        self._permanently_disabled: bool = False
         self._disabled_keys: set[tuple] = set()
         self._last_dynamic_bytes: dict[tuple, int] = {}
 
     def invalidate(self) -> None:
         self._captured = None
+        self._last_shape_key = None
+        self._consecutive_count = 0
 
     def _shape_key(self, backbone: nn.Module, input_ids: torch.Tensor) -> tuple:
         return (id(backbone), tuple(input_ids.shape), input_ids.dtype, input_ids.device)
@@ -209,13 +218,27 @@ class BackboneCudaGraphRunner:
             self._disabled_keys.add(key)
             return None
 
+        dynamic_bytes = self._last_dynamic_bytes.get(key, 0)
+        total_bytes = torch.cuda.get_device_properties(device).total_memory
+        if exceeds_vram_capture_cap(dynamic_bytes, total_bytes):
+            self._disabled_keys.add(key)
+            if is_global_main_process():
+                gib = 2**30
+                cap_gib = int(total_bytes * _MAX_CAPTURE_VRAM_FRACTION) / gib
+                logger.info(
+                    f"Skipping backbone CUDA Graph capture for {tuple(input_ids.shape)}: "
+                    f"activation footprint {dynamic_bytes / gib:.1f} GiB > "
+                    f"{_MAX_CAPTURE_VRAM_FRACTION:.0%} VRAM cap ({cap_gib:.1f} GiB)"
+                )
+            return None
+
         # Release any previously captured graph and uncollected autograd graphs before measuring free VRAM.
         self._captured = None
         gc.collect()
         torch.cuda.synchronize(device)
         torch.cuda.empty_cache()
         free_bytes, _ = torch.cuda.mem_get_info(device)
-        needed = int(self._last_dynamic_bytes.get(key, 0) * 1.25) + _MIN_CAPTURE_HEADROOM_BYTES
+        needed = int(dynamic_bytes * 1.25) + _MIN_CAPTURE_HEADROOM_BYTES
         if needed > free_bytes:
             self._disabled_keys.add(key)
             if is_global_main_process():
@@ -296,7 +319,8 @@ class BackboneCudaGraphRunner:
     ) -> torch.Tensor | None:
         """Return ``last_hidden_state`` replayed from CUDA Graph when eligible, else ``None`` (caller runs eager)."""
         if (
-            not cuda_graph_backbone_enabled()
+            self._permanently_disabled
+            or not cuda_graph_backbone_enabled()
             or not gc_settled
             or not backbone.training
             or not torch.is_grad_enabled()
@@ -306,23 +330,44 @@ class BackboneCudaGraphRunner:
 
         input_ids = _is_eligible_backbone_inputs(backbone_inputs, all_attended=all_attended)
         if input_ids is None:
+            self._last_shape_key = None
+            self._consecutive_count = 0
             return None
         key = self._shape_key(backbone, input_ids)
         if key in self._disabled_keys:
+            self._last_shape_key = key
+            self._consecutive_count = 0
             return None
 
         captured = self._captured
         if captured is not None and captured.key == key and self._params_match(backbone, captured):
+            self._last_shape_key = key
+            self._consecutive_count += 1
             return _GraphedBackboneFn.apply(captured, input_ids, *captured.trainable_params)
 
-        seen = self._ready_counts.get(key, 0)
-        if seen < self._warmup_steps_after_ready:
-            self._ready_counts[key] = seen + 1
+        if key == self._last_shape_key:
+            self._consecutive_count += 1
+        else:
+            self._last_shape_key = key
+            self._consecutive_count = 1
+
+        if self._consecutive_count <= self._warmup_steps_after_ready:
+            return None
+
+        if self._capture_count >= self._max_captures:
+            self._permanently_disabled = True
+            self._captured = None
+            if is_global_main_process():
+                logger.info(
+                    f"Disabling backbone CUDA Graph capture after {self._capture_count} captures "
+                    "due to changing batch shapes; continuing in eager mode."
+                )
             return None
 
         captured = self._try_capture(key, backbone, input_ids, autocast_factory)
         if captured is None:
             return None
+        self._capture_count += 1
         self._captured = captured
         return _GraphedBackboneFn.apply(captured, input_ids, *captured.trainable_params)
 

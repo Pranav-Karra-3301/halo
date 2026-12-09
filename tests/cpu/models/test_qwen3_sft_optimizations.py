@@ -6,16 +6,27 @@ import torch
 import torch.nn as nn
 from transformers.modeling_layers import GradientCheckpointingLayer
 
+import halo.models.cuda_graph_backbone as cgb
 from halo.callbacks.gradient_checkpointing_plan import AdaptiveSingleGpuCheckpointingCallback, MemoryReader
+from halo.checkpoint.format import is_per_rank_resume_file
+from halo.checkpoint.tools.offline_export import copy_checkpoint_aux_files
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
-from halo.kernels.lora_linear import _derive_counter_init
+from halo.kernels.lora_linear import (
+    _derive_counter_init,
+    _get_philox_counter,
+    _philox_counter_seeds,
+    _philox_counters,
+    get_lora_dropout_counter_state,
+)
 from halo.models.cuda_graph_backbone import (
-    _MAX_CAPTURE_TOKENS,
+    _MAX_CAPTURE_VRAM_FRACTION,
     BackboneCudaGraphRunner,
+    _CapturedBackbone,
     _has_active_dropout,
     _has_blocking_hooks,
     _has_checkpointed_layer,
     _is_eligible_backbone_inputs,
+    exceeds_vram_capture_cap,
 )
 from halo.models.families.qwen3 import _is_silu_qwen3_mlp
 from halo.models.gradient_checkpointing_plan import (
@@ -33,7 +44,13 @@ from halo.models.gradient_checkpointing_plan import (
     scale_step_memory_to_max_tokens,
 )
 from halo.optimizers.stochastic_rounding import sr_param_index, sr_seed_from_mix, sr_seed_pair, sr_step_mix
-from halo.trainers.single_gpu_sft import extract_cpu_batch_meta, is_uniform_causal_batch_cpu
+from halo.trainers.single_gpu_sft import (
+    LORA_DROPOUT_RNG_FILE,
+    extract_cpu_batch_meta,
+    is_uniform_causal_batch_cpu,
+    restore_lora_dropout_rng_state,
+    save_lora_dropout_rng_state,
+)
 
 
 class _DummyLayer(GradientCheckpointingLayer):
@@ -309,13 +326,135 @@ def test_two_tier_recompute_gu_plan_and_policy():
     gu_delta = measured.layer_recompute_bytes - gu_saved - measured.layer_input_bytes
     expected_bwd = measured.backward_peak + 36 * gu_delta - measured.layer_recompute_bytes + (3 * gu_saved) // 2
     assert pred_all_gu >= expected_bwd
-    # CUDA graph capture cap stays at 4096 tokens (1k-4k launch-bound regime; skips 8k-16k pool bloat).
-    assert _MAX_CAPTURE_TOKENS == 4096
+    # Hardware-adaptive VRAM-fraction capture gate (10% of device VRAM, no magic token constant).
+    assert _MAX_CAPTURE_VRAM_FRACTION == 0.10
+    assert exceeds_vram_capture_cap(0, 178 * gib) is False
+    assert exceeds_vram_capture_cap(int(12.5 * gib), int(178.4 * gib)) is False
+    assert exceeds_vram_capture_cap(int(25.1 * gib), int(178.4 * gib)) is True
+    assert exceeds_vram_capture_cap(int(6.3 * gib), 80 * gib) is False
+    assert exceeds_vram_capture_cap(int(12.5 * gib), 80 * gib) is True
     # Counter seed derivation never mutates CPU RNG state.
     torch.manual_seed(42)
     rng_before = torch.get_rng_state().clone()
     assert _derive_counter_init(torch.initial_seed()) == _derive_counter_init(torch.initial_seed())
     assert torch.equal(rng_before, torch.get_rng_state())
+
+
+def test_cuda_graph_variable_shapes_never_thrash(monkeypatch):
+    backbone = _DummyBackbone(num_layers=2, checkpointed=False)
+    backbone.train()
+    trainable = tuple(p for p in backbone.parameters() if p.requires_grad)
+
+    # Allow CPU input_ids in this unit test while exercising the runner's consecutive-shape & budget logic.
+    monkeypatch.setattr(cgb, "_is_eligible_backbone_inputs", lambda bi, all_attended: bi.get("input_ids"))
+    monkeypatch.setattr(cgb._GraphedBackboneFn, "apply", staticmethod(lambda cap, ids, *ps: cap.static_hidden))
+
+    def _fake_captured(key, ids):
+        return _CapturedBackbone(
+            key=key,
+            trainable_params=trainable,
+            param_ptrs=tuple(p.data_ptr() for p in trainable),
+            peft_modules=(),
+            peft_states=(),
+            static_input_ids=ids,
+            static_hidden=torch.zeros((1, ids.shape[1], 8)),
+            static_grad_hidden=torch.zeros((1, ids.shape[1], 8)),
+            static_param_grads=(),
+            fwd_graph=None,
+            bwd_graph=None,
+            pool=None,
+        )
+
+    # 1) Alternating shapes [512, 1024, 512, 1024, ...] must NEVER trigger capture.
+    runner_alt = BackboneCudaGraphRunner(warmup_steps_after_ready=1, max_captures=2)
+    alt_captures = 0
+
+    def _count_alt(key, bb, ids, af):
+        nonlocal alt_captures
+        alt_captures += 1
+        return _fake_captured(key, ids)
+
+    monkeypatch.setattr(runner_alt, "_try_capture", _count_alt)
+    for step in range(20):
+        seq = 512 if step % 2 == 0 else 1024
+        out = runner_alt.maybe_forward(
+            backbone,
+            {"input_ids": torch.zeros((1, seq), dtype=torch.long)},
+            all_attended=True,
+            gc_settled=True,
+            autocast_factory=lambda: None,
+        )
+        assert out is None
+    assert alt_captures == 0
+
+    # 2) Block-changing shapes [512x4, 1024x4, 2048x4, 4096x4] cap at max_captures=2 then disable permanently.
+    runner_blk = BackboneCudaGraphRunner(warmup_steps_after_ready=1, max_captures=2)
+    blk_captures: list[int] = []
+
+    def _count_blk(key, bb, ids, af):
+        blk_captures.append(ids.shape[1])
+        return _fake_captured(key, ids)
+
+    monkeypatch.setattr(runner_blk, "_try_capture", _count_blk)
+    for seq in (512, 1024, 2048, 4096):
+        ids = torch.zeros((1, seq), dtype=torch.long)
+        for _ in range(4):
+            runner_blk.maybe_forward(
+                backbone, {"input_ids": ids}, all_attended=True, gc_settled=True, autocast_factory=lambda: None
+            )
+    assert blk_captures == [512, 1024]
+    assert runner_blk._permanently_disabled is True
+    assert runner_blk._captured is None
+
+
+def test_lora_dropout_counter_checkpoint_resume_roundtrip(tmp_path):
+    cpu = torch.device("cpu")
+    orig_counters = dict(_philox_counters)
+    orig_seeds = dict(_philox_counter_seeds)
+    try:
+        _philox_counters.clear()
+        _philox_counter_seeds.clear()
+        torch.manual_seed(2026)
+
+        counter = _get_philox_counter(cpu)
+        counter.add_(7)
+        expected = int(counter.item())
+
+        ckpt_dir = tmp_path / "checkpoint-7"
+        ckpt_dir.mkdir()
+        assert save_lora_dropout_rng_state(str(ckpt_dir), device=cpu) is True
+        assert (ckpt_dir / LORA_DROPOUT_RNG_FILE).is_file()
+        assert is_per_rank_resume_file(LORA_DROPOUT_RNG_FILE) is True
+
+        # Model export drops the rng_state sidecar; resume copy preserves it.
+        export_dir = tmp_path / "export"
+        resume_copy_dir = tmp_path / "resume_copy"
+        export_dir.mkdir()
+        resume_copy_dir.mkdir()
+        copy_checkpoint_aux_files(str(ckpt_dir), str(export_dir), include_resume_sidecars=False)
+        copy_checkpoint_aux_files(str(ckpt_dir), str(resume_copy_dir), include_resume_sidecars=True)
+        assert not (export_dir / LORA_DROPOUT_RNG_FILE).exists()
+        assert (resume_copy_dir / LORA_DROPOUT_RNG_FILE).is_file()
+
+        # Simulate fresh process resume from checkpoint-7: counter restores bit-exact without resetting on lookup.
+        _philox_counters.clear()
+        _philox_counter_seeds.clear()
+        assert restore_lora_dropout_rng_state(str(ckpt_dir), device=cpu) is True
+        assert get_lora_dropout_counter_state(cpu) == {"cpu": expected}
+        assert int(_get_philox_counter(cpu).item()) == expected
+
+        # Legacy checkpoint without sidecar advances deterministically by global_step offset.
+        _philox_counters.clear()
+        _philox_counter_seeds.clear()
+        empty_ckpt = tmp_path / "checkpoint-legacy"
+        empty_ckpt.mkdir()
+        assert restore_lora_dropout_rng_state(str(empty_ckpt), device=cpu, fallback_step_offset=12) is True
+        assert int(_get_philox_counter(cpu).item()) == _derive_counter_init(torch.initial_seed()) + 12
+    finally:
+        _philox_counters.clear()
+        _philox_counters.update(orig_counters)
+        _philox_counter_seeds.clear()
+        _philox_counter_seeds.update(orig_seeds)
 
 
 if __name__ == "__main__":

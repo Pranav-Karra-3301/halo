@@ -4,6 +4,7 @@ backbone CUDA Graph wiring, deferred gradient clipping, and LoRA dropout step-co
 from __future__ import annotations
 
 import logging
+import os
 
 import torch
 import torch.nn as nn
@@ -15,13 +16,20 @@ from halo.callbacks.gradient_checkpointing_plan import (
     GradientCheckpointingPlanCallback,
     build_single_gpu_adaptive_checkpointing_callback,
 )
+from halo.checkpoint.atomic import staged_file
 from halo.kernels.head_cross_entropy import (
     fused_chunked_head_ce_sum,
     fused_head_ce_enabled,
     warm_head_cross_entropy_kernel,
 )
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, shift_labels_left
-from halo.kernels.lora_linear import advance_lora_philox_step, fused_lora_linear_enabled
+from halo.kernels.lora_linear import (
+    advance_lora_dropout_counter_from_step,
+    advance_lora_philox_step,
+    fused_lora_linear_enabled,
+    get_lora_dropout_counter_state,
+    load_lora_dropout_counter_state,
+)
 from halo.models.attention.backend_setup import ALL_ATTENDED_MEMO_ATTR
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
 from halo.models.cuda_graph_backbone import BackboneCudaGraphRunner, cuda_graph_backbone_enabled
@@ -45,6 +53,8 @@ _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 VALID_TOKEN_IDX_ATTR = "_halo_valid_token_idx"
 _UNIFORM_CAUSAL_MEMO_ATTR = "_halo_uniform_causal"
 _REDUNDANT_UNIFORM_CAUSAL_KEYS = ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k", "position_ids")
+# Prefix matches RESUME_SIDECAR_PREFIXES ("rng_state") so exports drop it while resume copies preserve it.
+LORA_DROPOUT_RNG_FILE = "rng_state_lora_dropout.pt"
 
 
 def _cpu_scalar_int(value) -> int | None:
@@ -362,6 +372,73 @@ def _install_single_gpu_cuda_graph_runner(trainer) -> None:
     trainer._cuda_graph_runner = BackboneCudaGraphRunner(warmup_steps_after_ready=1)
 
 
+def _trainer_device(trainer) -> torch.device | None:
+    model = getattr(trainer, "model", None)
+    if model is not None:
+        param = next(model.parameters(), None)
+        if param is not None:
+            return param.device
+    device = getattr(getattr(trainer, "args", None), "device", None)
+    return device if isinstance(device, torch.device) else None
+
+
+def save_lora_dropout_rng_state(output_dir: str, *, device: torch.device | None = None) -> bool:
+    """Atomically save live LoRA dropout step counters beside HF's ``rng_state.pth`` when active."""
+    state = get_lora_dropout_counter_state(device=device)
+    if not state:
+        return False
+    with staged_file(output_dir, LORA_DROPOUT_RNG_FILE) as staged:
+        torch.save(state, staged)
+    return True
+
+
+def restore_lora_dropout_rng_state(
+    checkpoint: str | None,
+    *,
+    device: torch.device | None = None,
+    fallback_step_offset: int = 0,
+) -> bool:
+    """Restore saved LoRA dropout step counters on resume, or offset deterministically when resuming without one."""
+    if checkpoint:
+        path = os.path.join(checkpoint, LORA_DROPOUT_RNG_FILE)
+        if os.path.isfile(path):
+            state = torch.load(path, map_location="cpu", weights_only=True)
+            if isinstance(state, dict) and state:
+                load_lora_dropout_counter_state(state, device=device)
+                return True
+    if fallback_step_offset > 0 and device is not None:
+        advance_lora_dropout_counter_from_step(device, fallback_step_offset)
+        return True
+    return False
+
+
+def _install_single_gpu_lora_rng_state(trainer) -> None:
+    if not fused_lora_linear_enabled() or getattr(trainer, "_halo_lora_rng_hooked", False):
+        return
+    orig_save_rng = getattr(trainer, "_save_rng_state", None)
+    orig_load_rng = getattr(trainer, "_load_rng_state", None)
+    if orig_save_rng is None or orig_load_rng is None:
+        return
+
+    def save_rng_state(output_dir):
+        orig_save_rng(output_dir)
+        save_lora_dropout_rng_state(output_dir, device=_trainer_device(trainer))
+
+    def load_rng_state(checkpoint):
+        orig_load_rng(checkpoint)
+        step = int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0)
+        grad_accum = max(1, int(getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1) or 1))
+        restore_lora_dropout_rng_state(
+            checkpoint,
+            device=_trainer_device(trainer),
+            fallback_step_offset=step * grad_accum,
+        )
+
+    trainer._save_rng_state = save_rng_state
+    trainer._load_rng_state = load_rng_state
+    trainer._halo_lora_rng_hooked = True
+
+
 def install_single_gpu_sft_optimizations(trainer) -> None:
     """Install all default-on, auto-guarded single-GPU SFT fast paths on ``trainer``."""
     trainer._fused_head_cache = {}
@@ -375,6 +452,7 @@ def install_single_gpu_sft_optimizations(trainer) -> None:
     ):
         install_fused_lora_linear(trainer.model)
         install_packed_qwen3_projections(trainer.model)
+        _install_single_gpu_lora_rng_state(trainer)
     _warm_fused_head_ce(trainer)
     _install_single_gpu_dataloader_meta(trainer)
     _install_single_gpu_deferred_clip(trainer)
