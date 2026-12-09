@@ -1,0 +1,14 @@
+inkling2-mini-sft-lora-1gpu: base 4a6c0a604202, head b67da49c02b1
+point                    base tokens/s/GPU   head tokens/s/GPU  speedup  base GiB  head GiB  checks
+seq 1k, batch 1                    2,251.7             5,224.6    2.320      53.6      57.7  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+seq 1k, batch 16                   3,653.3            14,875.5    4.072     119.1     153.7  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+seq 4k, batch 7                    3,931.3            12,360.4    3.144     171.5     154.9  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+seq 16k, batch 1                   3,591.8            12,311.7    3.428     119.1     154.1  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok
+seq 32k, batch 1                         -            11,127.1        -         -     153.8  does not fit on base
+gain (geometric mean over 4 of 5 points): -
+FAIL PREVIEW at 1 repeat per side, never a judged result. One launch a side has no spread: each point's speedup is the ratio of its two launches, with no noise margin and no verdict; loss_mean, where the row lists it, is not computed; a loss or signal check's band is its floor alone, so a FAIL there may be noise to confirm at 2 repeats
+
+No result block:
+- a check failed: PREVIEW at 1 repeat per side, never a judged result. One launch a side has no spread: each point's speedup is the ratio of its two launches, with no noise margin and no verdict; loss_mean, where the row lists it, is not computed; a loss or signal check's band is its floor alone, so a FAIL there may be noise to confirm at 2 repeats
+- --points left out 1024xmax, 2048x1, 2048xmax, 4096x1, 4096xmax, 8192x1, 8192xmax, 16384xmax, 32768xmax; the result block reports every point of the row
+- --points added 1024x16, 4096x7, which the row does not have
