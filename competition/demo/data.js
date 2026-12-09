@@ -753,17 +753,17 @@ window.OPT_INKLING_DATA = {
       "impact": "Disabling slows 4k x 7 by +357.8 ms (+12.5%)",
       "prScope": "PR 3: Projection norms fused with BHLD transpose",
       "sensitive": "No",
-      "summary": "Fuses Q/K/relative L2 clipping, version-checked (inference-mode safe) positional log-scaling, and V unweighted RMSNorm directly with the [B, L, H, D] -> [B, H, L, D] transpose. Also transposes compact d_rel=16 states before @ proj for contiguous position_bias.",
+      "summary": "Fuses Q/K/relative L2 clipping, positional log-scaling, and V unweighted RMSNorm directly with the [B, L, H, D] -> [B, H, L, D] transpose.",
       "verification": "Direct kernel vs reference parity including trainable scale gradients (wsf.grad / scf.grad), exact equality boundary, and sub-epsilon derivative."
     },
     {
       "id": "flex_fa4",
       "name": "Batched Relative FlexAttention & Fused Triton Sinks",
       "file": "halo/models/attention/inkling2_relative_flex.py + halo/kernels/attention_sink.py",
-      "impact": "Eliminates per-row Flex launches, strided bias copies, and eager sink overhead",
+      "impact": "Eliminates per-row Flex launches, O(B^2) slice autograd fills, and eager sink overhead",
       "prScope": "PR 4: Batched B=None FlexAttention + Triton sink merge",
       "sensitive": "No",
-      "summary": "Batches unpadded rows sharing [1, seq] position_ids through a broadcast B=None block mask with separate single/batched Dynamo caches, transposes compact d_rel=16 states before @ proj for contiguous [B, H, L, 1024] biases, uses a branch-free in-window score_mod on sliding layers, and merges query-conditioned sinks in a fused Triton kernel.",
+      "summary": "Batches unpadded rows sharing [1, seq] position_ids through a broadcast B=None block mask with tuned forward tiles (BLOCK_M=64, BLOCK_N=128) and separate single/batched Dynamo caches, switches padded rows to split(1), and merges query-conditioned sinks in a fused Triton kernel.",
       "verification": "tests/cpu/models/test_inkling2_relative_flex.py + all 7 compare.py equivalence checks PASS on B200 (2caff3b5)."
     },
     {
@@ -788,12 +788,12 @@ window.OPT_INKLING_DATA = {
     },
     {
       "id": "frozen_ce",
-      "name": "Frozen-Head Chunked Softcapped CE + Token Entropy",
+      "name": "Frozen-Head Chunked Softcapped CE",
       "file": "halo/kernels/frozen_head_loss.py + halo/model_loading/liger/cross_entropy.py + halo/trainers/sft.py",
       "impact": "Cuts 4k x 7 VRAM 171.5 -> 90.3 GiB (-47%) and unlocks 32k x 1 at 96.2 GiB",
       "prScope": "PR 7: Trainer frozen-head chunked CE",
       "sensitive": "halo/trainers/sft.py",
-      "summary": "Activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen, bias-free, unsharded plain nn.Linear head (such as Inkling 2's 200,058-vocab softcapped head). Avoids materializing [B, S, 200k] fp32 logits while preserving exact mean_token_accuracy and shifted-logit Shannon entropy.",
+      "summary": "Activates under use_liger_kernel=true when Liger lce_forward is inactive on a frozen, bias-free, unsharded plain nn.Linear head (such as Inkling 2's 200,058-vocab softcapped head). Avoids materializing [B, S, 200k] fp32 logits while preserving exact mean_token_accuracy (without full-logit entropy).",
       "verification": "tests/cpu/trainers/test_sft_loss_metrics.py + tests/gpu/models/test_inkling2_block_residual.py + all 7 compare.py equivalence checks PASS on B200 (2caff3b5)."
     }
   ],

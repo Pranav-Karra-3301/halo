@@ -18,7 +18,7 @@ On unmodified Halo `4a6c0a60` on one NVIDIA B200, the reference LoRA SFT row run
 
 Files: `halo/models/attention/inkling2_relative_flex.py`, `halo/kernels/attention_sink.py`.
 
-Baseline `inkling2_relative_flex` launched one compiled FlexAttention call per batch row, materialized strided `[B, L, H, 1024]` position-bias tensors, and checked `distance < 1024` inside every sliding tile. We batch unpadded rows that share a `[1, seq]` `position_ids` through a broadcast `B=None` block mask with separate single-row and batched Dynamo caches, transpose narrow `d_rel=16` states before `@ proj` to produce contiguous `[B, H, L, 1024]` biases directly, run a branch-free in-window `score_mod` on sliding layers, and fuse query-conditioned attention-sink merging in a custom Triton kernel under one fp32 softmax normalizer.
+Baseline `inkling2_relative_flex` launched one compiled FlexAttention call per batch row via `t[row:row+1]` slicing. We batch unpadded rows that share a `[1, seq]` `position_ids` through a broadcast `B=None` block mask with tuned forward tiles (`BLOCK_M=64, BLOCK_N=128`) and separate single-row and batched Dynamo caches, switch the padded fallback to `split(1)` to avoid `O(B^2)` `SliceBackward0` zero-fills, and fuse query-conditioned attention-sink merging in a custom Triton kernel under one fp32 softmax normalizer.
 
 ### 2. Fused Block and Message Attention Residuals
 
@@ -30,7 +30,7 @@ Eager residual reads stacked bf16 `block_states` and fp32 `partial_block_states`
 
 Files: `halo/kernels/frozen_head_loss.py`, `halo/model_loading/liger/cross_entropy.py`, `halo/trainers/sft.py`.
 
-Because Inkling 2 applies logit softcapping and truncates vocabulary from `201,024` down to `200,058`, Liger's `lce_forward` stays inactive. Baseline SFT therefore materializes full `[B, S, 200,058]` fp32 logits, pushing peak memory to `171.5 GiB` at `4k×7` and OOM at `32k×1`. Under `use_liger_kernel: true`, when Liger's `lce_forward` is inactive on a frozen, bias-free, unsharded plain `nn.Linear` head, `DistributedSFTTrainer` routes to our chunked softcapped cross-entropy kernel without materializing full-batch logits while preserving `mean_token_accuracy` and shifted-logit Shannon entropy.
+Because Inkling 2 applies logit softcapping and truncates vocabulary from `201,024` down to `200,058`, Liger's `lce_forward` stays inactive. Baseline SFT therefore materializes full `[B, S, 200,058]` fp32 logits, pushing peak memory to `171.5 GiB` at `4k×7` and OOM at `32k×1`. Under `use_liger_kernel: true`, when Liger's `lce_forward` is inactive on a frozen, bias-free, unsharded plain `nn.Linear` head, `DistributedSFTTrainer` routes to our chunked softcapped cross-entropy kernel without materializing full-batch logits while preserving exact `mean_token_accuracy` (without full-logit `entropy`).
 
 ### 4. Token-Major K=4 Convolutions, L2 Clips, and Decoder Gates
 

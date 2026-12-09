@@ -6,15 +6,15 @@
 ## What changed and why
 This submission accelerates Inkling-2-Mini LoRA SFT on one NVIDIA B200 GPU and cuts peak allocated GPU memory while passing every reference equivalence check of Halo's official kit. Every `halo/` and `tests/` file on this branch is byte-identical to measured Wave 2 commit `2caff3b52198a52878c2c2263340d87056f687b1`.
 
-- **Batched FlexAttention and fused attention sinks** (`halo/models/attention/inkling2_relative_flex.py`, `halo/kernels/attention_sink.py`): batches unpadded CUDA rows over a broadcast `B=None` block mask with contiguous relative logits, separates single-batch and batched Dynamo caches, and merges attention sinks in one fp32 softmax Triton epilogue.
+- **Batched FlexAttention and fused attention sinks** (`halo/models/attention/inkling2_relative_flex.py`, `halo/kernels/attention_sink.py`): batches unpadded CUDA rows over a broadcast `B=None` block mask with tuned forward tiles (`BLOCK_M=64, BLOCK_N=128`), separates single-batch and batched Dynamo caches, fixes padded `split(1)` autograd slicing, and merges attention sinks in one fp32 softmax Triton epilogue.
 - **Fused attention residuals** (`halo/kernels/attention_residual.py`): Triton kernel directly over bf16 `block_states` and fp32 `partial_block_states`, saving only compact softmax statistics.
-- **Frozen-head chunked softcapped cross-entropy** (`halo/kernels/frozen_head_loss.py`, `halo/model_loading/liger/cross_entropy.py`, `halo/trainers/sft.py`): activates automatically under `use_liger_kernel: true` on CUDA for frozen, bias-free plain `nn.Linear` heads, writing `dHidden` in-place without materializing `[B, S, 200k]` fp32 logits while logging exact `mean_token_accuracy` and shifted-logit `entropy`.
+- **Frozen-head chunked softcapped cross-entropy** (`halo/kernels/frozen_head_loss.py`, `halo/model_loading/liger/cross_entropy.py`, `halo/trainers/sft.py`): activates automatically under `use_liger_kernel: true` on CUDA for frozen, bias-free unsharded plain `nn.Linear` heads, writing `dHidden` in-place without materializing `[B, S, 200k]` fp32 logits while logging exact `mean_token_accuracy` (without full-logit `entropy`).
 - **Fused MoE and decoder kernels** (`halo/kernels/{fused_glu,grouped_mm,short_convolution,l2_clip,inkling2_gates}.py`, `halo/distributed/expert_parallel/families/inkling2.py`, `halo/models/families/inkling2.py`): fuses softcapped SwiGLU, token-major K=4 short convolutions, L2-clip/RMSNorm BHLD transposes, gates, RMSNorm casts, and mixed-precision adds while skipping unnecessary frozen-expert backward saves.
 
 ### Sensitive paths modified
 
 Participant approval: `@Pranav-Karra-3301`, 2026-12-06.
-1. `halo/trainers/sft.py`: dispatches frozen-head chunked CE and logs activation once; blast radius is Liger SFT runs with frozen, bias-free plain `nn.Linear` heads.
+1. `halo/trainers/sft.py`: dispatches frozen-head chunked CE; blast radius is Liger SFT runs with frozen, bias-free unsharded plain `nn.Linear` heads.
 2. `halo/kernels/fused_glu.py`: adds `GluCombine.softcapped_silu` for Inkling 2 and two runtime softcap parameters to the Triton GLU kernel signature, bypassed under `HALO_FUSED_GLU=0`; behavioral blast radius is Inkling 2 MoE layers only.
 3. `halo/distributed/expert_parallel/families/inkling2.py`: routes `EPInkling2MoELayer` to `GluCombine.softcapped_silu`; blast radius is Inkling 2 EP layers only.
 
