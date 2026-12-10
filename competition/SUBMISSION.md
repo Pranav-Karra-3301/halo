@@ -2,26 +2,37 @@
 
 ## Track
 
-- Track: opt-hf
-- Model: Qwen/Qwen3-4B-Instruct-2507
-- Category (optimization tracks): sft-step-time
-- Reference row (optimization tracks): qwen3-4b-sft-lora-1gpu
-- Best-use tracks: none (preview branch)
-- Team lead: @Pranav-Karra-3301
-- Branch of the public fork that holds the final code: TBD (staged privately on `opt-hf-sft`, `final_review: false`)
+- Track: `opt-hf` | Category: `sft-step-time` | Row: `qwen3-4b-sft-lora-1gpu`
+- Model: `Qwen/Qwen3-4B-Instruct-2507` | Partner track: `modal`
+- Team lead: `@Pranav-Karra-3301` | Public fork branch: TBD (private `origin/opt-hf-sft`, `final_review: false`)
 
 ## What changed and why
 
-Single-GPU bf16 LoRA SFT on `Qwen/Qwen3-4B-Instruct-2507` runs many small per-layer elementwise kernels, separate base and LoRA GEMMs, full-vocabulary fp32 logits (`[B, S, 151936]`), per-step mask and varlen overhead, and full-layer activation recomputation even on 178 GiB Blackwell GPUs. This branch adds a default-on, auto-guarded single-GPU optimization stack requiring zero environment variables and zero kit modifications:
+Single-GPU bf16 LoRA SFT on `Qwen/Qwen3-4B-Instruct-2507` is bottlenecked by elementwise launches, separate base/LoRA GEMMs, full-vocabulary logits, host syncs, and full-layer activation recomputation. This default-on stack (zero env vars, zero kit edits, measured commit `dfb37473a27c3ddbacfafe114714ee28d1f42996`) adds:
 
-- **Fused Qwen3 Triton kernels** (`halo/kernels/qwen3.py`, `halo/models/families/qwen3.py`, `halo/model_loading/model_preparation.py`): fuses `Qwen3RMSNorm`, inter-layer `residual + mlp_out -> next input_layernorm` chaining, and single-launch packed QKV split + QK-RMSNorm + RoPE + contiguous V-extract, while coexisting cleanly with Liger-replaced `LigerRMSNorm` and `LigerSwiGLUMLP` instances.
-- **Packed frozen base projections, stateless 32-bit bijective-hash dropout, and sub-layer `recompute_gu` MLP** (`halo/kernels/lora_linear.py`, `halo/models/lora_fast_linear.py`): packs frozen shared-input `q/k/v` and `gate/up` base weights into contiguous row-slice GEMMs, fuses LoRA with cuBLAS `addmm_` and a stateless device-counter 32-bit bijective-hash dropout kernel (zero HBM mask traffic, zero global RNG mutation, fused multi-branch `dx` dropout-add, zero PyTorch `CUDAGeneratorImpl` capture state, and checkpoint-persisted `rng_state_lora_dropout.pt` sidecar for exact resume), fuses packed SwiGLU + `down_proj` LoRA without saving the intermediate activation tensor, and provides in-place sub-layer `recompute_gu` fused MLP checkpointing that drops only `[N, 2*I]` `gate_up` activations while keeping all attention layers uncheckpointed.
-- **Frozen-head chunked Triton cross-entropy & CPU batch precomputation** (`halo/kernels/head_cross_entropy.py`, `halo/trainers/single_gpu_sft.py`, `halo/trainers/sft.py`, `halo/models/attention/backend_setup.py`): computes chunked cross-entropy, accuracy, and exact Shannon entropy directly from hidden states with CPU-precomputed completion-only active-row compaction, eliminates per-step FlashAttention mask host syncs, and strips redundant one-document varlen kwargs on uniform single-document rows to use dense FlashAttention-4 cleanly.
-- **Two-tier adaptive single-GPU GC, VRAM-budgeted CUDA Graph backbone, and static-plan AdamWBF16** (`halo/models/gradient_checkpointing_plan.py`, `halo/callbacks/gradient_checkpointing_plan.py`, `halo/models/cuda_graph_backbone.py`, `halo/optimizers/adamw_bf16.py`, `halo/optimizers/stochastic_rounding.py`): measures step 2 once and plans leading full-GC, middle `recompute_gu`, and trailing uncheckpointed layers within an 88% (<=96 GiB) / 90% (>=140 GiB) VRAM budget accounting for `recompute_gu` backward workspace, captures and replays forward+backward backbone CUDA Graphs under active `lora_dropout=0.05` and `expandable_segments:True` when forward activations stay within 10% of device VRAM on consecutive stable shapes (with a 2-capture budget disabling capture permanently on variable-shape runs to prevent thrashing), and defers single-GPU grad-norm clipping into a pinned/static-plan fused bf16 `AdamWBF16` step.
+- **Fused Qwen3 kernels** (`halo/kernels/qwen3.py`, `halo/models/families/qwen3.py`, `halo/model_loading/model_preparation.py`): RMSNorm, inter-layer residual-add + RMSNorm chaining, and packed QKV split + QK-RMSNorm + RoPE + contiguous V-extract (dropping unused V from backward), coexisting with Liger.
+- **Packed projections, stateless dropout, `recompute_gu` MLP** (`halo/kernels/lora_linear.py`, `halo/models/lora_fast_linear.py`): packed frozen QKV and gate+up weights; cuBLAS `addmm_` LoRA with stateless 32-bit bijective-hash dropout (zero mask HBM traffic, zero `CUDAGeneratorImpl` capture state, checkpoint-persisted RNG sidecar); fused SwiGLU + down LoRA; in-place sub-layer `recompute_gu` MLP checkpointing.
+- **Chunked head CE & CPU metadata** (`halo/kernels/head_cross_entropy.py`, `halo/trainers/single_gpu_sft.py`, `halo/trainers/sft.py`, `halo/models/attention/backend_setup.py`): frozen-head chunked Triton CE, accuracy, and exact entropy with CPU-precomputed active-row compaction; strips redundant one-document varlen kwargs for dense FlashAttention-4.
+- **Two-tier adaptive GC, VRAM-budgeted CUDA Graphs, static-plan `AdamWBF16`** (`halo/models/gradient_checkpointing_plan.py`, `halo/callbacks/gradient_checkpointing_plan.py`, `halo/models/cuda_graph_backbone.py`, `halo/optimizers/adamw_bf16.py`, `halo/optimizers/stochastic_rounding.py`): plans full-GC / `recompute_gu` / uncheckpointed layers within 88% (<=96 GiB) / 90% (>=140 GiB) VRAM; captures backbone CUDA Graphs when activations stay <=10% VRAM on consecutive stable shapes (2-capture cap); defers clipping into static-plan fused bf16 `AdamWBF16`.
 
 ## Result
 
-Pending official 3-repeat full-12-point `compare.py run` sweep. Per competition rules, `result.*` in `competition/submission.yaml` is intentionally left empty on this preview-only branch (`final_review: false`). Raw 1-repeat preview artifacts on 1× NVIDIA B200 (`competition/relaxed_repeats.py preview run`) are saved under `competition/artifacts/opt-hf-sft/` (`preview3_wave2_4pt_report.txt` and `preview3_wave2_4pt_result.json`).
+Official 3-repeat `compare.py run` (100 steps, seed 42, base `4a6c0a60420262c1da8de11b32277a0d1bc1581b`, 1x B200): geometric mean **15134.6 -> 28987.9 tokens/s/GPU (1.9153x, +91.53%)** across 12/12 points outside noise; all 7 checks (`finite_loss`, `batch_digests`, `order`, `data`, `step1_loss`, `loss_band`, `loss_mean`) pass on every repeat (`504/504` updates).
+
+|Point|Base|Head|Peak GiB|
+|---|---:|---:|---:|
+|1k, b1|2938.2|23965.4|9.3/11.6|
+|1k, b32|27862.0|42336.3|42.0/110.5|
+|2k, b1|6121.5|30806.7|10.4/15.0|
+|2k, b32|27601.4|37719.9|75.8/151.0|
+|4k, b1|12031.6|33139.9|12.5/21.9|
+|4k, b16|26031.1|35524.7|75.8/151.0|
+|8k, b1|20236.8|31397.6|16.7/34.7|
+|8k, b8|23347.8|31673.7|75.8/148.6|
+|16k, b1|18367.4|26818.8|25.1/59.9|
+|16k, b4|19052.4|25482.3|75.8/151.0|
+|32k, b1|14003.0|19710.3|42.0/110.5|
+|32k, b2|14399.4|18933.7|75.8/151.0|
 
 ## How to reproduce
 
@@ -29,18 +40,21 @@ Pending official 3-repeat full-12-point `compare.py run` sweep. Per competition 
 python scripts/benchmarks/reference/compare.py measure qwen3-4b-sft-lora-1gpu --point 4096x1
 ```
 
-Requires 1× NVIDIA B200 GPU inside the public Halo Blackwell image (`public.ecr.aws/whitecircle/halo:blackwell-1.3.0`). Cold end-to-end runtime (`run.minutes`) will be measured if promoted to an official submission.
+Cold zero-cache runtime on 1x B200 (`public.ecr.aws/whitecircle/halo:blackwell-1.3.0`): 2 minutes.
+
+## Platforms used
+
+**Modal** (`space-1`, `public.ecr.aws/whitecircle/halo:blackwell-1.3.0`, volume `halo-runs`): all 1x B200 development, parity tests, profiling, cold `run.command` timing (2 min), CPU convention tests, and the official 3-repeat 12-point sweep (~8.95 B200-hours, ~$75.07 USD; `competition/artifacts/opt-hf-sft/official_3rep/modal_ledger.json`).
 
 ## What it builds on
 
-- `whitecircle/halo` competition branch at `4a6c0a60420262c1da8de11b32277a0d1bc1581b` (`AdamWBF16`, `halo.kernels.fused_glu`, `halo.models.gradient_checkpointing_plan`)
-- Triton, PyTorch, HuggingFace Transformers, PEFT, TRL, Accelerate, FlashAttention 4, Modal
+`whitecircle/halo` (`4a6c0a60420262c1da8de11b32277a0d1bc1581b`), Triton, PyTorch, Transformers, PEFT, TRL, Accelerate, FlashAttention 4, Modal.
 
 ## Limits
 
-Targets single-GPU dense bf16/fp16 LoRA SFT on Qwen3 dense decoder models; multi-GPU FSDP/DDP/TP/CP/PP and eval paths fall back to stock Halo. `BackboneCudaGraphRunner` supports stateless fast-LoRA dropout when activation memory is `<= 10%` of device VRAM on stable shapes (consecutive-shape warmup + 2-capture budget disables capture permanently on variable-shape runs) and skips capture when non-fast-LoRA `nn.Dropout`, `attention_dropout > 0`, checkpointed/`recompute_gu` layers, or activation footprints above 10% of device VRAM are present. Two-tier adaptive 1-GPU GC trades idle VRAM for lower recomputation (increasing peak memory relative to fully checkpointed baseline while staying within 88% on <=96 GiB GPUs / 90% on >=140 GiB GPUs).
+Single-GPU dense bf16/fp16 LoRA SFT on Qwen3 dense decoders; multi-GPU FSDP/DDP/TP/CP/PP and eval fall back to stock Halo. CUDA Graphs skip non-fast-LoRA `nn.Dropout`, `attention_dropout > 0`, checkpointed/`recompute_gu` layers, or activations >10% VRAM. Adaptive GC raises peak memory within 88% (<=96 GiB) / 90% (>=140 GiB) VRAM (<=151.0 GiB on 178.4 GiB B200).
 
 ## Acknowledgment
 
-- Rules read and accepted by: @Pranav-Karra-3301, 2026-12-06
-- Sensitive path modification (`halo/trainers/sft.py`, minimized via `halo/trainers/single_gpu_sft.py`) approved by: @Pranav-Karra-3301, 2026-12-09
+- Rules accepted: @Pranav-Karra-3301, 2026-12-06
+- Sensitive path (`halo/trainers/sft.py`) approved: @Pranav-Karra-3301, 2026-12-09
