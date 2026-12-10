@@ -36,7 +36,7 @@
     {
       "name": "official_3rep_sweep_leg1",
       "app_id": "ap-B9qGYje6zE25VrnPZnFlTB",
-      "description": "Official 3-repeat 12-point compare.py run leg 1: 52/52 max-batch probes + 2 warm-ups + 19/72 launches",
+      "description": "Official 3-repeat 12-point compare.py run leg 1: 26/26 max-batch probe launches (52 launch/recording JSON files) + 2 warm-ups + 19/72 measured launches",
       "b200_hours": 1.77,
       "usd": 14.85
     },
