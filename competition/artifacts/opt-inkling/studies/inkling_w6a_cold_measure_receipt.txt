@@ -1,0 +1,25 @@
+# Wave 6A (023238e9) Cold Zero-Cache Reproduce Command Receipt
+# Date: 2026-12-09
+# GPU: 1x NVIDIA B200 (183359 MiB, driver 620.70.06), Modal task ta-01M9DM9FZ4BZSGB9D1H1YQS80R
+# Image: public.ecr.aws/whitecircle/halo:blackwell-1.3.0
+# Base commit: 4a6c0a60420262c1da8de11b32277a0d1bc1581b
+# Head commit: 023238e97b572e68da21a6256ba07063e09f92bd
+# Command: python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1
+
+1. _padded_weight_cache step-2+ hit verification:
+   PADDED_WEIGHT_CACHE_CHECK=PASS (step1_ptr=47378992201728 == step2_ptr=47378992201728, w2_ptr=47379327746048, len=1)
+
+2. Cold zero-cache head run (023238e9, empty HF_HOME / HF_HUB_CACHE / HF_DATASETS_CACHE / TRITON_CACHE_DIR / TORCHINDUCTOR_CACHE_DIR / HALO_BENCHMARK_ROOT):
+   - Total cold wall time (HF model download + UltraChat 200k s4096 build + JIT compile + 25 steps): 128.94 s (2.15 min -> run.minutes: 2.2)
+   - Launch duration: 81.4 s | time_to_first_step_s: 67.17 s | time_to_window_s: 71.01 s
+   - Rate: 11,900.0 tokens/s/GPU | Peak allocated: 84.50 GiB (reserved: 90.47 GiB)
+   - step1_loss: 1.212529 | last_loss (step 25): 0.561993
+   - batch_digests_sha256: 979e095fce3753e625767aaad8a5210691398d2d988b078601aea163f21d0756
+   - data_sha256[4096]: 23bf9867b820d52e14d26c253c8aa59d031240f31ccdff0e8cfe6c70fcd667f0
+
+3. Base verification run (4a6c0a60, detached worktree reusing freshly downloaded cache/data):
+   - Total wall time: 81.71 s (1.36 min) | Launch duration: 79.4 s
+   - Rate: 3,798.1 tokens/s/GPU | Peak allocated: 66.69 GiB (reserved: 68.50 GiB)
+   - step1_loss: 1.212823 | last_loss (step 25): 0.562118
+   - batch_digests_sha256: 979e095fce3753e625767aaad8a5210691398d2d988b078601aea163f21d0756 (identical)
+   - data_sha256[4096]: 23bf9867b820d52e14d26c253c8aa59d031240f31ccdff0e8cfe6c70fcd667f0 (identical)
