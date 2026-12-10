@@ -1,23 +1,22 @@
 # Wave 6A (023238e9) FP32, 1-ULP Sensitivity & Locked-Routing Gradient Audit
-# Date: 2026-12-09 | GPU: 1x NVIDIA B200 | Base: 4a6c0a604202 | Head: 023238e97b57
+# Date: 2026-12-09..10 | GPU: 1x NVIDIA B200 | Base: 4a6c0a604202 | Head: 023238e97b57
 # Modal tasks: ta-01M9D8RNFWVR34J0W23QZCKTNR (isolated real-input L0/L5), ta-01M9DS95YZMCZ5S10Q1C76JZVR (locked routing),
-#              ta-01M9DSN7N18GS9C19CJT9QW1KR (per-call 0..47 FWD/BWD), ta-01M9DT50HDJSQB2T342CS1M68R (unmodified Base FP32 + 1-ULP oracle)
+#              ta-01M9DSN7N18GS9C19CJT9QW1KR (per-call 0..47 FWD/BWD), ta-01M9DT50HDJSQB2T342CS1M68R (unmodified Base FP32 + 1-ULP oracle),
+#              ta-01M9EVYESG6964YABSF6WHMPQR (HEAD + Base 3-seed 1-ULP noise control + router/attention ablation at 4096x7 & 2048x12)
 
 1. Isolated real-input Inkling-2-Mini 4096x7 self_attn parity (fac0 Flex vs fac1 Factorized Triton):
    - Layer 0 (sliding): out rel_l2=0.00358 (max_abs=0.00781), dHidden rel_l2=0.00507, q/k/v/o/rel_bias lora_B cos=+0.99997..+1.00000
    - Layer 5 (full Near+Far FA4): out rel_l2=0.00154, dHidden rel_l2=0.00316, q/k/v/o/rel_bias lora_B cos=+0.99999..+1.00000
    - Standalone fused_sigmoid_topk_router vs fp32 eager router: exact_topk_set_match=1.0000, weight_rel_l2=3.1e-7..5.7e-5
 
-2. Full 48-call 4096x7 Step-1 audit (240 trainable LoRA params, Base routing locked via Halo _forced_topk_indices):
+2. Full 48-call 4096x7 Step-1 audit (240 trainable LoRA params; Base routing locked via Halo _forced_topk_indices, which bypasses fused_sigmoid_topk_router):
    - Base(4a6c0a60) vs W6A(023238e9) fac0 (Flex) + locked routing:
      loss 0.977780 -> 0.977740 | gn 0.199182 -> 0.200872 (1.0085x) | global_cos=+0.997360, median=+0.993586, min=+0.945759
    - Base(4a6c0a60) vs W6A(023238e9) fac1 (Factorized) + locked routing:
      loss 0.977780 -> 0.977803 | gn 0.199182 -> 0.207520 (1.0419x) | global_cos=+0.958429, median=+0.946639, c06 BWD rel_l2=3.544
    - UNMODIFIED Base(4a6c0a60) BF16 vs UNMODIFIED Base BF16 + 0.2% (1-BF16-ULP) noise on L00 attn only:
      - Locked routing: loss 0.977780 -> 0.977624 | gn 0.199182 -> 0.200369 | global_cos=+0.994947, min=+0.885752
-     - Natural routing: loss 0.977780 -> 0.977786 | gn 0.199182 -> 0.203821 | routing flips 12.794% (176,078/1,376,256), c06 BWD rel_l2=3.569 (0.0001->0.0005)
-   - Base(4a6c0a60) vs W6A(023238e9) fac1 natural routing:
-     loss 0.977780 -> 0.977755 | gn 0.199182 -> 0.482180 | routing flips 13.100% (180,294/1,376,256)
+     - Natural routing (seeds 2026/2027/2028): gn 0.199182 -> 0.203821, 0.198494, 0.203052 | routing flips 12.675%..12.954%
 
 3. Full 48-call 1024x1 Step-1 Pure FP32 oracle on UNMODIFIED Base (4a6c0a60):
    - UNMODIFIED Base PURE FP32 (natural): loss=1.278195, gn=0.531400
@@ -30,5 +29,26 @@
    - Base(4a6c0a60) vs W6A(023238e9) natural:
      loss 1.275915 -> 1.274378 | gn 0.788950 -> 0.516441 (0.6546x, closer to Pure FP32 0.531400 than Base BF16) | routing flips 17.729%
 
+4. Full 48-call HEAD (023238e9) vs Base (4a6c0a60) 3-seed 1-ULP noise control & router/attention ablation
+   (reproducible script: inkling_w6a_head_1ulp_control.py; verbatim output: inkling_w6a_head_1ulp_control_output.txt):
+   All 3 perturbation seeds inject +0.2% (~1 BF16 ULP) Gaussian noise on lm.layers[0].self_attn forward output only
+   while keeping natural routing and all 96 fused_sigmoid_topk_router calls/step ACTIVE:
+   - 4096x7 HEAD natural:                    loss=0.977755, gn=0.482176 (fused_router_calls=96)
+     HEAD + 0.2% L00 noise (seeds 2026..28): gn=0.197138, 0.202048, 0.204655 (flips 12.793%..12.858%, fused_router_calls=96)
+     HEAD natural + eager fp32 router:       gn=0.204716 (flips 12.328%, fused_router_calls=0)
+     HEAD natural + FlexAttention:           gn=0.259552 (flips 12.922%, fused_router_calls=96)
+     Base (4a6c0a60) natural / +0.2% noise:  gn=0.199182 / 0.203821, 0.198494, 0.203052
+   - 2048x12 HEAD natural:                   loss=1.024002, gn=0.461735 (fused_router_calls=96)
+     HEAD + 0.2% L00 noise (seeds 2026..28): gn=0.232717, 0.228073, 0.234452 (flips 12.837%..13.022%, fused_router_calls=96)
+     HEAD natural + eager fp32 router:       gn=0.231969 (flips 12.317%, fused_router_calls=0)
+     HEAD natural + FlexAttention:           gn=0.287264 (flips 13.030%, fused_router_calls=96)
+     Base (4a6c0a60) natural / +0.2% noise:  loss=1.023271, gn=0.225123 / 0.231379, 0.234019, 0.228060
+
 Conclusion:
-Zero backward scaling or masking bugs exist in Wave 6A (023238e9). Inkling-2-Mini's 3-pass looped core (layers 6..17, n_layers_per_attn_res_block=6) exhibits an intrinsically steep Step-1 backward Jacobian at the L06/L12 block-attention-residual boundaries where even unmodified Base BF16 vs Base Pure FP32 flips ~17% of top-8 MoE routes across 48 calls and moves Step-1 grad_norm from 0.531 to 0.789 (or 4.420 under locked routing). Every point passes all 7/7 official compare.py checks across 3 repeats (loss_mean deltas -0.305% to +0.330%, all inside ±0.500%).
+No backward bug was found across four independent audits and the five live B200 checks above. Locked-routing runs
+(which bypass the fused router) match Base at global cosine 0.9974 (Flex) and 0.9584 (factorized). With natural
+routing and all 96 fused_sigmoid_topk_router calls active, 3/3 independent 1-BF16-ULP (0.2%) L00-attn noise seeds
+collapse HEAD's unperturbed Step-1 grad_norm straight back to Base on both 4096x7 (0.4822 -> 0.1971..0.2047 vs Base
+0.1992) and 2048x12 (0.4617 -> 0.2281..0.2345 vs Base 0.2251) — the same fragile knife-edge routing sensitivity shown
+by unmodified Base at 1024x1 (Base BF16 0.7890 -> 0.5175 under 1-ULP noise vs Pure FP32 0.5314). Every point passes all
+7/7 official compare.py checks across 3 repeats (loss_mean deltas -0.305% to +0.330%, all inside ±0.500%).

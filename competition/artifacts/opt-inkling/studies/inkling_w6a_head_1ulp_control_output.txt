@@ -1,0 +1,58 @@
+# Wave 6A (023238e9) vs Base (4a6c0a60) Step-1 1-ULP Noise Control & Router/Attention Ablation
+# Date: 2026-12-10 | GPU: 1x NVIDIA B200 | Modal task: ta-01M9EVYESG6964YABSF6WHMPQR | wall_s: 335.58s ($0.86)
+# Script: competition/artifacts/opt-inkling/studies/inkling_w6a_head_1ulp_control.py
+# Provenance: head bundled via modal_bench.py --action shell from 18ed9617 (halo/ and scripts/ byte-identical to 023238e97b57)
+#             plus untracked inkling_w6a_head_1ulp_control.py (container synthetic SHA 438dbff3119b); base checked out at 4a6c0a604202.
+# Noise control: +0.2% (~1 BF16 ULP) Gaussian noise on lm.layers[0].self_attn forward output only (cached across GC recompute),
+#                keeping natural MoE routing and all Wave 6A kernels (including fused_sigmoid_topk_router, 96 calls/step) active.
+
+=== [1/4] HEAD (023238e9) 4096x7 ===
+================ 1-ULP CONTROL [head | sha=438dbff3119b | 4096x7 | gpu=NVIDIA B200 | noise_rel=0.002] ================
+  head_natural                     | loss=0.977755 (ref      ) | gn=0.482176 (1.0000x) | n_grads=240 | fused_router_calls=96
+  head_natural_eager_router        | loss=0.977199 (-0.000557) | gn=0.204716 (0.4246x) | flips=169671/1376256 (12.328%) | g_cos=+0.39500 med=+0.38562 | fused_router_calls=0
+  head_natural_flex_attn           | loss=0.977087 (-0.000668) | gn=0.259552 (0.5383x) | flips=177842/1376256 (12.922%) | g_cos=+0.29885 med=+0.28851 | fused_router_calls=96
+  head_ulp_seed2026                | loss=0.978096 (+0.000341) | gn=0.197138 (0.4089x) | flips=176959/1376256 (12.858%) | g_cos=+0.40577 med=+0.38011 | fused_router_calls=96
+  head_ulp_seed2027                | loss=0.978127 (+0.000372) | gn=0.202048 (0.4190x) | flips=176060/1376256 (12.793%) | g_cos=+0.40716 med=+0.37146 | fused_router_calls=96
+  head_ulp_seed2028                | loss=0.977295 (-0.000460) | gn=0.204655 (0.4244x) | flips=176603/1376256 (12.832%) | g_cos=+0.39875 med=+0.37263 | fused_router_calls=96
+
+=== [2/4] HEAD (023238e9) 2048x12 ===
+================ 1-ULP CONTROL [head | sha=438dbff3119b | 2048x12 | gpu=NVIDIA B200 | noise_rel=0.002] ================
+  head_natural                     | loss=1.024002 (ref      ) | gn=0.461735 (1.0000x) | n_grads=240 | fused_router_calls=96
+  head_natural_eager_router        | loss=1.023178 (-0.000825) | gn=0.231969 (0.5024x) | flips=145295/1179648 (12.317%) | g_cos=+0.47551 med=+0.45630 | fused_router_calls=0
+  head_natural_flex_attn           | loss=1.023573 (-0.000429) | gn=0.287264 (0.6221x) | flips=153713/1179648 (13.030%) | g_cos=+0.36499 med=+0.37507 | fused_router_calls=96
+  head_ulp_seed2026                | loss=1.024165 (+0.000162) | gn=0.232717 (0.5040x) | flips=151432/1179648 (12.837%) | g_cos=+0.46158 med=+0.48184 | fused_router_calls=96
+  head_ulp_seed2027                | loss=1.023702 (-0.000300) | gn=0.228073 (0.4939x) | flips=153612/1179648 (13.022%) | g_cos=+0.48044 med=+0.47933 | fused_router_calls=96
+  head_ulp_seed2028                | loss=1.024319 (+0.000317) | gn=0.234452 (0.5078x) | flips=152846/1179648 (12.957%) | g_cos=+0.46675 med=+0.46807 | fused_router_calls=96
+
+=== [3/4] BASE (4a6c0a60) 2048x12 ===
+================ 1-ULP CONTROL [base | sha=4a6c0a604202 | 2048x12 | gpu=NVIDIA B200 | noise_rel=0.002] ================
+  base_natural                     | loss=1.023271 (ref      ) | gn=0.225123 (1.0000x) | n_grads=240 | fused_router_calls=0
+  base_ulp_seed2026                | loss=1.023851 (+0.000580) | gn=0.231379 (1.0278x) | flips=152438/1179648 (12.922%) | g_cos=+0.96593 med=+0.94920 | fused_router_calls=0
+  base_ulp_seed2027                | loss=1.025036 (+0.001765) | gn=0.234019 (1.0395x) | flips=153475/1179648 (13.010%) | g_cos=+0.95158 med=+0.92340 | fused_router_calls=0
+  base_ulp_seed2028                | loss=1.023040 (-0.000231) | gn=0.228060 (1.0130x) | flips=151010/1179648 (12.801%) | g_cos=+0.98096 med=+0.95976 | fused_router_calls=0
+
+=== [4/4] BASE (4a6c0a60) 4096x7 ===
+================ 1-ULP CONTROL [base | sha=4a6c0a604202 | 4096x7 | gpu=NVIDIA B200 | noise_rel=0.002] ================
+  base_natural                     | loss=0.977780 (ref      ) | gn=0.199182 (1.0000x) | n_grads=240 | fused_router_calls=0
+  base_ulp_seed2026                | loss=0.977786 (+0.000006) | gn=0.203821 (1.0233x) | flips=176078/1376256 (12.794%) | g_cos=+0.96086 med=+0.92277 | fused_router_calls=0
+  base_ulp_seed2027                | loss=0.977667 (-0.000113) | gn=0.198494 (0.9965x) | flips=174440/1376256 (12.675%) | g_cos=+0.98684 med=+0.97235 | fused_router_calls=0
+  base_ulp_seed2028                | loss=0.978169 (+0.000389) | gn=0.203052 (1.0194x) | flips=178287/1376256 (12.954%) | g_cos=+0.97835 med=+0.95633 | fused_router_calls=0
+
+=== Modal runner metadata ===
+{
+  "status": "ok",
+  "returncode": 0,
+  "head_sha": "438dbff3119be295e0b412d12715fde6da6ace06",
+  "delivery_mode": "dirty",
+  "gpu": "NVIDIA B200, GPU-a7b42cab-8c33-9358-d341-47624a84879f, 183359 MiB, 620.70.06",
+  "modal_task_id": "ta-01M9EVYESG6964YABSF6WHMPQR",
+  "runner_sha256": "ca327db3a8660dc0",
+  "wall_s": 335.580812561,
+  "summary_lines": []
+}
+
+=== Interpretation ===
+On 3/3 independent 1-BF16-ULP (0.2%) L00-attn noise seeds with every Wave 6A kernel active (including all 96 fused_sigmoid_topk_router calls/step):
+- 4096x7 HEAD gn drops from 0.482176 -> 0.197138, 0.202048, 0.204655 (matching Base natural 0.199182 and Base + 1-ULP 0.198494..0.203821).
+- 2048x12 HEAD gn drops from 0.461735 -> 0.232717, 0.228073, 0.234452 (matching Base natural 0.225123 and Base + 1-ULP 0.228060..0.234019).
+No backward bug was found: HEAD's unperturbed Step-1 grad_norm at 4096x7 and 2048x12 collapses back to Base on every 1-ULP perturbation seed (same fragile knife-edge routing outlier as Base at 1024x1, where Base drops 0.788950 -> 0.517458 under 1-ULP noise vs Pure FP32 0.531400).

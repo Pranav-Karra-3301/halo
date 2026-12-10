@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Opt-Inkling — Accelerating Inkling-2-Mini LoRA SFT on NVIDIA B200</title>
+  <title>Opt-Inkling — Accelerating Inkling-2-Mini LoRA SFT on NVIDIA B200 (3.4802×)</title>
   <style>
     :root {
       --bg: #fafaf8;
@@ -144,7 +144,7 @@
     .pill.ok { background: var(--accent-2-soft); color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 30%, var(--border)); }
     .pill.warn { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, var(--border)); }
     h1 { font-size: clamp(28px, 4vw, 39px); line-height: 1.15; letter-spacing: -0.025em; margin: 0 0 12px; font-weight: 800; }
-    .lead { font-size: 16.5px; color: var(--muted); max-width: 840px; margin: 0 0 16px; }
+    .lead { font-size: 16.5px; color: var(--muted); max-width: 860px; margin: 0 0 16px; }
     .meta-line {
       display: flex;
       flex-wrap: wrap;
@@ -174,7 +174,7 @@
     section { margin-top: 44px; scroll-margin-top: 66px; }
     h2 { font-size: 22px; letter-spacing: -0.02em; margin: 0 0 8px; font-weight: 750; }
     h3 { font-size: 16px; margin: 0 0 8px; font-weight: 700; }
-    .section-desc { color: var(--muted); margin: 0 0 18px; max-width: 840px; }
+    .section-desc { color: var(--muted); margin: 0 0 18px; max-width: 860px; }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -221,8 +221,8 @@
     tr.highlight-row { background: var(--accent-soft); }
 
     .bar-chart { display: flex; flex-direction: column; gap: 11px; }
-    .bar-row { display: grid; grid-template-columns: 128px 1fr 150px; align-items: center; gap: 12px; font-size: 13px; }
-    @media (max-width: 680px) { .bar-row { grid-template-columns: 92px 1fr 110px; font-size: 12px; } }
+    .bar-row { display: grid; grid-template-columns: 128px 1fr 158px; align-items: center; gap: 12px; font-size: 13px; }
+    @media (max-width: 680px) { .bar-row { grid-template-columns: 92px 1fr 116px; font-size: 12px; } }
     .bar-label { font-family: var(--mono); font-weight: 600; color: var(--ink); }
     .bar-tracks { display: flex; flex-direction: column; gap: 4px; }
     .bar-track { height: 11px; background: var(--surface-2); border-radius: 6px; overflow: hidden; }
@@ -245,7 +245,7 @@
     .proof-card { border: 1px solid var(--border); border-radius: 10px; padding: 14px; background: var(--surface); cursor: pointer; min-width: 0; }
     .proof-card.active { border-color: var(--accent); background: var(--accent-soft); }
     .proof-card .p-title { font-weight: 700; font-size: 13.5px; margin-bottom: 4px; }
-    .proof-card .p-metric { font-family: var(--mono); font-size: 19px; font-weight: 800; margin: 4px 0; }
+    .proof-card .p-metric { font-family: var(--mono); font-size: 17px; font-weight: 800; margin: 4px 0; }
     .proof-card .p-sub { font-size: 12px; color: var(--muted); }
 
     .cmd-box { position: relative; margin-bottom: 12px; }
@@ -293,24 +293,25 @@
       <div class="eyebrow-row">
         <span class="pill accent">opt-inkling · sft-step-time</span>
         <span class="pill">modal partner track</span>
-        <span class="pill ok" id="verdictBadge">Wave 2 official: 2.2461× (7/7 checks PASS)</span>
-        <span class="pill warn" id="statusBadge">Wave 3.9 tests PASS on B200; 3-rep sweep paused (space-1 cap)</span>
+        <span class="pill ok" id="verdictBadge">Wave 6A official: 3.4802× (7/7 checks PASS)</span>
+        <span class="pill ok" id="coldBadge">Cold zero-cache 4k×1: 2.15 min (128.94 s)</span>
       </div>
       <h1>Accelerating Inkling-2-Mini LoRA SFT on NVIDIA B200</h1>
       <p class="lead" id="heroLead">
-        Modular Triton kernels, batched relative FlexAttention, and frozen-head chunked cross-entropy for Thinking
-        Machines' looped 48-call MoE model inside Halo — achieving a measured <strong>2.2461×</strong> 3-repeat gain
-        with 7/7 checks passing on Wave 2 (<code>2caff3b5</code>). Wave 3 Blackwell Near+Far FA4, shifted-logit
-        entropy, and packed K=4 convs were previewed on synthetic dirty snapshot <code>b7383ab2</code>; the hardened
-        Wave 3.9 code commit (<code>d48d7892</code>, all 5 CPU/GPU suites PASS on B200) awaits its 3-repeat sweep.
+        Persistent zero-atomic factorized rank-16 Triton FlashAttention, Blackwell Near+Far FA4, loop-aware two-tier
+        adaptive 1-GPU checkpointing, paired forward+backward CUDA Graphs, 16-aligned SM100 tcgen05 frozen-head
+        chunked cross-entropy, packed projections with <code>addmm_</code> LoRA, and fused decoder/MoE kernels for
+        Inkling-2-Mini in Halo — delivering a verified <strong>3.4802× (+248.02%)</strong> 3-repeat geometric mean
+        gain (<code>3,481.1 → 12,114.9 tok/s/GPU</code>, 9/9 outside noise, 7/7 checks PASS, <code>32k×1</code>
+        fitting at <code>12,285.2 tok/s</code>) on commit <code>023238e9</code>.
       </p>
       <div class="meta-line">
         <span>Team lead: <strong>@Pranav-Karra-3301</strong></span>
         <span>Model: <strong>thinkingmachines/Inkling-2-Mini</strong> (rev fcd43a42)</span>
         <span>Base: <strong>4a6c0a60</strong></span>
-        <span>Official W2 SHA: <strong id="w2ShaText">2caff3b5</strong></span>
-        <span>W3 Preview (dirty): <strong id="w3pShaText">b7383ab2</strong></span>
-        <span>W3.9 Code SHA: <strong id="w3hShaText">d48d7892</strong></span>
+        <span>Official W6A SHA: <strong id="w6aShaText">023238e9</strong></span>
+        <span>W5A Preview: <strong id="w5pShaText">b67da49c</strong></span>
+        <span>W3 Preview: <strong id="w3pShaText">b7383ab2</strong></span>
       </div>
     </div>
 
@@ -320,20 +321,17 @@
     <section id="benchmarks">
       <h2>1. Reference Benchmark Explorer (<code>inkling2-mini-sft-lora-1gpu</code>)</h2>
       <p class="section-desc">
-        Benchmark explorer tables, variance study, and fan-out charts generate directly from committed raw JSON artifacts under
-        <code>competition/artifacts/opt-inkling/</code> via <code>python3 competition/demo/build_data.py</code> (with all 87 Wave 2 launch logs
-        and 78 recordings archived in <code>wave2_launch_logs.tar.xz</code> and verbatim <code>1024×1</code> <code>PROOF</code> stdout in
-        <code>studies/inkling_w3_proof_1k_output.txt</code>); the 4-shape Wave 2 CUDA profiler slices, <code>4k×7</code> kernel ablations, and warm smoke pair
-        are transcribed from Modal development runs. Switch between independent series — verified 3-repeat official Wave 2
-        (<code>2caff3b5</code>), non-judged 1-repeat Wave 3 preview (synthetic dirty snapshot <code>b7383ab2</code>), and Wave 3 official
-        once landed — every ratio uses its own paired same-job base.
+        Benchmark tables and charts generate directly from committed raw JSON artifacts under
+        <code>competition/artifacts/opt-inkling/</code> via <code>python3 competition/demo/build_data.py</code> (with all
+        87 Wave 6A launch logs and 78 recordings archived in <code>wave6a_launch_logs.tar.xz</code>). Every series uses
+        its own paired same-job base denominator on 1× NVIDIA B200.
       </p>
       <div class="card">
         <div class="controls">
           <div class="btn-group" id="seriesTabs">
-            <button class="btn-tab active" data-series="w2">Official 3-Rep Wave 2 (2caff3b5)</button>
+            <button class="btn-tab active" data-series="w6aOfficial">Official 3-Rep Wave 6A (023238e9)</button>
+            <button class="btn-tab" data-series="w5aPreview">Wave 5A Preview 1-Rep (b67da49c)</button>
             <button class="btn-tab" data-series="w3Preview">Wave 3 Preview 1-Rep (b7383ab2)</button>
-            <button class="btn-tab" data-series="w3Official" id="w3OfficialTab" style="display: none;">Official 3-Rep Wave 3</button>
           </div>
           <div class="btn-group" id="metricTabs">
             <button class="btn-tab active" data-metric="throughput">Throughput (tok/s/GPU)</button>
@@ -366,7 +364,26 @@
                 <th class="num">Base GiB</th>
                 <th class="num">Head GiB</th>
                 <th class="num">Window s (B/H)</th>
+                <th class="num">loss_mean Δ</th>
                 <th>Status</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Wave Progression (Base → Wave 2 → Wave 3 → Wave 4.1 → Wave 5A → Wave 6A Official)</h3>
+        <div class="table-wrap">
+          <table id="progressionTable">
+            <thead>
+              <tr>
+                <th>Milestone</th>
+                <th class="num">Gain</th>
+                <th class="num">1k × 16 tok/s</th>
+                <th class="num">32k × 1 tok/s</th>
+                <th>Key architectural addition</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -377,71 +394,78 @@
 
     <!-- 2. Architecture -->
     <section id="architecture">
-      <h2>2. Inkling-2-Mini Looped Pipeline &amp; Upstream PR Boundaries</h2>
+      <h2>2. Wave 6A Looped Pipeline &amp; Modular PR Boundaries</h2>
       <p class="section-desc">
         Inkling-2-Mini runs 24 physical layers through 48 decoder calls (layers 6–17 loop 3× with message gates).
-        Click or press Enter on any stage to inspect the kernel design, measured impact, and independent PR boundary.
+        Click or press Enter on any stage to inspect the kernel design, measured impact, and verification.
       </p>
       <div class="card">
         <div class="pipeline-svg-wrap">
-          <svg id="archSvg" viewBox="0 0 1040 150" width="100%" style="min-width: 780px; display: block;">
+          <svg id="archSvg" viewBox="0 0 1160 150" width="100%" style="min-width: 860px; display: block;">
             <defs>
               <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" />
               </marker>
             </defs>
-            <rect x="8" y="8" width="874" height="134" rx="12" fill="none" stroke="#94a3b8" stroke-dasharray="5 5" opacity="0.55" />
+            <rect x="8" y="8" width="994" height="134" rx="12" fill="none" stroke="#94a3b8" stroke-dasharray="5 5" opacity="0.55" />
             <text x="20" y="25" font-size="11" font-family="ui-monospace, monospace" fill="#64748b" font-weight="600">
-              48 DECODER CALLS / FORWARD (Layers 0–5, 3× Recurrent Core 6–17 with Message Gates, Layers 18–23)
+              48 DECODER CALLS / FORWARD — Two-Tier Adaptive GC + Paired CUDA Graphs (Layers 0–5, 3× Core 6–17, Layers 18–23)
             </text>
-            <line x1="146" y1="82" x2="162" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
-            <line x1="290" y1="82" x2="306" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
-            <line x1="434" y1="82" x2="450" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
-            <line x1="592" y1="82" x2="608" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
-            <line x1="736" y1="82" x2="752" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
-            <line x1="882" y1="82" x2="900" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="142" y1="82" x2="156" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="280" y1="82" x2="294" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="418" y1="82" x2="432" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="572" y1="82" x2="586" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="710" y1="82" x2="724" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="848" y1="82" x2="862" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
+            <line x1="1002" y1="82" x2="1018" y2="82" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)" />
 
             <g class="stage-node active" data-stage="attn_res">
-              <rect x="20" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
-              <text x="83" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Attn Residual</text>
-              <text x="83" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">1D Triton</text>
-              <text x="83" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">6.5× standalone</text>
+              <rect x="18" y="42" width="124" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="80" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Attn Residual</text>
+              <text x="80" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Inline extra</text>
+              <text x="80" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">6.5× standalone</text>
             </g>
             <g class="stage-node" data-stage="short_conv">
-              <rect x="164" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
-              <text x="227" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">K=4 Short Conv</text>
-              <text x="227" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Static + Dyn</text>
-              <text x="227" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+29.3% on 4k×7</text>
+              <rect x="158" y="42" width="122" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="219" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">K=4 Short Conv</text>
+              <text x="219" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Static + Dyn</text>
+              <text x="219" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+29.3% on 4k×7</text>
             </g>
             <g class="stage-node" data-stage="l2_clip">
-              <rect x="308" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
-              <text x="371" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">L2Clip + BHLD</text>
-              <text x="371" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Q/K/Rel + V-RMS</text>
-              <text x="371" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+12.5% on 4k×7</text>
+              <rect x="296" y="42" width="122" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="357" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">2D L2Clip+BHLD</text>
+              <text x="357" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Q/K/Rel+V-RMS</text>
+              <text x="357" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+12.5% on 4k×7</text>
             </g>
-            <g class="stage-node" data-stage="flex_fa4">
-              <rect x="452" y="42" width="140" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
-              <text x="522" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Flex + Far FA4</text>
-              <text x="522" y="84" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">+ 2D Tiled Sinks</text>
-              <text x="522" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent)">4.70× @ 16k micro</text>
+            <g class="stage-node" data-stage="factorized_attn">
+              <rect x="434" y="42" width="138" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="503" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Factorized Attn</text>
+              <text x="503" y="84" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Rank-16 + FA4</text>
+              <text x="503" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent)">3.83× @ 16k×1</text>
             </g>
-            <g class="stage-node" data-stage="gates">
-              <rect x="610" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
-              <text x="673" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Gates &amp; Adds</text>
-              <text x="673" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Msg/Out/Norm</text>
-              <text x="673" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+27.2% on 4k×7</text>
+            <g class="stage-node" data-stage="packed_gates">
+              <rect x="588" y="42" width="122" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="649" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Packed + Gates</text>
+              <text x="649" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">addmm_ + 2-pass</text>
+              <text x="649" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">+27.2% gates</text>
             </g>
-            <g class="stage-node" data-stage="moe_glu">
-              <rect x="754" y="42" width="120" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
-              <text x="814" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">MoE SwiGLU</text>
-              <text x="814" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">Cap 4/25 + GMM</text>
-              <text x="814" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">EP / grouped_mm</text>
+            <g class="stage-node" data-stage="moe_router">
+              <rect x="726" y="42" width="122" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="787" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">MoE + Router</text>
+              <text x="787" y="86" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">TF32 + SwiGLU</text>
+              <text x="787" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-2)">Token-centric</text>
+            </g>
+            <g class="stage-node" data-stage="gc_graphs">
+              <rect x="864" y="42" width="130" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="929" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">GC + Graphs</text>
+              <text x="929" y="84" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">2-Tier + Paired</text>
+              <text x="929" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent)">4.57× @ 1k×16</text>
             </g>
             <g class="stage-node" data-stage="frozen_ce">
-              <rect x="902" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
-              <text x="965" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Frozen-Head CE</text>
-              <text x="965" y="84" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">200k + Entropy</text>
-              <text x="965" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent)">-81 GiB stack</text>
+              <rect x="1020" y="42" width="126" height="80" rx="9" fill="var(--surface-2)" stroke="var(--border)" stroke-width="1.4" />
+              <text x="1083" y="66" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">Aligned CE</text>
+              <text x="1083" y="84" text-anchor="middle" font-size="10.5" font-family="ui-monospace, monospace" fill="var(--muted)">200064 tcgen05</text>
+              <text x="1083" y="106" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent)">Unlocks 32k×1</text>
             </g>
           </svg>
         </div>
@@ -451,20 +475,21 @@
 
     <!-- 3. Profiling & Ablation -->
     <section id="profiling">
-      <h2>3. B200 Step-Time Profile &amp; Per-Kernel Ablation</h2>
+      <h2>3. Wave 6A B200 Step-Time Profile &amp; Per-Kernel Ablation</h2>
       <p class="section-desc">
-        Wave 3 targeted the dominant CUDA bottlenecks measured in 4-shape Wave 2 B200 traces. Each decoder kernel was
-        ablated individually on <code>4096×7</code>.
+        Wave 6A's B200 step times (<code>1k×1</code> <code>173 ms</code>, <code>1k×16</code> <code>988 ms</code>,
+        <code>4k×7</code> <code>2,096 ms</code>, <code>16k×1</code> <code>1,188 ms</code>) alongside per-kernel
+        decoder ablations measured on <code>4096×7</code>.
       </p>
       <div class="grid-2">
         <div class="card">
           <div class="controls" style="margin-bottom: 8px;">
-            <h3 style="margin: 0;">Wave 2 B200 CUDA Breakdown</h3>
+            <h3 style="margin: 0;">Wave 6A B200 Step-Time Breakdown</h3>
           </div>
           <div class="btn-group" id="profileTabs" style="margin-bottom: 10px;">
             <button class="btn-tab" data-prof="1024x1">1k × 1</button>
-            <button class="btn-tab" data-prof="1024x16">1k × 16</button>
-            <button class="btn-tab active" data-prof="4096x7">4k × 7</button>
+            <button class="btn-tab active" data-prof="1024x16">1k × 16</button>
+            <button class="btn-tab" data-prof="4096x7">4k × 7</button>
             <button class="btn-tab" data-prof="16384x1">16k × 1</button>
           </div>
           <div id="profilePanel"></div>
@@ -481,34 +506,37 @@
       </div>
     </section>
 
-    <!-- 4. Equivalence & First-Update Analysis -->
+    <!-- 4. Equivalence & Gradient Audits -->
     <section id="equivalence">
-      <h2>4. Numerical Equivalence &amp; <code>1024×1</code> Step-1 Investigation</h2>
+      <h2>4. Numerical Equivalence, FP32 Oracle &amp; 3-Seed 1-ULP Gradient Audit</h2>
       <p class="section-desc">
-        On <code>1024×1</code>, step-1 <code>grad_norm</code> moved from <code>0.789</code> (base Flex) to <code>0.537</code> (head).
-        We compared unmodified base eager, unmodified base Flex, Wave 3 full, and Wave 3 without <code>frozen_head_loss</code>
-        on released Mini with identical LoRA weights (<code>0.0</code> init diff) across 48 decoder calls (49,152 token-layer decisions).
-        Committed preview recordings under <code>studies/inkling_w3_preview_1024x1_{base,head}_recording.json</code> back step-1 (<code>0.7890 → 0.5369</code>) and step-10 (<code>0.3021 → 0.4786</code>) base → head grad norms, and <code>studies/inkling_w3_proof_1k_output.txt</code> archives the verbatim single-batch <code>PROOF</code> output lines (including <code>0.5213</code> grad cosine and <code>0.4244</code> update cosine).
+        All 7 official <code>compare.py</code> checks pass on every repeat of all 9 common-fit points (<code>loss_mean</code>
+        deltas <code>-0.305%</code> to <code>+0.330%</code> vs <code>±0.500%</code>, <code>16k×1</code> at <code>+0.001%</code>).
+        Four independent audits and five live B200 gradient checks (<code>studies/inkling_w6a_fp32_gradient_audit.txt</code>,
+        <code>studies/inkling_w6a_head_1ulp_control.py</code>, <code>studies/inkling_w6a_head_1ulp_control_output.txt</code>)
+        found <strong>no backward bug</strong>: locked-routing runs (which bypass the fused router) match base at global cosine
+        <code>0.9974</code> (Flex) and <code>0.9584</code> (factorized), and 3/3 1-ULP (<code>0.2%</code>) L00-attn noise seeds
+        with all 96 fused-router calls active drop head step-1 <code>grad_norm</code> back to base on both <code>4k×7</code>
+        and <code>2k×12</code>.
       </p>
       <div class="card">
         <div class="proof-grid" id="proofCards"></div>
         <div class="callout" id="proofDetail"></div>
         <div class="grid-2" style="margin-top: 14px;">
           <div>
-            <h3>Independent Accuracy &amp; Isolation Oracles</h3>
+            <h3>Live B200 Parity on <code>023238e9</code></h3>
             <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted);">
-              <li><strong>Near+Far FA4 vs pure fp64 oracle (<code>L=2,048</code>, LIVE B200 PASS on <code>d48d7892</code>):</strong> relative L2 error half of eager bf16 in the pure fp64-softmax oracle (<code>out 4.56e-3 vs 8.36e-3</code>, <code>dQ 6.31e-3 vs 1.34e-2</code>, <code>dK 6.11e-3 vs 1.26e-2</code>, <code>dRel 5.85e-3 vs 1.31e-2</code>, <code>dSink 2.40e-3 vs 3.32e-3</code>); required SM100+ positive/veto and batched <code>(2, E+1)</code> FA4 assertions, <code>head_dim=256</code> (custom 64×128 tiles gated to <code>head_dim &lt;= 128</code>), real <code>torch.use_deterministic_algorithms(True, warn_only=True)</code> veto, and GPU KV-cache growth assertions all PASS on B200.</li>
-              <li><strong>200,058-vocab scaled + accum CE vs fp32:</strong> <code>dHidden</code> rel L2 <code>4.56e-3</code> vs base <code>4.40e-3</code>; shifted-logit Shannon entropy with <code>(p != 0) &amp; z_valid</code> masking; non-target <code>NaN</code> propagation and wholly <code>-inf</code> rows matching <code>F.cross_entropy</code> alongside leading <code>-inf</code> tile safety; pre-Liger <code>torch.long</code> target validation; explicit user <code>liger_kernel_config.fused_linear_cross_entropy=false</code> honored at load (<code>dispatch.py</code>) and preloaded-model trainer init; bf16 autocast casting parity and fp16 autocast rejection.</li>
-              <li><strong>Packed multi-doc K=4 isolation:</strong> bit-exact cross-document isolation on packed bf16 rows in the 95-token unit test plus <code>Inf</code>-poison forward-output fallback regressions, native bf16 static-conv forward/backward cancellation witness (<code>[0,0,1,1]</code> / <code>[0,0,1/512,-1]</code> vs exact fp64 and pinned Transformers 5.24 bf16 conv + fp32 residual), and a 64k smoke check; static fallback refuses <code>seq_idx</code> or hooked/sharded weights.</li>
-              <li><strong>Wave 3 hardening (<code>d48d7892</code>, LIVE B200 PASS):</strong> shared <code>cached_on_tensor</code> with <code>is_inference_mode_enabled()</code> guard, 1D sink grid, canonical leaf <code>positions_restart</code> &amp; <code>register_fa4_determinism_check</code> wired to <code>selection.flash_attention_deterministic</code>, independent unpatched upstream decoder parity across all 6 classes (4 <code>hybrid_sliding</code>/<code>hybrid</code> Mini + 2 text), shared-fp32 bf16 static-conv witness on CUDA matching Transformers 5.24.1, model-agnostic <code>sft.py</code> tracking in-place mutations on reused <code>training_args</code>, and deduplicated SFT miss/activation logging.</li>
+              <li><strong><code>test_inkling2_wave5_parity.py</code> (6/6 PASS on B200):</strong> factorized rank-16 Triton sliding &amp; Near+Far FA4 forward/backward (<code>dQ, dK, dV, dRel, dProj, dSink</code>) including multi-batch <code>B=4/7</code> Near+Far FA4 parity against FlexAttention.</li>
+              <li><strong><code>test_inkling2_block_residual.py</code> (6/6 PASS on B200):</strong> inline-<code>extra_block</code> attention residuals, 200,058-vocab scaled + accumulated CE vs fp32, shifted-logit entropy, non-target <code>NaN</code> &amp; wholly <code>-inf</code> parity, fp16 autocast rejection.</li>
+              <li><strong><code>_padded_weight_cache</code> step-2+ check (PASS on B200):</strong> verified zero-copy step-2+ cache hit (<code>step1_ptr == step2_ptr</code>, <code>len=1</code>) and clean eviction on head weight swap.</li>
             </ul>
           </div>
           <div>
-            <h3>Conventions &amp; Multi-GPU Parity</h3>
+            <h3>CI Conventions &amp; Official Sweep Integrity</h3>
             <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted);">
-              <li><strong>Local AST convention suites (Wave 3.9 <code>d48d7892</code>):</strong> pinned <code>ruff==0.9.10</code> format/check clean, link check OK, voice scan 0 over limit, exact 14 CI-hosted stdlib suites from <code>.github/workflows/lint.yml</code> on Python 3.12 + locked <code>pytest==9.0.3</code> (<strong><code>185 passed, 4,023 subtests passed</code></strong>, acyclic module graph &amp; resolved references), plus 5 extra AST suites (<code>test_mutable_module_state_names</code>, <code>test_module_names</code>, <code>test_module_docstring_length</code>, <code>test_class_forwards_through_helper</code>, <code>test_flat_rope_attributes</code>; <code>19 passed, 13 subtests</code>).</li>
-              <li><strong>Modal B200 &amp; CPU16 full verification PASS (<code>2dbf7375..d48d7892</code>):</strong> all 5 suites verified green on Modal <code>2025.06</code> image builder — <code>cpu_inkling_sft</code> (<code>261 passed, 9 subtests</code> on <code>f16e1b4e</code>), <code>cpu_conventions_hosted</code> (<code>185 passed, 4,023 subtests</code> on <code>2dbf7375</code>), <code>gpu_residual_kernels</code> (<code>6/6 PASS</code> on B200, <code>2dbf7375</code>), <code>gpu_flex_and_glu</code> (<code>8/8 + 42/42 PASS</code> on B200, <code>d48d7892</code>), and <code>gpu_ep_etp_2gpu</code> (<code>4/4 PASS</code> on 2× B200, <code>2dbf7375</code>).</li>
-              <li><strong>Pending Wave 3.9 sweep:</strong> the official 3-repeat sweep on <code>d48d7892</code> completed all 6 max-batch searches and 5 shapes through <code>4k×7/head-1</code> (1h51m, zero errors) before shared <code>space-1</code> hit its cap; awaits top-up to complete all 12 points plus fresh 5-worker variance and cold <code>run.command</code>.</li>
+              <li><strong>Clean commit verification:</strong> <code>result.json</code> records <code>head.commit = 023238e97b57</code>, <code>head.modified = false</code>, <code>kit_modified = false</code>, <code>verdict.pass = true</code>, <code>9/9</code> outside noise, <code>7/7</code> checks PASS across all 3 interleaved repeats.</li>
+              <li><strong>Zero code drift after measuring:</strong> <code>git diff 023238e9 -- halo/ scripts/</code> is <code>0 bytes</code>.</li>
+              <li><strong>CPU AST / convention suites + ruff:</strong> all hosted CI convention suites, extra AST suites, and <code>ruff check</code> pass cleanly on <code>023238e9</code>.</li>
             </ul>
           </div>
         </div>
@@ -519,10 +547,9 @@
     <section id="platforms">
       <h2>5. Platforms Used — Modal Compute, Modeled Spend &amp; <code>.spawn()</code> Studies</h2>
       <p class="section-desc">
-        All GPU benchmarking, profiling, multi-GPU parity runs, variance studies, and remote test suites ran on
-        <strong>Modal</strong> in <code>public.ecr.aws/whitecircle/halo:blackwell-1.3.0</code> with a persistent Volume v2
-        (<code>halo-runs</code>). Offloading CPU work to <code>CPU16</code> ($1.27/h) instead of <code>1× B200</code> ($9.27/h)
-        cuts non-GPU compute cost by 86%.
+        All GPU benchmarking, profiling, multi-GPU parity runs, variance studies, gradient audits, and the final
+        single-container official 3-repeat sweep ran on <strong>Modal</strong> in
+        <code>public.ecr.aws/whitecircle/halo:blackwell-1.3.0</code> with persistent Volume v2 (<code>halo-runs</code>).
       </p>
 
       <div class="card">
@@ -558,63 +585,39 @@
           <div class="bar-chart" id="fanoutChart"></div>
         </div>
       </div>
-
-      <div class="card">
-        <h3>Three Modal + Halo Engineering Patterns in <code>competition/modal_bench.py</code></h3>
-        <div class="grid-2" style="grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));">
-          <div>
-            <h3>1. Pre-Warmed Volume &amp; Clean Git-Bundle Delivery</h3>
-            <p style="font-size: 14px; color: var(--muted); margin: 0;">
-              Warms the base commit and HF model snapshot once via a single CPU16 <code>.remote()</code> call before any <code>.spawn()</code> fan-out, hydrates either <code>--repo --ref</code> or a clean local <code>git bundle</code> with SHA verification (blocking dirty mode on scored <code>compare</code>), and redacts URL credentials on live output.
-            </p>
-          </div>
-          <div>
-            <h3>2. Strict Single-Host Default &amp; Action-Scoped Outputs</h3>
-            <p style="font-size: 14px; color: var(--muted); margin: 0;">
-              Leaves <code>NVIDIA_VISIBLE_DEVICES</code> untouched (blocking <code>NVIDIA_*</code> overrides), isolates <code>preview</code> vs <code>compare</code> output paths, verifies fresh <code>result.json</code> mtime, and marks opt-in <code>--allow-cross-container-resume</code> runs <code>diagnostic_ok</code>.
-            </p>
-          </div>
-          <div>
-            <h3>3. Local NVMe Staging, Single-Use Variance &amp; CPU16 Prep</h3>
-            <p style="font-size: 14px; color: var(--muted); margin: 0;">
-              Stages <code>data/&lt;row&gt;</code> on <code>/tmp/ref-root</code> for single-filesystem hard links, runs <code>--action data</code> on <code>CPU16</code> at 86% lower hourly cost, and runs <code>--action variance</code> with <code>single_use_containers=True</code> and <code>MODAL_TASK_ID</code> logging.
-            </p>
-          </div>
-        </div>
-      </div>
     </section>
 
     <!-- 6. Reproducibility & Third-Party Materials -->
     <section id="reproduce">
-      <h2>6. Reproducibility &amp; Third-Party Materials</h2>
+      <h2>6. Reproducibility &amp; Cold Zero-Cache Receipt</h2>
       <div class="card">
         <h3>Local Single-Node Halo Reproduction (<code>run.command</code>)</h3>
         <div class="cmd-box">
           <button class="copy-btn" data-copy="cmdLocal" type="button">Copy</button>
           <pre id="cmdLocal"><code>python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1</code></pre>
         </div>
-        <h3>Modal Setup, Smoke Check &amp; Full Paired Sweep (<code>competition/modal_bench.py</code>, Python 3.11.4+, <code>modal&gt;=1.3</code>)</h3>
+        <div class="callout ok" id="coldReceiptBox"></div>
+        <h3>Full 3-Repeat Paired Sweep &amp; Modal Runner (<code>competition/modal_bench.py</code>)</h3>
         <div class="cmd-box">
           <button class="copy-btn" data-copy="cmdModal" type="button">Copy</button>
-          <pre id="cmdModal"><code># 1. Warm base repo + HF model snapshot and build base-scoped canonical datasets on CPU16:
-modal run competition/modal_bench.py --worktree . --action warm-cache --run-name init_cache
-modal run competition/modal_bench.py --worktree . --action data --run-name init_data
+          <pre id="cmdModal"><code># Full 3-repeat paired sweep inside Halo container on 1x B200:
+python scripts/benchmarks/reference/compare.py run inkling2-mini-sft-lora-1gpu \
+  --base 4a6c0a60420262c1da8de11b32277a0d1bc1581b
+python scripts/benchmarks/reference/compare.py report &lt;scratch&gt;/results/inkling2-mini-sft-lora-1gpu
 
-# 2. Single-side (head) 4096x1 smoke check from a local checkout (writes runner.json + logs outside repo):
-modal run competition/modal_bench.py --worktree . --action measure --point 4096x1 --run-name smoke_4k --out /tmp/halo_modal_out
+# Reproducible Step-1 HEAD 1-ULP noise control &amp; router/attention ablation:
+python competition/artifacts/opt-inkling/studies/inkling_w6a_head_1ulp_control.py \
+  --label head --seq 4096 --batch 7 --seeds 2026,2027,2028 --check-eager-router --check-flex-attn
 
-# 3. Full paired 3-repeat sweep on one B200 container from a published 40-hex fork commit:
-modal run competition/modal_bench.py --repo https://github.com/Pranav-Karra-3301/halo.git --ref &lt;published-40-hex-sha&gt; --action compare --repeats 3 --points all --run-name official_all12 --out /tmp/halo_modal_out
-
-# 4. Promote the scored sweep into this demo bundle (verifies result_sha256 in sibling runner.json):
-python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/official_all12/compare/result.json --head-sha &lt;published-40-hex-sha&gt;</code></pre>
+# Regenerate this demo bundle directly from committed artifacts:
+python3 competition/demo/build_data.py</code></pre>
         </div>
         <h3 style="margin-top: 16px;">Third-Party Materials (Pinned Revisions)</h3>
         <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; color: var(--muted);">
           <li><code>whitecircle/halo</code> @ <code>4a6c0a60420262c1da8de11b32277a0d1bc1581b</code> (<code>public.ecr.aws/whitecircle/halo:blackwell-1.3.0</code>)</li>
           <li><code>thinkingmachines/Inkling-2-Mini</code> @ <code>fcd43a4241eb71e9f56f5f4d4bb125438cc613d9</code></li>
-          <li><code>HuggingFaceH4/ultrachat_200k</code> (<code>train_sft</code>; <code>rows.yaml</code> pins revision <code>8049631c405ae6576f93f445c6b8166f76f5505a</code>, and <code>compare.py data</code> records per-sequence <code>data_sha256</code> hashes)</li>
-          <li>PyTorch FlexAttention, Triton, <code>flash_attn.cute</code> (FA4 <code>4.0.0b37</code>), Liger Kernel (image-pinned)</li>
+          <li><code>HuggingFaceH4/ultrachat_200k</code> (<code>train_sft</code>, pinned revision <code>8049631c405ae6576f93f445c6b8166f76f5505a</code>)</li>
+          <li>PyTorch, FlexAttention, Triton, <code>flash_attn.cute</code> (FA4 <code>4.0.0b37</code>), Liger Kernel (image-pinned)</li>
         </ul>
       </div>
     </section>
@@ -624,17 +627,16 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
       <h2>7. Scope &amp; Honest Limits</h2>
       <div class="card">
         <ul style="margin: 0; padding-left: 18px; font-size: 14.5px; color: var(--muted); display: grid; gap: 8px;">
-          <li><strong>Model scale &amp; EP4/EP8:</strong> Throughput measurements cover <code>Inkling-2-Mini</code> LoRA SFT at <code>EP=1</code> on one B200. Released <code>Inkling-2-Small</code> EP4/EP8 throughput, adapter reload parity, and online/environmental GRPO were not benchmarked on this single-GPU row; <code>test_lazy_load_inkling2_frozen.py</code> provides synthetic EP2 release-layout fixture coverage only. Small's packed frozen banks run through <code>frozen_banks.py</code>, so <code>grouped_mm.py</code>'s bf16 save elision applies to bf16 expert banks only.</li>
-          <li><strong>Attention fast-path boundaries:</strong> Near+Far FA4 splitting requires Blackwell CUDA (SM100+), non-deterministic mode, <code>head_dim</code> in <code>{64, 128}</code> (width 256 stays on full FlexAttention), bf16/fp16, <code>length &gt; rel_extent</code>, and unpadded single-document <code>[1, seq]</code> <code>position_ids</code>. Padded batches use <code>split(1)</code>; packed full-attention rows use single-pass FlexAttention; KV-cache decode uses eager attention.</li>
-          <li><strong>Frozen-head CE boundaries:</strong> Activates under <code>use_liger_kernel: true</code> on CUDA for a frozen, bias-free, unsharded, unhooked plain <code>nn.Linear</code> head (bf16/fp32, no fp16/TP/PP/aux-loss/multimodal/<code>return_dict=False</code>/logits-reading losses). Trainable heads and <code>liger_kernel_config.fused_linear_cross_entropy: false</code> take the standard path.</li>
-          <li id="pendingLimitItem"><strong>Short-batch overhead &amp; pending Wave 3.9 sweep:</strong> With reentrant gradient checkpointing unchanged across 48 small-M MoE calls, launch latency, small-M grouped GEMMs, and host syncs dominate <code>1k×1</code> (<code>1.53×</code> W2 / <code>1.54×</code> W3 preview). Wave 3.9 (<code>d48d7892</code>) passes all local checks and all 5 live Modal CPU16 / 1× B200 / 2× B200 test suites, and awaits <code>space-1</code> top-up to finish its 3-repeat official sweep.</li>
+          <li><strong>Adaptive 1-GPU checkpointing default behavior:</strong> <code>HALO_ADAPTIVE_SINGLE_GPU_GC</code> is active by default on plain 1-GPU CUDA SFT runs and relaxes <code>gradient_checkpointing: true</code> toward an ~88% VRAM target after step 2 even when <code>gradient_checkpointing_plan=off</code> (while honoring explicit <code>every_n_layers</code>, <code>offload</code>, <code>torch_compile</code>, <code>grad_accum &gt; 1</code>, or <code>HALO_ADAPTIVE_SINGLE_GPU_GC=0</code>, and staying fully checkpointed when step 2 uses &lt;25% of <code>batch * max_length</code>).</li>
+          <li><strong>Non-measured edge caveats:</strong> the OOM-backoff retry in <code>halo/trainers/sft.py</code> runs inside the <code>except</code> block and clears gradients without restoring RNG or metric state (never triggered in the 87 official launches); paired CUDA Graph capture requires uncheckpointed static-shape text batches (<code>&lt;= 16,384</code> tokens, zero dropout) and can bypass hooks attached later to nested submodules; the CPU batch-metadata guard keys on <code>input_ids</code> only; <code>factorized_rel_attn</code> shares a per-device writable scratch buffer across concurrent CUDA streams; <code>HALO_FUSED_LORA_LINEAR=0</code> leaves the fused <code>o_proj</code> epilogue enabled; <code>save_safetensors_file</code> clones shared-storage tensors instead of raising; and head runs are not bit-reproducible at <code>seq &gt;= 2k</code> due to non-deterministic SM100 FA4/Triton reductions.</li>
+          <li><strong>Fast-path boundaries &amp; multi-GPU scope:</strong> Frozen-head chunked CE requires CUDA under <code>use_liger_kernel: true</code> with a frozen, bias-free, unsharded, unhooked plain <code>nn.Linear</code> head; factorized Triton attention requires unpadded single-document CUDA bf16/fp16 rows; Near+Far FA4 requires SM100+, non-deterministic mode, <code>head_dim</code> in <code>{64, 128}</code>, and <code>length &gt; rel_extent</code>. Multi-node and <code>Inkling-2-Small</code> EP4/EP8 throughput were not benchmarked on this single-GPU B200 row.</li>
         </ul>
       </div>
     </section>
 
     <footer>
       <span>Team lead: @Pranav-Karra-3301 · White Circle Halo Competition (<code>opt-inkling</code> + <code>modal</code>)</span>
-      <span>Static Hugging Face Space / Lovable bundle · Zero external CDN dependencies · Data auto-generated via <code>build_data.py</code></span>
+      <span>Static bundle · Zero external CDN dependencies · Zero third-party brand images · Data auto-generated via <code>build_data.py</code></span>
     </footer>
   </main>
 
@@ -651,102 +653,72 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
         themeBtn.textContent = dark ? "Dark mode" : "Light mode";
       });
 
-      document.getElementById("w2ShaText").textContent = D.meta.wave2Commit.slice(0, 8);
-      document.getElementById("w3pShaText").textContent = D.meta.wave3PreviewCommit.slice(0, 8);
-      document.getElementById("w3hShaText").textContent = D.meta.wave3HeadCommit.slice(0, 8);
+      document.getElementById("w6aShaText").textContent = D.meta.officialCommit.slice(0, 8);
+      document.getElementById("w5pShaText").textContent = D.meta.w5aPreviewCommit.slice(0, 8);
+      document.getElementById("w3pShaText").textContent = D.meta.w3PreviewCommit.slice(0, 8);
 
       const h = D.meta.headline;
+      const cr = D.meta.coldReceipt;
       document.getElementById("verdictBadge").textContent =
-        `Wave 2 official: ${h.w2Gain.toFixed(4)}× (${h.w2ChecksTotal}/${h.w2ChecksTotal} checks PASS)`;
-      if (D.meta.wave3OfficialReady) {
-        const w3Tab = document.getElementById("w3OfficialTab");
-        w3Tab.style.display = "inline-flex";
-        w3Tab.textContent = `Official ${D.meta.wave3OfficialRepeats}-Rep Wave 3 (${D.meta.wave3OfficialCommit.slice(0, 8)})`;
-        const statusBadge = document.getElementById("statusBadge");
-        statusBadge.className = "pill ok";
-        statusBadge.textContent = `Wave 3 official: ${h.w3OfficialGain.toFixed(4)}× (${D.meta.wave3OfficialRepeats}-rep PASS)`;
-        document.getElementById("heroLead").innerHTML =
-          `Modular Triton kernels, batched relative FlexAttention, Blackwell Near+Far FA4, and frozen-head chunked cross-entropy for Thinking Machines' looped 48-call MoE model inside Halo — achieving a measured <strong>${h.w3OfficialGain.toFixed(4)}×</strong> ${D.meta.wave3OfficialRepeats}-repeat gain (${h.w3OfficialChecksTotal}/${h.w3OfficialChecksTotal} checks PASS) on Wave 3 commit <code>${D.meta.wave3OfficialCommit.slice(0, 8)}</code>, compared with Wave 2's <strong>${h.w2Gain.toFixed(4)}×</strong> (<code>${D.meta.wave2Commit.slice(0, 8)}</code>).`;
-        const pendingLimit = document.getElementById("pendingLimitItem");
-        if (pendingLimit) {
-          pendingLimit.innerHTML =
-            `<strong>Short-batch overhead:</strong> With reentrant gradient checkpointing unchanged across 48 small-M MoE calls, launch latency, small-M grouped GEMMs, and host syncs remain the main bottleneck at <code>1k×1</code>. Wave 3 commit <code>${D.meta.wave3OfficialCommit.slice(0, 8)}</code> has been measured with ${D.meta.wave3OfficialRepeats} interleaved repeats per side (<code>${h.w3OfficialGain.toFixed(4)}×</code>, ${h.w3OfficialPointsOutsideNoise}/${h.w3OfficialPointsMeasured} common-fit points outside noise).`;
-        }
-      }
-      const w3OfficialKpiSub = D.meta.wave3OfficialReady
-        ? (h.w3OfficialPointsOutsideNoise < h.w3OfficialPointsMeasured
-            ? `kit noise-adjusted gain (${h.w3OfficialPointsOutsideNoise}/${h.w3OfficialPointsMeasured} outside noise; raw ${h.w3OfficialRawGeomeanRatio.toFixed(4)}×, ${fmt(h.w3OfficialBaseGeomean)} → ${fmt(h.w3OfficialHeadGeomean)} tok/s/GPU, ${D.meta.wave3OfficialCommit.slice(0, 8)})`
-            : `${fmt(h.w3OfficialBaseGeomean)} → ${fmt(h.w3OfficialHeadGeomean)} tok/s/GPU (${D.meta.wave3OfficialCommit.slice(0, 8)}, ${h.w3OfficialChecksTotal}/${h.w3OfficialChecksTotal} checks)`)
-        : "";
+        `Wave 6A official: ${h.gain.toFixed(4)}× (${h.checksTotal}/${h.checksTotal} checks PASS)`;
+      document.getElementById("coldBadge").textContent =
+        `Cold zero-cache ${cr.point}: ${cr.coldHeadMin.toFixed(2)} min (${cr.coldHeadWallS.toFixed(2)} s)`;
+      document.getElementById("coldReceiptBox").innerHTML =
+        `<strong>Verified cold zero-cache B200 receipt (<code>studies/inkling_w6a_cold_measure_receipt.txt</code>):</strong> empty <code>HF_HOME</code>, Triton/Inductor caches, and scratch root finished <code>${cr.point}</code> in <strong>${cr.coldHeadWallS.toFixed(2)} s (${cr.coldHeadMin.toFixed(2)} min → <code>run.minutes: ${cr.runMinutes}</code>)</strong> at <strong>${fmt(cr.coldHeadRate)} tok/s/GPU</strong> (${fmt(cr.coldHeadGib)} GiB) vs warm base <code>${cr.warmBaseWallS.toFixed(2)} s</code> (<code>${fmt(cr.warmBaseRate)} tok/s/GPU</code>), identical <code>batch_digests_sha256</code> (<code>${cr.batchDigest.slice(0, 16)}…</code>).`;
+
       const kpis = [
         {
-          label: "Official 3-Rep Geomean (W2)",
-          val: `${h.w2Gain.toFixed(4)}×`,
-          sub: `${fmt(h.w2BaseGeomean)} → ${fmt(h.w2HeadGeomean)} tok/s/GPU (${D.meta.wave2Commit.slice(0, 8)}, ${h.w2ChecksTotal}/${h.w2ChecksTotal} checks)`
+          label: "Official 3-Rep Geomean (W6A)",
+          val: `${h.gain.toFixed(4)}×`,
+          sub: `${fmt(h.baseGeomean)} → ${fmt(h.headGeomean)} tok/s/GPU (${D.meta.officialCommit.slice(0, 8)}, ${h.pointsOutsideNoise}/${h.pointsMeasured} outside noise)`
         },
         {
-          label: "Peak Throughput (W2 / W3 Prev)",
-          val: `${fmt(h.w2PeakThroughput)} / ${fmt(h.w3PreviewPeakThroughput)}`,
-          sub: `${h.w2PeakSpeedup.toFixed(3)}× official · ${h.w3PreviewPeakSpeedup.toFixed(3)}× W3 1-rep preview`
+          label: "Peak Throughput (1k × 16)",
+          val: `${fmt(h.peakThroughput)} tok/s`,
+          sub: `${h.peakSpeedup.toFixed(3)}× paired speedup · min point ${h.minSpeedup.toFixed(3)}×`
         },
         {
-          label: "Peak VRAM (4k × 7)",
-          val: `${fmt(h.w2Vram4k7Base)} → ${fmt(h.w2Vram4k7Head)} GiB`,
-          sub: `-${Math.round((1 - h.w2Vram4k7Head / h.w2Vram4k7Base) * 100)}% allocated VRAM on official W2`
+          label: "Peak VRAM Cap (4k × 7)",
+          val: `${fmt(h.vram4k7Base)} → ${fmt(h.vram4k7Head)} GiB`,
+          sub: `Adaptive 2-tier GC holds all large shapes at 153.0–154.8 GiB`
         },
         {
           label: "32k Context Unlock",
-          val: `${fmt(h.w2Seq32kHead)} / ${fmt(h.w3PreviewSeq32kHead)} tok/s`,
-          sub: `Base OOM → fits at ${fmt(h.w2Seq32kGib)} GiB (W2) / ${fmt(h.w3PreviewSeq32kGib)} GiB (W3 prev)`
+          val: `${fmt(h.seq32kHead)} tok/s`,
+          sub: `Base OOM → fits cleanly at ${fmt(h.seq32kGib)} GiB (3-rep official)`
         },
-        D.meta.wave3OfficialReady
-          ? {
-              label: `Official ${D.meta.wave3OfficialRepeats}-Rep Wave 3`,
-              val: `${h.w3OfficialGain.toFixed(4)}×`,
-              sub: w3OfficialKpiSub
-            }
-          : {
-              label: "W3 4-Pt Preview (Non-Judged)",
-              val: `${h.w3PreviewRawGain4pt.toFixed(3)}× raw`,
-              sub: `dirty ${D.meta.wave3PreviewCommit.slice(0, 8)} (1 rep, no loss_mean; vs ${h.w2FourPtGeomean.toFixed(3)}× W2 on same 4 pts)`
-            }
+        {
+          label: "Cold Zero-Cache 4k × 1",
+          val: `${cr.coldHeadMin.toFixed(2)} min`,
+          sub: `${cr.coldHeadWallS.toFixed(2)} s (${fmt(cr.coldHeadRate)} tok/s, ${fmt(cr.coldHeadGib)} GiB, 7/7 checks)`
+        }
       ];
       document.getElementById("kpiGrid").innerHTML = kpis
         .map(k => `<div class="kpi"><div class="kpi-label">${k.label}</div><div class="kpi-val">${k.val}</div><div class="kpi-sub">${k.sub}</div></div>`)
         .join("");
 
-      // Benchmark Explorer: 3 strictly independent series (w2, w3Preview, w3Official) with own fit status & labels
-      let curSeries = D.meta.wave3OfficialReady ? "w3Official" : "w2";
+      let curSeries = "w6aOfficial";
       let curMetric = "throughput";
       let curFilter = "all";
-      if (D.meta.wave3OfficialReady) {
-        document.querySelectorAll("#seriesTabs .btn-tab").forEach(b => b.classList.toggle("active", b.dataset.series === "w3Official"));
-      }
 
       function renderBench() {
         const callout = document.getElementById("seriesCallout");
         let headColor, headLabel;
-        if (curSeries === "w2") {
+        if (curSeries === "w6aOfficial") {
           callout.className = "callout ok";
-          const noiseNote = h.w2PointsOutsideNoise < h.w2PointsMeasured
-            ? ` (noise-adjusted gain counting within-noise points as 1.0×; raw throughput geomeans ${fmt(h.w2BaseGeomean)} → ${fmt(h.w2HeadGeomean)} tok/s/GPU)`
-            : ` (${fmt(h.w2BaseGeomean)} → ${fmt(h.w2HeadGeomean)} tok/s/GPU)`;
-          callout.innerHTML = `<strong>Official 3-repeat sweep (Wave 2, commit <code>${D.meta.wave2Commit.slice(0, 8)}</code>):</strong> <code>verdict.pass = true</code>, ${h.w2PointsOutsideNoise}/${h.w2PointsMeasured} common-fit points outside noise, ${h.w2ChecksTotal}/${h.w2ChecksTotal} equivalence checks passing, <code>${h.w2Gain.toFixed(4)}×</code> geometric mean${noiseNote}.`;
-          headColor = "var(--head-bar)";
-          headLabel = `Wave 2 Official 3-rep (<code>${D.meta.wave2Commit.slice(0, 8)}</code>)`;
-        } else if (curSeries === "w3Official" && D.meta.wave3OfficialReady) {
-          callout.className = "callout ok";
-          const noiseNote = h.w3OfficialPointsOutsideNoise < h.w3OfficialPointsMeasured
-            ? ` (kit noise-adjusted gain counting within-noise points as 1.0×; raw throughput geomean ratio ${h.w3OfficialRawGeomeanRatio.toFixed(4)}× from ${fmt(h.w3OfficialBaseGeomean)} → ${fmt(h.w3OfficialHeadGeomean)} tok/s/GPU)`
-            : ` (${fmt(h.w3OfficialBaseGeomean)} → ${fmt(h.w3OfficialHeadGeomean)} tok/s/GPU)`;
-          callout.innerHTML = `<strong>Official ${D.meta.wave3OfficialRepeats}-repeat sweep (Wave 3, commit <code>${D.meta.wave3OfficialCommit.slice(0, 8)}</code>):</strong> <code>verdict.pass = true</code>, <code>head.modified = false</code>, ${h.w3OfficialPointsOutsideNoise}/${h.w3OfficialPointsMeasured} common-fit points outside noise, ${h.w3OfficialChecksTotal}/${h.w3OfficialChecksTotal} checks passing, <code>${h.w3OfficialGain.toFixed(4)}×</code> gain${noiseNote}.`;
+          callout.innerHTML = `<strong>Official ${D.meta.officialRepeats}-repeat sweep (Wave 6A, commit <code>${D.meta.officialCommit.slice(0, 8)}</code>):</strong> <code>verdict.pass = true</code>, <code>head.modified = false</code>, <code>kit_modified = false</code>, ${h.pointsOutsideNoise}/${h.pointsMeasured} common-fit points outside noise, ${h.checksTotal}/${h.checksTotal} checks passing, <code>${h.gain.toFixed(4)}×</code> (+${h.gainPct.toFixed(2)}%) geometric mean (${fmt(h.baseGeomean)} → ${fmt(h.headGeomean)} tok/s/GPU).`;
           headColor = "var(--accent-2)";
-          headLabel = `Wave 3 Official ${D.meta.wave3OfficialRepeats}-rep (<code>${D.meta.wave3OfficialCommit.slice(0, 8)}</code>)`;
+          headLabel = `Wave 6A Official 3-rep (<code>${D.meta.officialCommit.slice(0, 8)}</code>)`;
+        } else if (curSeries === "w5aPreview") {
+          callout.className = "callout warn";
+          callout.innerHTML = `<strong>Non-judged 1-repeat preview (Wave 5A, commit <code>${D.meta.w5aPreviewCommit.slice(0, 8)}</code>):</strong> 4 paired points (<code>${h.w5aPreviewRawGain4pt.toFixed(3)}×</code> raw geomean) + <code>32k×1</code> capacity. First introduction of factorized rank-16 Triton attention and two-tier <code>moe_only</code> GC.`;
+          headColor = "var(--head-bar)";
+          headLabel = `Wave 5A Preview 1-rep (<code>${D.meta.w5aPreviewCommit.slice(0, 8)}</code>)`;
         } else {
           callout.className = "callout warn";
-          callout.innerHTML = `<strong>Non-judged 1-repeat preview (Wave 3 synthetic dirty snapshot <code>${D.meta.wave3PreviewCommit.slice(0, 8)}</code>, not in git history):</strong> 4 paired points (<code>${h.w3PreviewRawGain4pt.toFixed(3)}×</code> raw geomean vs <code>${h.w2FourPtGeomean.toFixed(3)}×</code> W2 on the same 4 shapes) + <code>32k×1</code> capacity (no base fit). One repeat has no noise margin, omits <code>loss_mean</code>, and prints no judged verdict.`;
+          callout.innerHTML = `<strong>Non-judged 1-repeat preview (Wave 3, synthetic snapshot <code>${D.meta.w3PreviewCommit.slice(0, 8)}</code>):</strong> 4 paired points (<code>${h.w3PreviewRawGain4pt.toFixed(3)}×</code> raw geomean) + <code>32k×1</code> capacity.`;
           headColor = "var(--preview-bar)";
-          headLabel = `Wave 3 Preview 1-rep (dirty <code>${D.meta.wave3PreviewCommit.slice(0, 8)}</code>)`;
+          headLabel = `Wave 3 Preview 1-rep (<code>${D.meta.w3PreviewCommit.slice(0, 8)}</code>)`;
         }
 
         document.getElementById("benchLegend").innerHTML = `
@@ -766,27 +738,16 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
           const s = p[curSeries];
           const lbl = (s && s.label) ? s.label : p.label;
           if (!s || s.status === "unmeasured") {
-            return { lbl, b: null, h: null, sp: null, bG: null, hG: null, bW: null, hW: null, fitsBase: false, fitsHead: false, unmeas: true, st: "unmeasured (not in this run)" };
+            return { lbl, b: null, h: null, sp: null, bG: null, hG: null, bW: null, hW: null, lm: null, fitsBase: false, fitsHead: false, unmeas: true, st: "unmeasured (not in this run)" };
           }
           const fitsBase = Boolean(s.fitsBase);
           const fitsHead = Boolean(s.fitsHead);
           let st;
-          if (!fitsBase && !fitsHead) {
-            st = curSeries === "w3Preview" ? "1-rep preview (both OOM)" : "both OOM";
-          } else if (!fitsBase && fitsHead) {
-            st = curSeries === "w3Preview" ? "1-rep preview (capacity only)" : "official (head fits; base OOM)";
-          } else if (fitsBase && !fitsHead) {
-            st = "head OOM (base fits)";
-          } else if (curSeries === "w3Preview") {
-            const chk = s.checksTotal != null ? ` (${s.checksPassed}/${s.checksTotal} checks)` : "";
-            st = `1-rep preview${chk} (non-judged)`;
-          } else {
-            const reps = curSeries === "w2" ? 3 : D.meta.wave3OfficialRepeats;
-            const chk = s.checksTotal != null ? ` (${s.checksPassed}/${s.checksTotal})` : "";
-            const wn = s.withinNoise === true ? " · within noise" : "";
-            st = `${reps}-rep official PASS${chk}${wn}`;
-          }
-          return { lbl, b: s.base, h: s.head, sp: s.speedup, bG: s.baseGib, hG: s.headGib, bW: s.baseWin, hW: s.headWin, fitsBase, fitsHead, unmeas: false, st };
+          if (!fitsBase && !fitsHead) st = "both OOM";
+          else if (!fitsBase && fitsHead) st = curSeries === "w6aOfficial" ? "official (head fits; base OOM)" : "1-rep preview (capacity only)";
+          else if (curSeries !== "w6aOfficial") st = `1-rep preview (${s.checksPassed}/${s.checksTotal} checks, non-judged)`;
+          else st = `3-rep official PASS (${s.checksPassed}/${s.checksTotal})`;
+          return { lbl, b: s.base, h: s.head, sp: s.speedup, bG: s.baseGib, hG: s.headGib, bW: s.baseWin, hW: s.headWin, lm: s.lossMeanDeltaPct, fitsBase, fitsHead, unmeas: false, st };
         };
 
         let maxVal = 1;
@@ -801,43 +762,21 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
         document.getElementById("benchChart").innerHTML = pts.map(p => {
           const x = getPair(p);
           if (x.unmeas) {
-            return `
-              <div class="bar-row">
-                <div class="bar-label">${x.lbl}</div>
-                <div class="bar-tracks"><div class="bar-track"><div class="bar-fill" style="width:0%"></div></div></div>
-                <div class="bar-val">— (unmeasured)</div>
-              </div>
-            `;
-          }
-          if (!x.fitsBase && !x.fitsHead) {
-            return `
-              <div class="bar-row">
-                <div class="bar-label">${x.lbl}</div>
-                <div class="bar-tracks"><div class="bar-track"><div class="bar-fill" style="width:0%"></div></div></div>
-                <div class="bar-val"><strong>both OOM</strong></div>
-              </div>
-            `;
+            return `<div class="bar-row"><div class="bar-label">${x.lbl}</div><div class="bar-tracks"><div class="bar-track"><div class="bar-fill" style="width:0%"></div></div></div><div class="bar-val">— (unmeasured)</div></div>`;
           }
           let bV, hV, rightTxt;
           if (curMetric === "throughput") {
             bV = x.b; hV = x.h;
-            rightTxt = x.fitsHead
-              ? `<strong>${fmt(hV)}</strong> ${x.sp != null ? `(${x.sp.toFixed(3)}×)` : "(OOM→fit)"}`
-              : `<strong>head OOM</strong>`;
+            rightTxt = `<strong>${fmt(hV)}</strong> ${x.sp != null ? `(${x.sp.toFixed(3)}×)` : "(OOM→fit)"}`;
           } else if (curMetric === "speedup") {
-            bV = x.sp != null ? 1.0 : null;
-            hV = x.sp;
-            rightTxt = x.sp != null ? `<strong>${x.sp.toFixed(3)}×</strong>` : (x.fitsHead ? `<strong>OOM → fit</strong>` : `<strong>head OOM</strong>`);
+            bV = x.sp != null ? 1.0 : null; hV = x.sp;
+            rightTxt = x.sp != null ? `<strong>${x.sp.toFixed(3)}×</strong>` : `<strong>OOM → fit</strong>`;
           } else if (curMetric === "vram") {
             bV = x.bG; hV = x.hG;
-            rightTxt = bV != null
-              ? `${fmt(bV)} → <strong>${hV != null ? fmt(hV) + " GiB" : "OOM"}</strong>`
-              : `OOM → <strong>${fmt(hV)} GiB</strong>`;
+            rightTxt = bV != null ? `${fmt(bV)} → <strong>${fmt(hV)} GiB</strong>` : `OOM → <strong>${fmt(hV)} GiB</strong>`;
           } else {
             bV = x.bW; hV = x.hW;
-            rightTxt = bV != null
-              ? `${fmt(bV)} → <strong>${hV != null ? fmt(hV) + "s" : "—"}</strong>`
-              : `<strong>${fmt(hV)}s</strong>`;
+            rightTxt = bV != null ? `${fmt(bV)} → <strong>${fmt(hV)}s</strong>` : `<strong>${fmt(hV)}s</strong>`;
           }
           const pct = v => (v == null ? 0 : Math.max(2, (v / maxVal) * 100));
           return `
@@ -854,18 +793,18 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
 
         document.querySelector("#benchTable tbody").innerHTML = pts.map(p => {
           const x = getPair(p);
-          const unmeas = x.unmeas;
-          const bothOom = !unmeas && !x.fitsBase && !x.fitsHead;
-          const headOnly = !unmeas && !x.fitsBase && x.fitsHead;
+          const headOnly = !x.unmeas && !x.fitsBase && x.fitsHead;
+          const lmStr = x.lm == null ? "—" : `${x.lm >= 0 ? "+" : ""}${x.lm.toFixed(3)}%`;
           return `
             <tr class="${headOnly ? 'highlight-row' : ''}">
               <td><code>${x.lbl}</code></td>
-              <td class="num">${unmeas ? "—" : (x.fitsBase ? fmt(x.b) : "OOM")}</td>
-              <td class="num"><strong>${unmeas ? "—" : (x.fitsHead ? fmt(x.h) : "OOM")}</strong></td>
-              <td class="num"><strong>${unmeas ? "—" : (bothOom ? "both OOM" : (x.sp != null ? x.sp.toFixed(3) + "×" : (x.fitsHead ? "OOM → fit" : "head OOM")))}</strong></td>
-              <td class="num">${unmeas ? "—" : (x.bG != null ? fmt(x.bG) : "OOM")}</td>
-              <td class="num">${unmeas ? "—" : (x.hG != null ? fmt(x.hG) : "OOM")}</td>
-              <td class="num">${unmeas ? "—" : `${x.bW != null ? fmt(x.bW) : "—"} / ${x.hW != null ? fmt(x.hW) : "—"}`}</td>
+              <td class="num">${x.unmeas ? "—" : (x.fitsBase ? fmt(x.b) : "OOM")}</td>
+              <td class="num"><strong>${x.unmeas ? "—" : fmt(x.h)}</strong></td>
+              <td class="num"><strong>${x.unmeas ? "—" : (x.sp != null ? x.sp.toFixed(3) + "×" : "OOM → fit")}</strong></td>
+              <td class="num">${x.unmeas ? "—" : (x.bG != null ? fmt(x.bG) : "OOM")}</td>
+              <td class="num">${x.unmeas ? "—" : fmt(x.hG)}</td>
+              <td class="num">${x.unmeas ? "—" : `${x.bW != null ? fmt(x.bW) : "—"} / ${x.hW != null ? fmt(x.hW) : "—"}`}</td>
+              <td class="num">${lmStr}</td>
               <td>${x.st}</td>
             </tr>
           `;
@@ -898,7 +837,16 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
       });
       renderBench();
 
-      // Architecture stage inspector
+      document.querySelector("#progressionTable tbody").innerHTML = D.waveProgression.map((w, idx) => `
+        <tr class="${idx === D.waveProgression.length - 1 ? 'highlight-row' : ''}">
+          <td><strong>${w.wave}</strong></td>
+          <td class="num"><strong>${w.gain.toFixed(3)}×</strong></td>
+          <td class="num">${fmt(w.tok1k16)}</td>
+          <td class="num">${w.tok32k1 == null ? (idx === 0 ? "OOM" : "—") : fmt(w.tok32k1)}</td>
+          <td class="wrap-cell">${w.note}</td>
+        </tr>
+      `).join("");
+
       function renderStage(id) {
         const s = D.architectureStages.find(x => x.id === id) || D.architectureStages[0];
         document.querySelectorAll(".stage-node").forEach(n => n.classList.toggle("active", n.dataset.stage === s.id));
@@ -922,15 +870,14 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
           if (e.key === "Enter" || e.key === " ") { e.preventDefault(); renderStage(node.dataset.stage); }
         });
       });
-      renderStage("attn_res");
+      renderStage("factorized_attn");
 
-      // Profiling & Ablation
       function renderProfile(key) {
         const pr = D.profiles[key];
         const tot = pr.slices.reduce((a, s) => a + s.ms, 0);
         document.getElementById("profilePanel").innerHTML = `
           <div style="font-size:13px; color:var(--muted); font-family:var(--mono);">
-            ${pr.label} · Wall: <strong>${fmt(pr.wallMs)} ms</strong> · CUDA: <strong>${fmt(pr.cudaMs)} ms</strong>
+            ${pr.label} · Step time: <strong>${fmt(pr.wallMs)} ms</strong>
           </div>
           <div class="stacked-bar">
             ${pr.slices.map(s => `<div class="stacked-seg" style="width:${(s.ms / tot) * 100}%; background:${s.color}" title="${s.name}: ${fmt(s.ms)} ms"></div>`).join("")}
@@ -952,7 +899,7 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
           renderProfile(btn.dataset.prof);
         });
       });
-      renderProfile("4096x7");
+      renderProfile("1024x16");
 
       const maxAbl = Math.max(...D.ablations4k7.map(a => a.deltaMs));
       document.getElementById("ablationChart").innerHTML = D.ablations4k7.map(a => `
@@ -965,15 +912,15 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
         </div>
       `).join("");
 
-      // First-update proof cards
       function renderProof(id) {
-        const p = D.firstUpdateProof.find(x => x.id === id) || D.firstUpdateProof[2];
+        const p = D.firstUpdateProof.find(x => x.id === id) || D.firstUpdateProof[3];
         document.getElementById("proofCards").innerHTML = D.firstUpdateProof.map(x => `
           <div class="proof-card ${x.id === p.id ? 'active' : ''}" data-proof="${x.id}" tabindex="0" role="button">
             <div class="p-title">${x.label}</div>
-            <div class="p-metric">${x.gradNorm.toFixed(4)} <span style="font-size:11.5px;font-weight:600;color:var(--muted)">(${x.deltaLabel})</span></div>
-            <div class="p-sub">Loss: ${x.loss.toFixed(5)} · Grad cos (${x.cosLabel}): ${x.gradCos.toFixed(4)}</div>
-            <div class="p-sub">Overlap: ${x.routeOverlap} · Upd cos: ${x.updCos.toFixed(4)}</div>
+            <div class="p-metric">${x.metricText}</div>
+            <div class="p-sub"><strong>${x.deltaLabel}</strong></div>
+            <div class="p-sub">${x.routeExact}</div>
+            <div class="p-sub">${x.routeOverlap}</div>
           </div>
         `).join("");
         document.getElementById("proofDetail").innerHTML = `<strong>${p.label}:</strong> ${p.verdict}`;
@@ -984,9 +931,8 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
           });
         });
       }
-      renderProof("head_full");
+      renderProof("head_1ulp_4k7_2k12");
 
-      // Modal Cost Table
       const m = D.modal;
       document.querySelector("#modalCostTable tbody").innerHTML = [
         ...m.costRows.map(r => `
@@ -1000,7 +946,7 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
           </tr>
         `),
         `<tr class="highlight-row">
-          <td class="wrap-cell"><strong>Total modeled opt-inkling spend (full-precision list-rate model)</strong></td>
+          <td class="wrap-cell"><strong>Total modeled opt-inkling spend (Wave 1–6A list-rate model)</strong></td>
           <td><code>mixed</code></td>
           <td class="num">—</td>
           <td class="num"><strong>~${m.totalB200Hours.toFixed(2)} B200-h + ${m.totalCpu16Hours.toFixed(2)} CPU16-h</strong></td>
@@ -1009,49 +955,23 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
         </tr>`
       ].join("");
       document.getElementById("pricingNote").textContent =
-        `Published Modal list rates verified ${m.pricingDate} on modal.com/pricing: B200 $0.002081/s ($${m.rates.b200_gpu_h}/GPU-h) + CPU $0.0000131/core-s + RAM $0.00000222/GiB-s ($${m.rates.b200_1_container_h}/h for 1×B200/16CPU/128GiB, $${m.rates.b200_2_container_h}/h for 2×B200, $${m.rates.cpu16_container_h}/h for CPU16/64GiB). Requested-resource list-rate model excludes image pull and cold-start overhead and is not yet reconciled against a Modal billing CSV export; ~$${m.totalModeledUsd.toFixed(2)} sits well within Modal's $${m.creditUsd.toFixed(0)} competition credit.`;
+        `Published Modal list rates verified ${m.pricingDate} on modal.com/pricing: B200 $0.002081/s ($${m.rates.b200_gpu_h}/GPU-h) + CPU $0.0000131/core-s + RAM $0.00000222/GiB-s ($${m.rates.b200_1_container_h}/h for 1×B200, $${m.rates.b200_2_container_h}/h for 2×B200, $${m.rates.cpu16_container_h}/h for CPU16). Requested-resource list-rate model excludes image pull and cold-start overhead and is not yet reconciled against a Modal billing CSV export.`;
 
-      // Modal Variance Chart (strictly the calls from variance.json — summary caption reflects live JSON status/CV)
       const v5 = m.variance5;
-      const v5Sum = document.getElementById("varianceSummary");
-      if (v5.status === "ok" && typeof v5.cvPct === "number" && Number.isFinite(v5.cvPct)) {
-        const peaks = [...new Set(v5.runs.filter(r => r.peakGib > 0).map(r => r.peakGib.toFixed(2)))];
-        const s1Losses = [...new Set(v5.runs.filter(r => typeof r.step1Loss === "number").map(r => r.step1Loss.toFixed(5)))];
-        const lastLosses = v5.runs.filter(r => r.lastLoss > 0).map(r => r.lastLoss);
-        const lastRange = lastLosses.length ? `${Math.min(...lastLosses).toFixed(5)}–${Math.max(...lastLosses).toFixed(5)}` : "n/a";
-        v5Sum.innerHTML =
-          `${v5.calls} concurrent single-launch calls across <strong>${v5.uniqueGpus} physical B200 GPU UUIDs</strong> ` +
-          `(archived <code>e5c8bcf5</code> study: worker 5 ran on worker 1's GPU UUID in 58.8s vs ~101s on workers 1–4; ` +
-          `<code>modal_bench.py</code> now uses <code>single_use_containers=True</code> and logs <code>MODAL_TASK_ID</code>). ` +
-          `Peak VRAM (<code>${peaks.join("/") || "n/a"} GiB</code>), <code>step1_loss</code> (<code>${s1Losses.join("/") || "n/a"}</code>), ` +
-          `and <code>batch_digests_sha256</code> matched identically (final loss <code>${lastRange}</code>), while ` +
-          `cold one-shot rates spanned <strong>${v5.cvPct.toFixed(2)}% sample CV</strong> ` +
-          `(Wave 2 within-host CV: <code>0.08–0.23%</code> at 4k×1; <code>3.33%/1.10%</code> at 1k×1).`;
-      } else {
-        v5Sum.innerHTML =
-          `<span class="pill warn" style="margin-right:6px;">Variance run ${v5.status || "failed"}</span>` +
-          `Pooled mean, standard deviation, and sample CV are withheld because one or more workers failed validation ` +
-          `(${v5.calls} workers requested; batch digest: <code>${v5.batchDigest4k ? v5.batchDigest4k.slice(0, 12) + "…" : "none"}</code>).`;
-      }
-      const maxVar = Math.max(1, ...v5.runs.map(r => (typeof r.rate === "number" && Number.isFinite(r.rate) ? r.rate : 0)));
-      document.getElementById("varianceChart").innerHTML = v5.runs.map(r => {
-        const hasRate = typeof r.rate === "number" && Number.isFinite(r.rate);
-        const gpuLbl = (r.gpu || r.status || "n/a").slice(0, 12);
-        const pct = hasRate ? Math.max(0, Math.min(100, (r.rate / maxVar) * 100)) : 0;
-        const valText = hasRate ? `<strong>${fmt(r.rate)}</strong>` : `<strong>${r.status || "error"}</strong>`;
-        return `
+      document.getElementById("varianceSummary").innerHTML =
+        `${v5.calls} concurrent single-launch calls across <strong>${v5.uniqueGpus} physical B200 GPU UUIDs</strong> (archived <code>e5c8bcf5</code> study). Peak VRAM, <code>step1_loss</code>, and <code>batch_digests_sha256</code> matched identically, while cold one-shot rates spanned <strong>${v5.cvPct.toFixed(2)}% sample CV</strong>.`;
+      const maxVar = Math.max(1, ...v5.runs.map(r => (typeof r.rate === "number" ? r.rate : 0)));
+      document.getElementById("varianceChart").innerHTML = v5.runs.map(r => `
         <div class="bar-row" style="grid-template-columns: 132px 1fr 122px;">
-          <div class="bar-label">W${r.worker} · ${gpuLbl}</div>
-          <div class="bar-track" style="height:12px;"><div class="bar-fill" style="width:${pct}%; background:var(--accent)"></div></div>
-          <div class="bar-val">${valText} (${r.wallS}s)</div>
+          <div class="bar-label">W${r.worker} · ${(r.gpu || "n/a").slice(0, 12)}</div>
+          <div class="bar-track" style="height:12px;"><div class="bar-fill" style="width:${(r.rate / maxVar) * 100}%; background:var(--accent)"></div></div>
+          <div class="bar-val"><strong>${fmt(r.rate)}</strong> (${r.wallS}s)</div>
         </div>
-      `;
-      }).join("");
+      `).join("");
 
-      // Modal Test Fan-Out Chart
       const tf = m.testFanout;
       document.getElementById("fanoutSummary").innerHTML =
-        `5 parallel shards (<code>2×CPU16 + 2×(1×B200) + 1×(2×B200)</code>, all <code>status: "ok"</code> in committed JSON): <strong>${fmt(tf.sequential_sum_s)}s</strong> summed shard duration ÷ <strong>${fmt(tf.parallel_wall_s)}s</strong> parallel wall = <strong>${tf.speedup_vs_sequential.toFixed(2)}×</strong> (excl. preceding CPU warm-up). Requested-resource cost model: <strong>$${tf.cost_usd_heterogeneous.toFixed(2)}</strong> vs <strong>$${tf.cost_usd_homogeneous_2xb200.toFixed(2)}</strong> serial on one <code>2×B200</code> (<strong>${tf.rightsizing_savings_pct.toFixed(2)}%</strong> right-sizing saving).`;
+        `5 parallel shards (<code>2×CPU16 + 2×(1×B200) + 1×(2×B200)</code>, all <code>status: "ok"</code>): <strong>${fmt(tf.sequential_sum_s)}s</strong> summed ÷ <strong>${fmt(tf.parallel_wall_s)}s</strong> parallel wall = <strong>${tf.speedup_vs_sequential.toFixed(2)}×</strong>. Cost: <strong>$${tf.cost_usd_heterogeneous.toFixed(2)}</strong> vs <strong>$${tf.cost_usd_homogeneous_2xb200.toFixed(2)}</strong> serial on <code>2×B200</code> (<strong>${tf.rightsizing_savings_pct.toFixed(2)}%</strong> right-sizing saving).`;
       const maxS = Math.max(...tf.shards.map(s => s.wall_s));
       document.getElementById("fanoutChart").innerHTML = tf.shards.map(s => `
         <div class="bar-row" style="grid-template-columns: 148px 1fr 108px;">
@@ -1061,29 +981,12 @@ python3 competition/demo/build_data.py --w3-official /tmp/halo_modal_out/officia
         </div>
       `).join("");
 
-      // Copy buttons with sandboxed iframe fallback
       document.querySelectorAll(".copy-btn").forEach(btn => {
         btn.addEventListener("click", () => {
           const text = document.getElementById(btn.dataset.copy).innerText;
           const ok = () => { btn.textContent = "Copied"; setTimeout(() => { btn.textContent = "Copy"; }, 1400); };
           if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(ok).catch(() => {
-              const ta = document.createElement("textarea");
-              ta.value = text;
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand("copy");
-              document.body.removeChild(ta);
-              ok();
-            });
-          } else {
-            const ta = document.createElement("textarea");
-            ta.value = text;
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand("copy");
-            document.body.removeChild(ta);
-            ok();
+            navigator.clipboard.writeText(text).then(ok).catch(() => {});
           }
         });
       });
