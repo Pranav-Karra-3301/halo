@@ -115,7 +115,7 @@ optimization:
   dataset: "HuggingFaceH4/ultrachat_200k"
   subset: "train_sft"
   dataset_reason: "Trains on the reference row's canonical UltraChat 200k dataset derived from the Inkling-2-Mini SFT recipe, which FineWeb's raw text cannot replace."
-  post: ""
+  post: "https://x.com/pranavkarra/status/2132206654053613650"
 
 # ------------------------------------------------------------------------------------------------------------
 # 5. Post-training tracks                                                                         (ft-* only)
@@ -143,7 +143,7 @@ partner:
 # 7. Which submission is judged, and the rest                                                   (every track)
 # ------------------------------------------------------------------------------------------------------------
 final_review: true
-trajectories: ["competition/trajectories/opt-inkling.tar.gz"]
+trajectories: ["competition/trajectories/opt-inkling.tar.gz", "competition/trajectories/opt-inkling-sessions.tar.gz"]
 builds_on: ["https://github.com/whitecircle/halo", "https://github.com/pytorch/pytorch", "https://github.com/huggingface/transformers", "https://github.com/huggingface/peft", "https://github.com/triton-lang/triton", "https://github.com/Dao-AILab/flash-attention", "https://github.com/linkedin/Liger-Kernel", "https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9", "https://huggingface.co/datasets/HuggingFaceH4/ultrachat_200k/tree/8049631c405ae6576f93f445c6b8166f76f5505a", "https://github.com/Dao-AILab/quack", "Public prior work and comparison for short-group BF16 tiles, independently implemented and benchmarked here — https://github.com/MrRoy09/halo/blob/81459869c6b7fca31d5ef3fadbc092f40faa14fe/competition/SUBMISSION.md"]
 writeup: "https://huggingface.co/spaces/pranavkarra/halo-opt-inkling-writeup"
 artifacts:
@@ -155,14 +155,15 @@ artifacts:
   - "competition/artifacts/opt-inkling/tile_timings.txt"
   - "competition/artifacts/opt-inkling/tiles.py"
 agents:
-  - {name: "Codex", model: "GPT-6"}
-  - {name: "Antigravity CLI", model: "gemini-4-neon-high"}
-  - {name: "Antigravity", model: "gemini-4-neon-xhigh"}
-  - {name: "Codex CLI", model: "gpt-6.2-sol"}
-  - {name: "Codex CLI", model: "gpt-6.2-astra"}
-  - {name: "Claude Code", model: "claude-opus-5-5"}
-  - {name: "Claude Code", model: "claude-fable-5-2"}
-notes: "Measured commit d1ee6460ac4b83994e01d840d90c36e608ad9fa7, clean comparison with three interleaved repeats per side. The BF16 experts use QuACK from the stock image on supported short groups. The earlier FP8 experiment is excluded. The original loss and input checks passed on all paired points. All 240 adapter tensors were stepped. Stock 1K batch-one throughput was slower than in the previous submission. Compare the absolute rates as well as the ratio. No launch from the earlier interrupted job was reused. The archive contains only verified redacted Claude Code review excerpts from earlier work on this track. Full prompts, mixed sessions, other agents, tool outputs and this final round are absent. The structured launch evidence includes original configurations and records. Console streams are omitted."
+  - {"name": "Codex", "model": "GPT-6"}
+  - {"name": "Antigravity CLI", "model": "gemini-4-neon-high"}
+  - {"name": "Antigravity", "model": "gemini-4-neon-xhigh"}
+  - {"name": "Codex CLI", "model": "gpt-6.2-sol"}
+  - {"name": "Codex CLI", "model": "gpt-6.2-astra"}
+  - {"name": "Claude Code", "model": "claude-opus-5-5"}
+  - {"name": "Claude Code", "model": "claude-fable-5-2"}
+  - {"name": "Codex", "model": "gpt-6.3-astra"}
+notes: "Measured commit d1ee6460ac4b83994e01d840d90c36e608ad9fa7, clean comparison with three interleaved repeats per side. The BF16 experts use QuACK from the stock image on supported short groups. The earlier FP8 experiment is excluded. The original loss and input checks passed on all paired points. All 240 adapter tensors were stepped. Stock 1K batch-one throughput was slower than in the previous submission. Compare the absolute rates as well as the ratio. No launch from the earlier interrupted job was reused. The structured launch evidence includes original configurations and records. Console streams are omitted. The sessions archive contains partial redacted Antigravity CLI, Claude Code and Codex traces. Some sessions are unavailable or could not be attributed to a single track. Most prompts, responses, arguments and output bodies are omitted. See the archive README and index for coverage. The earlier Claude review excerpts overlap with this export."
 limitations: "One B200 and a short training horizon. Only the optimized side fit at 32K. Numerical order can change routing at close scores. Relative mean loss changes were −0.235% to +0.093%. This does not establish long-run convergence or identical gradients. Small-group QuACK acceleration requires an SM100 CUDA device, BF16 aligned layouts and frozen weights. Other cases use native grouped GEMM. The CPU test runs had the same failures on base and head, including port allocation and a GPT-OSS cosine assertion. Ruff flagged a local optional import and formatting differences. No tests or thresholds were disabled. Multi-node performance was not measured."
 extra:
   model: "thinkingmachines/Inkling-2-Mini"
