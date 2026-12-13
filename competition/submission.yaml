@@ -156,7 +156,7 @@ optimization:
   dataset: "HuggingFaceH4/ultrachat_200k"
   subset: "train_sft"
   dataset_reason: "The reference row qwen3-4b-sft-lora-1gpu trains on the canonical HuggingFaceH4/ultrachat_200k train_sft dataset pinned in scripts/benchmarks/reference/rows.yaml, which FineWeb's raw text cannot replace."
-  post: ""          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
+  post: "https://x.com/pranavkarra/status/2132206671867138389"          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
                     # optimization, with a link to your writeup. Recommended for your final submission.
 
 # ------------------------------------------------------------------------------------------------------------
@@ -209,7 +209,7 @@ final_review: true
 #   3. Upload the archive to a Hugging Face repository, public by your final submission, and list its
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
-trajectories: ["competition/trajectories/opt-hf.tar.gz"]
+trajectories: ["competition/trajectories/opt-hf.tar.gz", "competition/trajectories/opt-hf-sessions.tar.gz"]
 builds_on:
   - "whitecircle/halo competition branch at 4a6c0a60420262c1da8de11b32277a0d1bc1581b (AdamWBF16, halo.kernels.fused_glu, halo.models.gradient_checkpointing_plan)"
   - "Triton"
@@ -230,13 +230,14 @@ artifacts:
   - "competition/artifacts/opt-hf-sft/official_3rep/logs/4096x1_base-1.log"
   - "competition/artifacts/opt-hf-sft/official_3rep/logs/32768x2_head-1.log"
 agents:
-  - {name: "Antigravity CLI", model: "gemini-4-neon-high"}
-  - {name: "Antigravity CLI", model: "gemini-4-neon-xhigh"}
-  - {name: "Claude Code", model: "claude-fable-5-2"}
-  - {name: "Claude Code", model: "claude-opus-5-5"}
-  - {name: "Codex", model: "gpt-6.2-astra"}
-  - {name: "Codex", model: "GPT-6"}
-notes: "Official 3-repeat 12-point compare.py run completed on 1x NVIDIA B200 at code commit dfb37473a27c3ddbacfafe114714ee28d1f42996 against base 4a6c0a60420262c1da8de11b32277a0d1bc1581b (1.9153x geomean, +91.53%, 12/12 points outside noise, all 7 checks passing on every repeat; cold zero-cache run.command = 2 min). The official sweep completed across 3 resumed Modal legs (plus 1 billing-cap-interrupted leg) on space-1, reloading finished launches via native compare.py resume (26 max-batch probe launches, 72 measured launches, wall_seconds=6506.5s, launch_seconds=18673.5s; see modal_ledger.json). Codex assisted with submission preparation. Its model family was GPT-6. The exact variant was not recorded. Partial Claude Code review logs only. The archive contains task excerpts and selected tool calls. Other sessions, agent providers and tool outputs are omitted. It does not document the entire experiment history."
+  - {"name": "Antigravity CLI", "model": "gemini-4-neon-high"}
+  - {"name": "Antigravity CLI", "model": "gemini-4-neon-xhigh"}
+  - {"name": "Claude Code", "model": "claude-fable-5-2"}
+  - {"name": "Claude Code", "model": "claude-opus-5-5"}
+  - {"name": "Codex", "model": "gpt-6.2-astra"}
+  - {"name": "Codex", "model": "GPT-6"}
+  - {"name": "Codex", "model": "gpt-6.3-astra"}
+notes: "Official 3-repeat 12-point compare.py run completed on 1x NVIDIA B200 at code commit dfb37473a27c3ddbacfafe114714ee28d1f42996 against base 4a6c0a60420262c1da8de11b32277a0d1bc1581b (1.9153x geomean, +91.53%, 12/12 points outside noise, all 7 checks passing on every repeat; cold zero-cache run.command = 2 min). The official sweep completed across 3 resumed Modal legs (plus 1 billing-cap-interrupted leg) on space-1, reloading finished launches via native compare.py resume (26 max-batch probe launches, 72 measured launches, wall_seconds=6506.5s, launch_seconds=18673.5s; see modal_ledger.json). Codex assisted with submission preparation. The sessions archive contains partial redacted Antigravity CLI, Claude Code and Codex traces. Some sessions are unavailable or could not be attributed to a single track. Most prompts, responses, arguments and output bodies are omitted. See the archive README and index for coverage. The earlier Claude review excerpts overlap with this export."
 limitations: "Targets single-GPU dense bf16 LoRA SFT on Qwen3 dense decoder architectures. Single-GPU adaptive GC, fused AdamW, and CUDA Graph capture fall back to stock Halo under multi-GPU/eval; Qwen3 Triton kernels remain active across Qwen3 dense loads (controlled via HALO_QWEN3_KERNELS=0). Off-row caveats: (1) halo/models/families/qwen3.py:547 resolves attention via global ALL_ATTENTION_FUNCTIONS rather than modeling_qwen3.ALL_ATTENTION_FUNCTIONS, so tree packing on Qwen3 dense requires HALO_QWEN3_KERNELS=0; (2) on non-Qwen3 dense families (or with HALO_QWEN3_KERNELS=0) with lora_dropout > 0, CUDA Graph capture binds a per-step seed snapshot outside the graph, so non-Qwen3 dense runs with active LoRA dropout should set HALO_CUDA_GRAPH_BACKBONE=0 (unaffected on the measured Qwen3-4B row where Qwen3Model.forward advances the live counter inside capture); (3) saves/restores rng_state_lora_dropout.pt sidecar for eager checkpoint resume, while CUDA-graphed runs add a capture-time counter bump and recapture on resume (not bit-exact across graph recapture). Backbone CUDA Graph capture skips non-fast-LoRA nn.Dropout, attention_dropout > 0, checkpointed/recompute_gu layers, or activations above 10% of device VRAM (consecutive-shape warmup + 2-capture budget prevents variable-shape thrashing). Adaptive GC relaxes gradient_checkpointing: true by default on single-GPU SFT within an 88% (under 140 GiB) / 90% (>=140 GiB) VRAM budget (trading 75.8 to 151.0 GiB peak allocated VRAM on max-batch shapes, staying <= 151.0 GiB on 178.4 GiB B200). The 3 single-row graphed shapes (1k x 1, 2k x 1, 4k x 1) carry ~61% of the log-gain while the other 9 shapes average 1.41x."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
