@@ -1,7 +1,10 @@
-# Submission
+# opt-inkling · Inkling-2-Mini
 
-## Track
-`opt-inkling` | `thinkingmachines/Inkling-2-Mini` | `sft-step-time` | `inkling2-mini-sft-lora-1gpu` | partner: `modal` | lead: `@Pranav-Karra-3301` | fork: `Pranav-Karra-3301/halo` @ `opt-inkling` (pending push)
+Team lead: @Pranav-Karra-3301
+
+Public branch: `opt-inkling-wave6a` · LoRA SFT step time · Modal
+
+**3.4802× with BF16 experts.** The separate 4.6226× FP8 experiment is excluded from this submission.
 
 ## What changed and why
 Accelerates Inkling-2-Mini LoRA SFT on 1× B200 (`023238e9`, 7/7 `compare.py` checks):
@@ -25,10 +28,18 @@ Sensitive paths (`@Pranav-Karra-3301`, 2026-12-06): `halo/trainers/{sft,hidden_s
 | 32k×1 / max(1) | OOM | 12285.2 / 12285.2 | -/153.4; -/153.4 |
 
 ## How to reproduce
+
+Use the Blackwell 1.3.0 image. Run the following for one point.
 ```bash
 python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1
 ```
 Cold zero-cache B200 run: `128.94 s` (`2.15 min`, `run.minutes: 2.2`, `11,900.0` tok/s, `84.5` GiB) vs warm base `81.71 s` (`3,798.1` tok/s), identical `batch_digests_sha256` (`studies/inkling_w6a_cold_measure_receipt.txt`). Artifacts: `competition/artifacts/opt-inkling/{result.json,report.txt,wave6a_launch_logs.tar.xz,studies/*}`.
+
+Full comparison with three repeats per side
+
+```bash
+python scripts/benchmarks/reference/compare.py run inkling2-mini-sft-lora-1gpu --base 4a6c0a60420262c1da8de11b32277a0d1bc1581b --repeats 3
+```
 
 ## Builds on & limits
 Built on Halo (`4a6c0a604202`) and image packages (PyTorch, FlexAttention, Triton, FA4, Liger). Adaptive 1-GPU GC relaxes `gradient_checkpointing: true` toward 88% VRAM after step 2 even with `gradient_checkpointing_plan=off` (honoring `every_n_layers`). Caveats (`limitations`): OOM-retry omits RNG/metric restore; graph replay skips late hooks; metadata keys on `input_ids`; shared per-device scratch across streams; non-bit-reproducible at `>=2k`; multi-node and Inkling-2-Small EP4/EP8 unbenchmarked.
