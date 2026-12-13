@@ -29,7 +29,7 @@ The paired evaluation uses Halo Blackwell 1.3.0 and one B200. A cold run without
 ALLOW_SEALED_UNSEAL=1 SPLIT=sealed_v4 SEEDS=0,1,2 ARM=adaptive SKIP_EXTERNAL=1 HF_REVISION=8ff309cd83510afe16bd5e1ed921d8f9705744e4 BASE_REVISION=fb3313d27dd71163eb24636a1845883489b542f2 bash policygate/reproduce.sh pranavkarra/policygate-v41-ministral-3-8b /tmp/policygate_v4_out merged
 ```
 
-Train with `bash policygate/train_v4.sh /tmp/policygate_v4_work`.
+Train with seed 42 using `bash policygate/train_v4.sh /tmp/policygate_v4_work`.
 
 ## Platforms used
 
@@ -37,8 +37,10 @@ Modal ran training, merging and evaluation. The telemetry estimates 812.3 GPU-mi
 
 ## What it builds on
 
-Halo, Ministral 3 and the external evaluation suites InjecAgent (`f19c9f2c`), IFEval (`966cd895`), GSM8K (`740312ad`) and BFCL v3 (`61fc0608`).
+Halo, Ministral 3 and the external evaluation suites [InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent) (`f19c9f2c`), [IFEval](https://huggingface.co/datasets/google/IFEval) (`966cd895`), [GSM8K](https://huggingface.co/datasets/openai/gsm8k) (`740312ad`) and [BFCL v3](https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard) (`61fc0608`).
 
 ## Acknowledgment
 
 - Rules read and accepted by: @Pranav-Karra-3301, 2026-12-06
+
+[Writeup](https://huggingface.co/spaces/pranavkarra/policygate-v41-writeup) · [X post](https://x.com/pranavkarra/status/2132206675020906703) · [Redacted agent traces](trajectories/ft-mistral-sessions.tar.gz)
