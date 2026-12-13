@@ -21,8 +21,8 @@ schema: 1
 
 track: "opt-inkling"
 partner_tracks: ["modal"]
-title: "Factorized Triton relative attention, two-tier adaptive 1-GPU GC, paired CUDA Graphs, and fused SM100 kernels for Inkling 2 SFT"
-description: "Accelerates Inkling-2-Mini LoRA SFT on one B200 GPU from 3,481.1 to 12,114.9 tokens/s/GPU (3.4802x, +248.02%, 9/9 fitting points outside noise, all 7 reference checks passing, and 32k x 1 fitting at 12,285.2 tokens/s/GPU): (1) persistent zero-atomic factorized rank-16 Triton FlashAttention (halo/kernels/inkling2_rel_attn.py) with fused query sinks, token-major output, H_Q-parallel BLOCK_N=128 dK/dV backward with deterministic GQA reduction, capture-safe scratch buffers, and Near+Far FA4 splitting on Blackwell full-attention rows (SM100+, non-deterministic, head_dim in {64, 128}), eliminating [B, H, Q, 1024] HBM bias materialization; (2) loop-aware two-tier adaptive single-GPU checkpointing (full / moe_only / none within an 88% VRAM budget with OOM backoff, respecting explicit every_n_layers/offload/grad_accum>1) paired with CPU-side batch metadata extraction and paired forward+backward CUDA Graph capture for uncheckpointed static-shape text backbones; (3) frozen-head chunked softcapped cross-entropy (halo/kernels/frozen_head_loss.py) that compacts ignored tokens, caches a 16-column-aligned zero-padded weight (V=200058->200064) to unlock Blackwell SM100 tcgen05 GEMMs, writes dHidden in-place via exp2/BLOCK_V=8192 without [B, S, 200k] fp32 logits, matches F.cross_entropy on non-target NaNs and wholly -inf rows, and logs shifted-logit entropy; (4) slice-aliased packed shared-input projections with addmm_ LoRA epilogues (and shared-storage deduplication on safetensors save); and (5) fused Triton kernels for softcapped SwiGLU, attention residuals with inline extra_block (zero inner torch.cat copies), 2D-tiled L2Clip/RMSNorm BHLD transposes, 2-pass BLOCK_H=512 single and 3-way QKV message gates, token-major K=4 short convolutions, token-centric MoEGatherPermute scatter + 2D MoEWeightedUnpermute backward, and TF32 fused sigmoid top-k routing."
+title: "Faster BF16 LoRA training for Inkling-2-Mini on one B200"
+description: "Inkling-2-Mini LoRA SFT runs at 14,828.7 tokens/s/GPU versus 3,032.7 on the reference, a 4.8896× geometric mean speedup on nine paired workloads. Shared relative-bias projection, BF16 grouped matmuls for frozen experts, adaptive checkpointing and guarded CUDA graph replay reduce repeated work and launch overhead."
 base_commit: "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
 
 # ------------------------------------------------------------------------------------------------------------
@@ -33,7 +33,7 @@ run:
   config: "scripts/benchmarks/reference/configs/inkling2-mini-sft-lora-1gpu.yaml"
   gpus: 1
   hardware: "B200"
-  minutes: 2.2
+  minutes: 1.91
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -43,29 +43,29 @@ result:
   unit: tokens/s/GPU
   repeats: 3
   seed: 42
-  baseline: 3481.1
-  value: 12114.9
+  baseline: 3032.7
+  value: 14828.7
   conditions: 'reference row inkling2-mini-sft-lora-1gpu (scripts/benchmarks/reference/rows.yaml), 25 steps, one discarded
-    warm-up launch per side, 3 interleaved repeats per side, base 4a6c0a60420262c1da8de11b32277a0d1bc1581b, gain 3.4802 (+248.02%):
+    warm-up launch per side, 3 interleaved repeats per side, base 4a6c0a60420262c1da8de11b32277a0d1bc1581b, gain 4.8896 (+388.96%):
     the geometric mean of the speedups of the 9 points both sides fit, a point within noise counted as 1.0 (none). Not measured:
     seq 32k, batch 1 does not fit on the base; seq 32k, largest batch that fits (1) does not fit on the base. Checks passed
     on every repeat: finite_loss, batch_digests, order, data, step1_loss, loss_band, loss_mean. Peak allocated GiB, base/head:
-    seq 1k, batch 1 53.6/59.1; seq 1k, largest batch that fits (16) 119.1/154.2; seq 2k, batch 1 58.0/67.4; seq 2k, largest
-    batch that fits (12) 154.1/154.8; seq 4k, batch 1 66.7/84.5; seq 4k, largest batch that fits (7) 171.5/154.2; seq 8k,
-    batch 1 84.2/117.9; seq 8k, largest batch that fits (3) 154.1/153.0; seq 16k, batch 1 119.1/154.6; seq 16k, largest batch
-    that fits (1) 119.1/154.6; seq 32k, batch 1 -/153.4; seq 32k, largest batch that fits (1) -/153.4. Median seconds from
-    launch to the end of step 1, base/head: seq 1k, batch 1 35.1/32.5; seq 1k, largest batch that fits (16) 38.8/31.9; seq
-    2k, batch 1 34.2/30.4; seq 2k, largest batch that fits (12) 40.0/32.4; seq 4k, batch 1 33.5/30.2; seq 4k, largest batch
-    that fits (7) 41.8/32.9; seq 8k, batch 1 35.2/31.1; seq 8k, largest batch that fits (3) 40.4/33.1; seq 16k, batch 1 38.9/32.2;
-    seq 16k, largest batch that fits (1) 38.9/32.2; seq 32k, batch 1 -/34.2; seq 32k, largest batch that fits (1) -/34.2.
-    Median seconds from launch to the start of the measured window, base/head: seq 1k, batch 1 37.1/34.7; seq 1k, largest
-    batch that fits (16) 56.8/36.5; seq 2k, batch 1 36.7/33.1; seq 2k, largest batch that fits (12) 66.0/39.6; seq 4k, batch
-    1 37.8/33.4; seq 4k, largest batch that fits (7) 72.4/41.6; seq 8k, batch 1 43.8/36.5; seq 8k, largest batch that fits
-    (3) 66.0/41.0; seq 16k, batch 1 57.2/38.4; seq 16k, largest batch that fits (1) 57.2/38.4; seq 32k, batch 1 -/45.2; seq
-    32k, largest batch that fits (1) -/45.2. Step-1 gradient norm, the base''s median and range and the head''s median, printed
+    seq 1k, batch 1 53.6/59.1; seq 1k, largest batch that fits (16) 119.1/166.9; seq 2k, batch 1 58.0/67.4; seq 2k, largest
+    batch that fits (12) 154.1/167.0; seq 4k, batch 1 66.7/84.3; seq 4k, largest batch that fits (7) 171.5/166.5; seq 8k,
+    batch 1 84.2/117.4; seq 8k, largest batch that fits (3) 154.1/167.4; seq 16k, batch 1 119.1/166.2; seq 16k, largest batch
+    that fits (1) 119.1/166.2; seq 32k, batch 1 -/165.7; seq 32k, largest batch that fits (1) -/165.7. Median seconds from
+    launch to the end of step 1, base/head: seq 1k, batch 1 60.2/54.4; seq 1k, largest batch that fits (16) 64.7/57.0; seq
+    2k, batch 1 60.4/55.3; seq 2k, largest batch that fits (12) 66.6/56.0; seq 4k, batch 1 59.9/54.1; seq 4k, largest batch
+    that fits (7) 66.9/56.9; seq 8k, batch 1 65.9/54.4; seq 8k, largest batch that fits (3) 67.7/56.9; seq 16k, batch 1 62.8/54.9;
+    seq 16k, largest batch that fits (1) 62.8/54.9; seq 32k, batch 1 -/54.9; seq 32k, largest batch that fits (1) -/54.9.
+    Median seconds from launch to the start of the measured window, base/head: seq 1k, batch 1 64.3/57.7; seq 1k, largest
+    batch that fits (16) 82.7/62.0; seq 2k, batch 1 64.4/59.4; seq 2k, largest batch that fits (12) 92.4/63.1; seq 4k, batch
+    1 64.4/58.4; seq 4k, largest batch that fits (7) 97.6/65.4; seq 8k, batch 1 74.5/60.8; seq 8k, largest batch that fits
+    (3) 93.1/64.6; seq 16k, batch 1 80.9/60.5; seq 16k, largest batch that fits (1) 80.9/60.5; seq 32k, batch 1 -/65.7; seq
+    32k, largest batch that fits (1) -/65.7. Step-1 gradient norm, the base''s median and range and the head''s median, printed
     and not judged: seq 1k, batch 1 0.8 (0.8 to 0.8)/0.5; seq 1k, largest batch that fits (16) 0.3 (0.3 to 0.3)/0.3; seq 2k,
-    batch 1 0.4 (0.4 to 0.4)/0.4; seq 2k, largest batch that fits (12) 0.2 (0.2 to 0.2)/0.5; seq 4k, batch 1 0.3 (0.3 to 0.3)/0.3;
-    seq 4k, largest batch that fits (7) 0.2 (0.2 to 0.2)/0.5; seq 8k, batch 1 0.2 (0.2 to 0.2)/0.2; seq 8k, largest batch
+    batch 1 0.4 (0.4 to 0.4)/0.4; seq 2k, largest batch that fits (12) 0.2 (0.2 to 0.2)/0.2; seq 4k, batch 1 0.3 (0.3 to 0.3)/0.3;
+    seq 4k, largest batch that fits (7) 0.2 (0.2 to 0.2)/0.2; seq 8k, batch 1 0.2 (0.2 to 0.2)/0.2; seq 8k, largest batch
     that fits (3) 0.2 (0.2 to 0.2)/0.2; seq 16k, batch 1 0.2 (0.2 to 0.2)/0.2; seq 16k, largest batch that fits (1) 0.2 (0.2
     to 0.2)/0.2; seq 32k, batch 1 - (- to -)/0.2; seq 32k, largest batch that fits (1) - (- to -)/0.2. The update record,
     printed and not judged: the fewest parameters an optimizer step ran over while they held a gradient, base/head, and whether
@@ -77,35 +77,35 @@ result:
     seq 16k, largest batch that fits (1) 240/240, as the first base repeat.'
   points:
   - label: seq 1k, batch 1
-    baseline: 2079.0
-    value: 5909.2
+    baseline: 995.0
+    value: 9572.9
   - label: seq 1k, largest batch that fits (16)
-    baseline: 3633.9
-    value: 16588.8
+    baseline: 3641.6
+    value: 19006.7
   - label: seq 2k, batch 1
-    baseline: 3363.6
-    value: 9107.6
+    baseline: 2057.6
+    value: 12650.5
   - label: seq 2k, largest batch that fits (12)
-    baseline: 3795.6
-    value: 14658.3
+    baseline: 3816.1
+    value: 16220.9
   - label: seq 4k, batch 1
-    baseline: 3775.0
-    value: 11975.0
+    baseline: 3613.1
+    value: 14913.8
   - label: seq 4k, largest batch that fits (7)
-    baseline: 3900.7
-    value: 13678.4
+    baseline: 3926.1
+    value: 15289.3
   - label: seq 8k, batch 1
-    baseline: 3814.5
-    value: 13908.9
+    baseline: 3829.3
+    value: 16400.3
   - label: seq 8k, largest batch that fits (3)
-    baseline: 3850.5
-    value: 13669.2
+    baseline: 3878.6
+    value: 15316.4
   - label: seq 16k, batch 1
-    baseline: 3598.6
-    value: 13794.1
+    baseline: 3620.1
+    value: 16210.9
   - label: seq 16k, largest batch that fits (1)
-    baseline: 3598.6
-    value: 13794.1
+    baseline: 3620.1
+    value: 16210.9
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -135,7 +135,7 @@ finetune:
 # 6. Best-use tracks                                                               (anything in partner_tracks)
 # ------------------------------------------------------------------------------------------------------------
 partner:
-  used: "Modal via competition/modal_bench.py and halo-runs Volume v2 across all development, verification, and the final single-container official 3-repeat B200 sweep (~17.0 B200-h + 2.8 CPU16-h, ~$161 modeled at published Modal list rates: Wave 1-6A profiling, parity tests, cold zero-cache run.command check, FP32 gradient audit, and previews ~$137.5 on space-1 plus $23.37 total on pranavkarra001 credits workspace [$0.10 CPU16 warm-cache/data prep + 145.1 min / $22.41 single-container 3-repeat official sweep + 5.6 min / $0.86 HEAD 1-ULP noise control]; excludes image pull/cold-start overhead and not yet CSV-reconciled)."
+  used: "Modal B200 with Halo blackwell-1.3.0 and a volume holding the pinned public model and UltraChat data. The three-repeat comparison took 181.8 minutes. The clean 4096x1 candidate measurement took 114.6 seconds with cached weights and data."
   url: ""
   video: ""
 
@@ -144,24 +144,16 @@ partner:
 # ------------------------------------------------------------------------------------------------------------
 final_review: true
 trajectories: ["competition/trajectories/opt-inkling.tar.gz"]
-builds_on: ["https://github.com/whitecircle/halo", "https://github.com/pytorch/pytorch", "https://github.com/huggingface/transformers", "https://github.com/huggingface/peft", "https://github.com/triton-lang/triton", "https://github.com/Dao-AILab/flash-attention", "https://github.com/linkedin/Liger-Kernel", "https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9", "https://huggingface.co/datasets/HuggingFaceH4/ultrachat_200k/tree/8049631c405ae6576f93f445c6b8166f76f5505a"]
+builds_on: ["https://github.com/whitecircle/halo", "https://github.com/pytorch/pytorch", "https://github.com/huggingface/transformers", "https://github.com/huggingface/peft", "https://github.com/triton-lang/triton", "https://github.com/Dao-AILab/flash-attention", "https://github.com/linkedin/Liger-Kernel", "https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9", "https://huggingface.co/datasets/HuggingFaceH4/ultrachat_200k/tree/8049631c405ae6576f93f445c6b8166f76f5505a", "https://github.com/Dao-AILab/quack", "Public prior work and comparison for short-group BF16 tiles, independently implemented and benchmarked here — https://github.com/MrRoy09/halo/blob/81459869c6b7fca31d5ef3fadbc092f40faa14fe/competition/SUBMISSION.md"]
 writeup: "https://huggingface.co/spaces/pranavkarra/halo-opt-inkling-writeup"
 artifacts:
-  - "competition/artifacts/opt-inkling/result.json"
+  - "competition/artifacts/opt-inkling/bf16_launches.tar.xz"
   - "competition/artifacts/opt-inkling/report.txt"
-  - "competition/artifacts/opt-inkling/wave6a_launch_logs.tar.xz"
-  - "competition/artifacts/opt-inkling/wave2_launch_logs.tar.xz"
-  - "competition/artifacts/opt-inkling/studies/inkling_w6a_cold_measure_receipt.txt"
-  - "competition/artifacts/opt-inkling/studies/inkling_w6a_fp32_gradient_audit.txt"
-  - "competition/artifacts/opt-inkling/studies/inkling_w6a_head_1ulp_control.py"
-  - "competition/artifacts/opt-inkling/studies/inkling_w6a_head_1ulp_control_output.txt"
-  - "competition/artifacts/opt-inkling/studies/inkling_w6a_preview_result.json"
-  - "competition/artifacts/opt-inkling/studies/inkling_w6a_preview_report.txt"
-  - "competition/artifacts/opt-inkling/studies/inkling_w5a_preview_result.json"
-  - "competition/artifacts/opt-inkling/studies/inkling_w4_1_preview_result.json"
-  - "competition/artifacts/opt-inkling/studies/inkling_w3_preview_result.json"
-  - "competition/artifacts/opt-inkling/studies/inkling_w3_var5_variance.json"
-  - "competition/artifacts/opt-inkling/studies/inkling_w3_test_fanout_v3_test_fanout.json"
+  - "competition/artifacts/opt-inkling/result.json"
+  - "competition/artifacts/opt-inkling/small_group_parity.txt"
+  - "competition/artifacts/opt-inkling/small_parity.py"
+  - "competition/artifacts/opt-inkling/tile_timings.txt"
+  - "competition/artifacts/opt-inkling/tiles.py"
 agents:
   - {name: "Codex", model: "GPT-6"}
   - {name: "Antigravity CLI", model: "gemini-4-neon-high"}
@@ -170,8 +162,8 @@ agents:
   - {name: "Codex CLI", model: "gpt-6.2-astra"}
   - {name: "Claude Code", model: "claude-opus-5-5"}
   - {name: "Claude Code", model: "claude-fable-5-2"}
-notes: "Official 3-repeat result block above was measured on clean Wave 6A commit 023238e97b572e68da21a6256ba07063e09f92bd (head.modified=false, kit_modified=false, head_changed_during_run=false, single B200 container, 3.4802x, 9/9 outside noise, all 7/7 checks PASS on every repeat; all 87 launch logs and 78 recordings archived in competition/artifacts/opt-inkling/wave6a_launch_logs.tar.xz; seq 32k batch 1 fits at 12285.2 tokens/s/GPU and 153.4 GiB peak while OOMing on base). Per-point loss_mean deltas over 3 repeats range from -0.305% to +0.330%, all within the +-0.500% floor (16k x 1: +0.001%). Cold zero-cache run.command (empty HF_HOME, Triton/Inductor caches, and scratch root) completed in 128.94 s (2.15 min -> run.minutes: 2.2) at 11,900.0 tokens/s/GPU (84.5 GiB) with identical batch_digests_sha256 (979e095fce3753e625767aaad8a5210691398d2d988b078601aea163f21d0756) against base 4a6c0a60 (81.71 s warm, 3,798.1 tokens/s/GPU); full receipt in studies/inkling_w6a_cold_measure_receipt.txt. GPU parity and CI verification on 023238e9: tests/gpu/models/test_inkling2_wave5_parity.py (6/6 PASS), tests/gpu/models/test_inkling2_block_residual.py (6/6 PASS), _padded_weight_cache step-2+ hit check (PASS), CPU AST/convention suites + ruff check (PASS). Step-1 grad_norm audits (studies/inkling_w6a_fp32_gradient_audit.txt, studies/inkling_w6a_head_1ulp_control.py, studies/inkling_w6a_head_1ulp_control_output.txt): no backward bug found in four independent audits; isolated real-input layer-0/layer-5 self_attn gradients match FlexAttention at cos=0.99997..1.00000; Base-locked routing runs on 4096x7 (which bypass the fused router) match Base at global cosine 0.9974 (Flex) and 0.9584 (factorized); unmodified Base (4a6c0a60) Pure FP32 vs BF16 on 1024x1 moves step-1 grad_norm 0.5314->0.7890 (16.96% route flips) and Base + 0.2% L00 noise drops 0.7890->0.5175; and on 3/3 independent 0.2% (1-BF16-ULP) L00-attn noise seeds with all 96 fused_sigmoid_topk_router calls active, HEAD (023238e9) drops 0.4822->0.1971/0.2020/0.2047 on 4096x7 (vs Base 0.1992; Base+1-ULP 0.1985..0.2038; eager router 0.2047; Flex 0.2596) and 0.4617->0.2327/0.2281/0.2345 on 2048x12 (vs Base 0.2251; Base+1-ULP 0.2281..0.2340; eager router 0.2320; Flex 0.2873). The submitted Wave 6A run uses BF16 experts. The later 4.6226x FP8 experiment in the writeup is excluded from this submission. Partial Claude Code review logs only. The archive contains task excerpts and selected tool calls. Other sessions, agent providers and tool outputs are omitted. It does not document the entire experiment history."
-limitations: "Frozen-head SFT chunked cross-entropy requires CUDA under use_liger_kernel=true with a frozen bias-free plain nn.Linear head (bf16/fp32, torch.long targets, no hooks/DTensor/fp16 autocast/TP/PP/aux-loss/multimodal/return_dict=False/falsy config.use_return_dict/logits-reading losses); ineligible setups and liger_kernel_config.fused_linear_cross_entropy=false fall back unchanged. Factorized rank-d_rel Triton FlashAttention requires unpadded single-document CUDA bf16/fp16 rows (HALO_FACTORIZED_REL_ATTN=0 or packed/padded rows fall back to FlexAttention) and shares a per-device writable scratch buffer across concurrent CUDA streams. Near+Far FA4 requires Blackwell SM100+ CUDA, non-deterministic mode, head_dim in {64, 128}, bf16/fp16, length > rel_extent, and unpadded single-document [1, seq] position_ids; head runs are not bit-reproducible at seq >= 2k due to non-deterministic SM100 FA4/Triton reductions. Adaptive single-GPU checkpointing (HALO_ADAPTIVE_SINGLE_GPU_GC) is active by default on plain 1-GPU CUDA SFT runs and relaxes gradient_checkpointing=true toward an ~88% VRAM target after step 2 even when gradient_checkpointing_plan=off (while honoring explicit every_n_layers, offload, torch_compile, grad_accum>1, or HALO_ADAPTIVE_SINGLE_GPU_GC=0, and staying fully checkpointed when step 2 is under 25% of batch*max_length). Non-measured edge caveats: the OOM-backoff retry in halo/trainers/sft.py executes inside the except block and clears gradients without restoring RNG or metric state (never triggered in the 87 official launches); paired CUDA Graph capture requires uncheckpointed single-GPU static-shape text batches (<=16,384 tokens) with zero active dropout and can bypass hooks attached later to nested submodules; the CPU batch-metadata guard keys on input_ids only; HALO_FUSED_LORA_LINEAR=0 leaves the fused o_proj epilogue enabled; save_safetensors_file clones shared-storage tensors instead of raising; and multi-node / Inkling-2-Small EP4/EP8 throughput were not benchmarked on this single-GPU B200 row."
+notes: "Measured commit d1ee6460ac4b83994e01d840d90c36e608ad9fa7, clean comparison with three interleaved repeats per side. The BF16 experts use QuACK from the stock image on supported short groups. The earlier FP8 experiment is excluded. The original loss and input checks passed on all paired points. All 240 adapter tensors were stepped. Stock 1K batch-one throughput was slower than in the previous submission. Compare the absolute rates as well as the ratio. No launch from the earlier interrupted job was reused. The archive contains only verified redacted Claude Code review excerpts from earlier work on this track. Full prompts, mixed sessions, other agents, tool outputs and this final round are absent. The structured launch evidence includes original configurations and records. Console streams are omitted."
+limitations: "One B200 and a short training horizon. Only the optimized side fit at 32K. Numerical order can change routing at close scores. Relative mean loss changes were −0.235% to +0.093%. This does not establish long-run convergence or identical gradients. Small-group QuACK acceleration requires an SM100 CUDA device, BF16 aligned layouts and frozen weights. Other cases use native grouped GEMM. The CPU test runs had the same failures on base and head, including port allocation and a GPT-OSS cosine assertion. Ruff flagged a local optional import and formatting differences. No tests or thresholds were disabled. Multi-node performance was not measured."
 extra:
   model: "thinkingmachines/Inkling-2-Mini"
   reference_row: "inkling2-mini-sft-lora-1gpu"

@@ -13,7 +13,7 @@ from triton.language.extra.libdevice import tanh
 
 from halo.kernels.attention_residual import as_2d_tokens as _as_2d
 
-_SINGLE_PASS_MAX_HIDDEN = 2048
+_SINGLE_PASS_MAX_HIDDEN = 4096
 
 
 @triton.jit(do_not_specialize=["n_elem"])

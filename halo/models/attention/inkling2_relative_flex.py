@@ -92,10 +92,10 @@ def register_fa4_determinism_check(predicate: Callable[[], bool]) -> None:
 
 
 def _fa4_far_supported(device: torch.device, dtype: torch.dtype, head_dim: int) -> bool:
-    """True when the Blackwell FA4 far pass is safe: SM100+, 16-bit, head_dim in (64, 128), and non-deterministic."""
+    """True when the Blackwell FA4 far pass is safe: SM100/SM103, 16-bit, head_dim in (64, 128), non-deterministic."""
     if device.type != "cuda" or dtype not in (torch.bfloat16, torch.float16) or head_dim not in _FA4_HEAD_DIMS:
         return False
-    if torch.cuda.get_device_capability(device)[0] < 10:
+    if torch.cuda.get_device_capability(device)[0] != 10:
         return False
     if torch.are_deterministic_algorithms_enabled():
         return False
@@ -421,9 +421,9 @@ def inkling2_relative_flex_attention(
                 out_near, lse_near = factorized_rel_attn_near(
                     query, key, value, factorized_bias.states, factorized_bias.proj, scaling, extent
                 )
-                q_far = query[:, :, extent:, :].transpose(1, 2).contiguous()
-                k_far = key[:, :, :-extent, :].transpose(1, 2).contiguous()
-                v_far = value[:, :, :-extent, :].transpose(1, 2).contiguous()
+                q_far = query[:, :, extent:, :].transpose(1, 2)
+                k_far = key[:, :, :-extent, :].transpose(1, 2)
+                v_far = value[:, :, :-extent, :].transpose(1, 2)
                 out_far, lse_far = fa4_fn(q_far, k_far, v_far, softmax_scale=scaling, causal=True, return_lse=True)
             return combine_near_far_sinks_and_transpose(out_near, lse_near, out_far, lse_far, sinks, extent), None
 
@@ -484,9 +484,9 @@ def inkling2_relative_flex_attention(
                 use_batched=use_batched,
                 in_window=True,
             )
-            q_far = query[:, :, extent:, :].transpose(1, 2).contiguous()
-            k_far = key[:, :, :-extent, :].transpose(1, 2).contiguous()
-            v_far = value[:, :, :-extent, :].transpose(1, 2).contiguous()
+            q_far = query[:, :, extent:, :].transpose(1, 2)
+            k_far = key[:, :, :-extent, :].transpose(1, 2)
+            v_far = value[:, :, :-extent, :].transpose(1, 2)
             out_far, lse_far = fa4_fn(q_far, k_far, v_far, softmax_scale=scaling, causal=True, return_lse=True)
         return combine_near_far_sinks_and_transpose(out_near, lse_near, out_far, lse_far, sinks, extent), None
 

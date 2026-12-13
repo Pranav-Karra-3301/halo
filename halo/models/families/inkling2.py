@@ -30,7 +30,11 @@ from halo.kernels.inkling2_gates import (
 )
 from halo.kernels.inkling2_rel_attn import factorized_rel_attn_enabled
 from halo.kernels.l2_clip import fused_l2_clip, fused_unweighted_rms_norm_bhld
-from halo.kernels.lora_linear import fused_mul_sigmoid_lora_linear, fused_shared_input_lora_packed
+from halo.kernels.lora_linear import (
+    fused_lora_linear_enabled,
+    fused_mul_sigmoid_lora_linear,
+    fused_shared_input_lora_packed,
+)
 from halo.kernels.short_convolution import fused_dynamic_short_conv_k4, fused_static_short_conv_k4
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
@@ -294,7 +298,8 @@ def _gated_output_projection_forward(self, attn_output: torch.Tensor, hidden_sta
     """``self.linear((attn_output.float() * sigmoid(self.gate_proj(hidden_states).float())).to(dtype))``."""
     gate_logits = self.gate_proj(hidden_states)
     if (
-        type(self.linear) is PeftLoraLinear
+        fused_lora_linear_enabled()
+        and type(self.linear) is PeftLoraLinear
         and _has_no_hooks(self.linear)
         and (fast := extract_fast_lora_params(self.linear, attn_output)) is not None
         and fast[1] is None
@@ -737,7 +742,8 @@ def _attention_forward(upstream, *, is_full: bool):
             attn_output = attn_output.contiguous()
         o_linear = self.o_proj.linear
         if (
-            type(o_linear) is PeftLoraLinear
+            fused_lora_linear_enabled()
+            and type(o_linear) is PeftLoraLinear
             and _has_no_hooks(o_linear)
             and (fast := extract_fast_lora_params(o_linear, attn_output)) is not None
             and fast[1] is None

@@ -301,7 +301,11 @@ def warm_router_topk_kernels(
     if device.type != "cuda" or num_experts > _MAX_FUSED_EXPERTS or top_k > _MAX_FUSED_TOP_K:
         return
     w_dtypes = (dtype,) if dtype == torch.float32 else (dtype, torch.float32)
-    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t):
+    with (
+        torch.inference_mode(False),
+        torch.enable_grad(),
+        torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t),
+    ):
         for w_dtype in w_dtypes:
             x = torch.zeros((4, hidden), device=device, dtype=dtype, requires_grad=True)
             w = torch.zeros((num_experts, hidden), device=device, dtype=w_dtype, requires_grad=False)

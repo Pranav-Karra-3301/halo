@@ -20,11 +20,12 @@ CHECKPOINTING_OFF = 0
 # Device share a prediction may fill. Dropless EP routing moves the hot rank's receive count from step to
 # step, so an EP group plans with more headroom than its measured step showed.
 DENSE_BUDGET_FRACTION = 0.85
-SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.88
+SINGLE_GPU_ADAPTIVE_BUDGET_FRACTION = 0.95
 EP_BUDGET_FRACTION = 0.75
 # Cap bounded-row activation extrapolation so a short measured step never over-extrapolates quadratic workspace.
 MAX_BOUNDED_ROW_SCALE_RATIO = 4.0
-_PASS_POLICY_STATE_ATTR = "_halo_gc_pass_policy_state"
+PASS_POLICY_STATE_ATTR = "_halo_gc_pass_policy_state"
+_PASS_POLICY_STATE_ATTR = PASS_POLICY_STATE_ATTR
 PLAN_OFF_REMEDY = (
     "Set gradient_checkpointing_plan: off (with gradient_checkpointing_kwargs.every_n_layers for a fixed policy)"
 )

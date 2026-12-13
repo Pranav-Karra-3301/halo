@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 
+import numpy as np
 import torch
 import triton
 import triton.language as tl
@@ -22,7 +23,9 @@ from halo.optimizers.stochastic_rounding import (
     require_param_names,
     sr_param_index,
     sr_round_to_bf16,
+    sr_seed_from_mix,
     sr_seed_pair,
+    sr_step_mix,
     stochastic_round_to_bf16,
 )
 from halo.runtime.dtensor import to_local
@@ -71,6 +74,13 @@ _ADAM_MAX_REGISTERS = 32
 # argument when its address is.
 _DIVISIBILITY = tl.constexpr(16)
 _DIVISIBILITY_FLAGS = ("NUMEL_DIVISIBLE", "P_ALIGNED", "GRAD_ALIGNED", "EA_ALIGNED", "EASQ_ALIGNED")
+# Ring depth for pre-allocated pinned staging buffers so async H2D copies never race host writes.
+_STAGING_RING_DEPTH = 3
+
+
+@functools.cache
+def _cached_sr_param_index(name: str) -> int:
+    return sr_param_index(name)
 
 
 @triton.constexpr_function
@@ -246,14 +256,108 @@ def _specialization(divisible: Iterable[tuple[bool, ...]]) -> dict[str, bool]:
     return dict(zip(_DIVISIBILITY_FLAGS, distinct.pop(), strict=True))
 
 
-def _fused_update(p: Tensor, name: str, state: dict, group: dict) -> _FusedUpdate:
+def _fused_update(
+    p: Tensor,
+    name: str,
+    state: dict,
+    group: dict,
+    *,
+    hparams: tuple[float, float, float, float, float, float, float, float] | None = None,
+) -> _FusedUpdate:
     tensors = (to_local(p), to_local(p.grad), to_local(state["exp_avg"]), to_local(state["exp_avg_sq"]))
     step = state["step"]
+    if hparams is None:
+        beta1, beta2 = group["betas"]
+        hparams = (*_step_hparams(group, step), 1.0 - beta1, 1.0 - beta2)
     # The kernel derives both noise streams from the first seed.
-    seed = sr_seed_pair(_SR_KEY, step, sr_param_index(name))[0]
-    beta1, beta2 = group["betas"]
-    hparams = (*_step_hparams(group, step), 1.0 - beta1, 1.0 - beta2)
+    seed = sr_seed_pair(_SR_KEY, step, _cached_sr_param_index(name))[0]
     return _FusedUpdate(p, tensors, hparams, seed, _divisibility(tensors))
+
+
+class _LaunchStagingSlot:
+    """One pinned host buffer pair plus the CUDA event marking when its last async H2D copy finished."""
+
+    __slots__ = ("index_cpu", "hparams_cpu", "index_np", "hparams_np", "event")
+
+    def __init__(self, capacity: int):
+        self.index_cpu = torch.empty((_INDEX_ROWS, capacity), dtype=torch.int64, pin_memory=True)
+        self.hparams_cpu = torch.empty((8, capacity), dtype=torch.float32, pin_memory=True)
+        self.index_np = self.index_cpu.numpy()
+        self.hparams_np = self.hparams_cpu.numpy()
+        self.event: torch.cuda.Event | None = None
+
+
+class _LaunchStagingPool:
+    """Event-guarded ring of contiguous pinned staging tables so steady-state steps avoid per-launch ``pin_memory()``
+    allocations without non-contiguous slice copies."""
+
+    def __init__(self):
+        self._slots: dict[tuple[torch.device, int, int], list[_LaunchStagingSlot]] = {}
+        self._cursor: dict[tuple[torch.device, int, int], int] = {}
+
+    def acquire(self, device: torch.device, slot_id: int, count: int) -> _LaunchStagingSlot:
+        key = (device, slot_id, count)
+        ring = self._slots.get(key)
+        if ring is None:
+            ring = [_LaunchStagingSlot(count) for _ in range(_STAGING_RING_DEPTH)]
+            self._slots[key] = ring
+            self._cursor[key] = 0
+        idx = self._cursor[key]
+        self._cursor[key] = (idx + 1) % len(ring)
+        slot = ring[idx]
+        if slot.event is not None:
+            slot.event.synchronize()
+        return slot
+
+
+def _fill_launch_tables_into(updates: Sequence[_FusedUpdate], index_np: np.ndarray, hparams_np: np.ndarray) -> int:
+    """Populate ``index_np[:, :k]`` and ``hparams_np[:, :k]`` identically to :func:`_launch_tables`."""
+    bases = [tensor.data_ptr() for tensor in updates[0].tensors]
+    sizes = [tensor.element_size() for tensor in updates[0].tensors]
+    per_program = SR_BLOCK_SIZE * _BLOCKS_PER_PROGRAM
+    first_programs = []
+    numels = []
+    seeds = []
+    p_offs = []
+    grad_offs = []
+    ea_offs = []
+    easq_offs = []
+    num_programs = 0
+    for update in updates:
+        t0, t1, t2, t3 = update.tensors
+        n = t0.numel()
+        first_programs.append(num_programs)
+        numels.append(n)
+        seeds.append(update.seed)
+        for col, tensor, base, size in (
+            (p_offs, t0, bases[0], sizes[0]),
+            (grad_offs, t1, bases[1], sizes[1]),
+            (ea_offs, t2, bases[2], sizes[2]),
+            (easq_offs, t3, bases[3], sizes[3]),
+        ):
+            byte_offset = tensor.data_ptr() - base
+            if tensor.numel() != n or not tensor.is_contiguous() or byte_offset % size:
+                raise ValueError(
+                    f"AdamWBF16 steps contiguous, element-aligned local shards: got a {tuple(tensor.shape)} "
+                    f"tensor with strides {tensor.stride()} at byte offset {byte_offset} beside a "
+                    f"{n}-element parameter"
+                )
+            col.append(byte_offset // size)
+        num_programs += (n + per_program - 1) // per_program
+    k = len(updates)
+    index_np[_ROW_FIRST_PROGRAM.value, :k] = first_programs
+    index_np[_ROW_NUMEL.value, :k] = numels
+    index_np[_ROW_SEED.value, :k] = seeds
+    index_np[_ROW_P.value, :k] = p_offs
+    index_np[_ROW_GRAD.value, :k] = grad_offs
+    index_np[_ROW_EA.value, :k] = ea_offs
+    index_np[_ROW_EASQ.value, :k] = easq_offs
+    first_hp = updates[0].hparams
+    if all(update.hparams == first_hp for update in updates):
+        hparams_np[:, :k] = np.asarray(first_hp, dtype=np.float32)[:, None]
+    else:
+        hparams_np[:, :k] = np.asarray([update.hparams for update in updates], dtype=np.float32).T
+    return num_programs
 
 
 def _launch_tables(updates: Sequence[_FusedUpdate]) -> tuple[Tensor, Tensor, int]:
@@ -330,13 +434,30 @@ def _tensors_per_launch(device: torch.device) -> int:
     return 1
 
 
-def _fused_adam_bf16_step(updates: Sequence[_FusedUpdate], grad_scale: Tensor | None, skip: Tensor | None) -> None:
+def _fused_adam_bf16_step(
+    updates: Sequence[_FusedUpdate],
+    grad_scale: Tensor | None,
+    skip: Tensor | None,
+    *,
+    staging_pool: _LaunchStagingPool | None = None,
+    launch_slot: int = 0,
+) -> None:
     """Step non-empty ``updates``, at most :func:`_tensors_per_launch` sharing a group key, in one kernel launch."""
-    index, hparams, num_programs = _launch_tables(updates)
     device = updates[0].tensors[0].device
-    # A pageable copy would synchronize the stream at the step's head.
-    index = index.pin_memory().to(device, non_blocking=True)
-    hparams = hparams.pin_memory().to(device, non_blocking=True)
+    k = len(updates)
+    if staging_pool is not None and device.type == "cuda" and torch.cuda.is_available():
+        slot = staging_pool.acquire(device, launch_slot, k)
+        num_programs = _fill_launch_tables_into(updates, slot.index_np, slot.hparams_np)
+        index = slot.index_cpu.to(device, non_blocking=True)
+        hparams = slot.hparams_cpu.to(device, non_blocking=True)
+        if slot.event is None:
+            slot.event = torch.cuda.Event()
+        slot.event.record(torch.cuda.current_stream(device))
+    else:
+        index, hparams, num_programs = _launch_tables(updates)
+        # A pageable copy would synchronize the stream at the step's head.
+        index = index.pin_memory().to(device, non_blocking=True)
+        hparams = hparams.pin_memory().to(device, non_blocking=True)
     _launch_fused(updates, index, hparams, num_programs, grad_scale, skip, _tensors_per_launch(device))
 
 
@@ -386,6 +507,43 @@ def _eager_adam_bf16_step(
     torch.autograd.graph.increment_version(p)
 
 
+class _StaticLaunchChunk(NamedTuple):
+    """Precomputed static per-launch metadata for steady-state bf16 CUDA steps."""
+
+    device: torch.device
+    dtype: torch.dtype
+    elem_size: int
+    num_programs: int
+    table_size: int
+    static_divisible: tuple[bool, bool, bool, bool]  # numel, p, ea, easq
+    params: tuple[Tensor, ...]
+    states: tuple[dict, ...]
+    param_indices: tuple[int, ...]
+    group_indices: tuple[int, ...]
+    numels: tuple[int, ...]
+    shapes: tuple[tuple[int, ...], ...]
+    p_ptrs: tuple[int, ...]
+    ea_ptrs: tuple[int, ...]
+    easq_ptrs: tuple[int, ...]
+    p0: Tensor
+    ea0: Tensor
+    easq0: Tensor
+    first_programs_np: np.ndarray
+    numels_np: np.ndarray
+    p_offs_np: np.ndarray
+    ea_offs_np: np.ndarray
+    easq_offs_np: np.ndarray
+
+
+class _StaticFusedPlan(NamedTuple):
+    group_ids: tuple[int, ...]
+    param_counts: tuple[int, ...]
+    group_param_ids: tuple[tuple[int, ...], ...]
+    group_param_names: tuple[tuple[str, ...], ...]
+    all_params: list[Tensor]
+    chunks: tuple[_StaticLaunchChunk, ...]
+
+
 class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
     """bf16 params take the fused Triton step (eager with ``use_triton=False`` or off CUDA), many per launch on
     sm_100/103 and one elsewhere; fp32 params (``fp32_router`` / ``fp32_experts``) take plain AdamW."""
@@ -412,6 +570,307 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
         require_param_names(self.param_groups, type(self).__name__)
         self._use_triton = use_triton
         self._grad_scale: Tensor | None = None
+        self._staging_pool = _LaunchStagingPool()
+        self._static_plan: _StaticFusedPlan | None = None
+        self._static_plan_attempted = False
+
+    def add_param_group(self, param_group: dict) -> None:
+        self._static_plan = None
+        self._static_plan_attempted = False
+        super().add_param_group(param_group)
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        self._static_plan = None
+        self._static_plan_attempted = False
+        super().load_state_dict(state_dict)
+
+    def _build_static_plan(self) -> _StaticFusedPlan | None:
+        """Build a reusable static launch plan when every parameter is a plain contiguous CUDA bf16 tensor with
+        initialized moments, eliminating per-step offset/divisibility recomputation."""
+        if not self._use_triton or not torch.cuda.is_available():
+            return None
+        plain_types = (torch.Tensor, torch.nn.Parameter)
+        divisor = _DIVISIBILITY.value
+        per_program = SR_BLOCK_SIZE * _BLOCKS_PER_PROGRAM
+        pending: dict[tuple, list[tuple[Tensor, dict, int, int, Tensor, Tensor]]] = defaultdict(list)
+        all_params: list[Tensor] = []
+        chunks: list[_StaticLaunchChunk] = []
+
+        def _flush(items: list[tuple[Tensor, dict, int, int, Tensor, Tensor]], device: torch.device) -> bool:
+            p0, _, _, _, ea0, easq0 = items[0]
+            elem_size = p0.element_size()
+            p_base, ea_base, easq_base = p0.data_ptr(), ea0.data_ptr(), easq0.data_ptr()
+            first_programs: list[int] = []
+            numels: list[int] = []
+            shapes: list[tuple[int, ...]] = []
+            p_offs: list[int] = []
+            ea_offs: list[int] = []
+            easq_offs: list[int] = []
+            p_ptrs: list[int] = []
+            ea_ptrs: list[int] = []
+            easq_ptrs: list[int] = []
+            num_programs = 0
+            for p_t, _, _, _, ea_t, easq_t in items:
+                n = p_t.numel()
+                first_programs.append(num_programs)
+                numels.append(n)
+                shapes.append(tuple(p_t.shape))
+                pp, eap, easqp = p_t.data_ptr(), ea_t.data_ptr(), easq_t.data_ptr()
+                if (pp - p_base) % elem_size or (eap - ea_base) % elem_size or (easqp - easq_base) % elem_size:
+                    return False
+                p_ptrs.append(pp)
+                ea_ptrs.append(eap)
+                easq_ptrs.append(easqp)
+                p_offs.append((pp - p_base) // elem_size)
+                ea_offs.append((eap - ea_base) // elem_size)
+                easq_offs.append((easqp - easq_base) // elem_size)
+                num_programs += (n + per_program - 1) // per_program
+            static_div = (
+                numels[0] % divisor == 0,
+                p_ptrs[0] % divisor == 0,
+                ea_ptrs[0] % divisor == 0,
+                easq_ptrs[0] % divisor == 0,
+            )
+            chunks.append(
+                _StaticLaunchChunk(
+                    device=device,
+                    dtype=p0.dtype,
+                    elem_size=elem_size,
+                    num_programs=num_programs,
+                    table_size=_tensors_per_launch(device),
+                    static_divisible=static_div,
+                    params=tuple(x[0] for x in items),
+                    states=tuple(x[1] for x in items),
+                    param_indices=tuple(x[2] for x in items),
+                    group_indices=tuple(x[3] for x in items),
+                    numels=tuple(numels),
+                    shapes=tuple(shapes),
+                    p_ptrs=tuple(p_ptrs),
+                    ea_ptrs=tuple(ea_ptrs),
+                    easq_ptrs=tuple(easq_ptrs),
+                    p0=p0,
+                    ea0=ea0,
+                    easq0=easq0,
+                    first_programs_np=np.asarray(first_programs, dtype=np.int64),
+                    numels_np=np.asarray(numels, dtype=np.int64),
+                    p_offs_np=np.asarray(p_offs, dtype=np.int64),
+                    ea_offs_np=np.asarray(ea_offs, dtype=np.int64),
+                    easq_offs_np=np.asarray(easq_offs, dtype=np.int64),
+                )
+            )
+            return True
+
+        for g_idx, group in enumerate(self.param_groups):
+            for p, name in zip(group["params"], group["param_names"], strict=True):
+                state = self.state.get(p)
+                if (
+                    not state
+                    or type(p) not in plain_types
+                    or p.dtype != torch.bfloat16
+                    or not p.is_cuda
+                    or not p.is_contiguous()
+                    or p.numel() == 0
+                ):
+                    return None
+                ea = state.get("exp_avg")
+                easq = state.get("exp_avg_sq")
+                if (
+                    type(ea) not in plain_types
+                    or type(easq) not in plain_types
+                    or ea.dtype != p.dtype
+                    or easq.dtype != p.dtype
+                    or ea.device != p.device
+                    or easq.device != p.device
+                    or not ea.is_contiguous()
+                    or not easq.is_contiguous()
+                    or ea.numel() != p.numel()
+                    or easq.numel() != p.numel()
+                ):
+                    return None
+                all_params.append(p)
+                static_div = (
+                    p.numel() % divisor == 0,
+                    p.data_ptr() % divisor == 0,
+                    ea.data_ptr() % divisor == 0,
+                    easq.data_ptr() % divisor == 0,
+                )
+                key = (p.device, p.dtype, static_div)
+                bucket = pending[key]
+                bucket.append((p, state, _cached_sr_param_index(name), g_idx, ea, easq))
+                if len(bucket) == _tensors_per_launch(p.device):
+                    if not _flush(bucket, p.device):
+                        return None
+                    bucket.clear()
+        for (device, _, _), bucket in pending.items():
+            if bucket and not _flush(bucket, device):
+                return None
+        if not chunks:
+            return None
+        return _StaticFusedPlan(
+            group_ids=tuple(id(g) for g in self.param_groups),
+            param_counts=tuple(len(g["params"]) for g in self.param_groups),
+            group_param_ids=tuple(tuple(id(p) for p in g["params"]) for g in self.param_groups),
+            group_param_names=tuple(tuple(g["param_names"]) for g in self.param_groups),
+            all_params=all_params,
+            chunks=tuple(chunks),
+        )
+
+    def _invalidate_static_plan(self) -> None:
+        self._static_plan = None
+        self._static_plan_attempted = False
+
+    def _try_static_step(self, grad_scale: Tensor | None, skip: Tensor | None) -> bool:
+        """Fast steady-state path for all-bf16 CUDA runs, supporting both ``grad_scale`` and device ``skip`` flags.
+        If a previous step rolled back via :meth:`settle_step`, swapped parameters across groups, or mutated names,
+        the plan is invalidated (and rebuilt on the fallback step) rather than applying stale hyperparameters."""
+        plan = self._static_plan
+        if plan is None:
+            return False
+        if len(self.param_groups) != len(plan.group_ids) or any(
+            id(g) != gid
+            or len(g["params"]) != cnt
+            or tuple(id(p) for p in g["params"]) != pids
+            or tuple(g["param_names"]) != pnames
+            for g, gid, cnt, pids, pnames in zip(
+                self.param_groups,
+                plan.group_ids,
+                plan.param_counts,
+                plan.group_param_ids,
+                plan.group_param_names,
+                strict=True,
+            )
+        ):
+            self._invalidate_static_plan()
+            return False
+
+        divisor = _DIVISIBILITY.value
+        chunk_grads: list[tuple[Tensor, list[int], bool]] = []
+        for chunk in plan.chunks:
+            grads: list[Tensor] = []
+            grad_ptrs: list[int] = []
+            for p, st, n, shp, pp, eap, easqp in zip(
+                chunk.params,
+                chunk.states,
+                chunk.numels,
+                chunk.shapes,
+                chunk.p_ptrs,
+                chunk.ea_ptrs,
+                chunk.easq_ptrs,
+                strict=True,
+            ):
+                g = p.grad
+                if (
+                    g is None
+                    or self.state.get(p) is not st
+                    or type(g) is not torch.Tensor
+                    or p.dtype != chunk.dtype
+                    or p.device != chunk.device
+                    or tuple(p.shape) != shp
+                    or not p.is_contiguous()
+                    or g.dtype != chunk.dtype
+                    or g.device != chunk.device
+                    or not g.is_contiguous()
+                    or g.numel() != n
+                    or p.data_ptr() != pp
+                    or st.get("exp_avg") is None
+                    or st["exp_avg"].data_ptr() != eap
+                    or st.get("exp_avg_sq") is None
+                    or st["exp_avg_sq"].data_ptr() != easqp
+                ):
+                    self._invalidate_static_plan()
+                    return False
+                grads.append(g)
+                grad_ptrs.append(g.data_ptr())
+            grad_aligned = grad_ptrs[0] % divisor == 0
+            if any((ptr % divisor == 0) != grad_aligned for ptr in grad_ptrs[1:]):
+                self._invalidate_static_plan()
+                return False
+            g_base = grad_ptrs[0]
+            elem_size = chunk.elem_size
+            if any((ptr - g_base) % elem_size != 0 for ptr in grad_ptrs):
+                self._invalidate_static_plan()
+                return False
+            chunk_grads.append((grads[0], [(ptr - g_base) // elem_size for ptr in grad_ptrs], grad_aligned))
+
+        # Validation succeeded — advance steps and launch every chunk through the pinned staging ring.
+        step_mix_cache: dict[int, int] = {}
+        group_hparams_cache: dict[tuple[int, int], tuple[float, float, float, float, float, float, float, float]] = {}
+        group_betas = [
+            (g["betas"][0], g["betas"][1], 1.0 - g["betas"][0], 1.0 - g["betas"][1]) for g in self.param_groups
+        ]
+
+        for slot_idx, (chunk, (g0, grad_offs, grad_aligned)) in enumerate(zip(plan.chunks, chunk_grads, strict=True)):
+            k = len(chunk.params)
+            slot = self._staging_pool.acquire(chunk.device, slot_idx, k)
+            index_np = slot.index_np
+            hparams_np = slot.hparams_np
+            index_np[_ROW_FIRST_PROGRAM.value, :k] = chunk.first_programs_np
+            index_np[_ROW_NUMEL.value, :k] = chunk.numels_np
+            index_np[_ROW_P.value, :k] = chunk.p_offs_np
+            index_np[_ROW_GRAD.value, :k] = grad_offs
+            index_np[_ROW_EA.value, :k] = chunk.ea_offs_np
+            index_np[_ROW_EASQ.value, :k] = chunk.easq_offs_np
+
+            seeds = [0] * k
+            hp_list: list[tuple[float, float, float, float, float, float, float, float]] = []
+            for i in range(k):
+                st = chunk.states[i]
+                step = st["step"] + 1
+                st["step"] = step
+                step_mix = step_mix_cache.get(step)
+                if step_mix is None:
+                    step_mix = sr_step_mix(_SR_KEY, step)
+                    step_mix_cache[step] = step_mix
+                seeds[i] = sr_seed_from_mix(step_mix, chunk.param_indices[i])
+                g_idx = chunk.group_indices[i]
+                hp_key = (g_idx, step)
+                hp = group_hparams_cache.get(hp_key)
+                if hp is None:
+                    _, _, omb1, omb2 = group_betas[g_idx]
+                    hp = (*_step_hparams(self.param_groups[g_idx], step), omb1, omb2)
+                    group_hparams_cache[hp_key] = hp
+                hp_list.append(hp)
+
+            index_np[_ROW_SEED.value, :k] = seeds
+            first_hp = hp_list[0]
+            if all(hp == first_hp for hp in hp_list):
+                hparams_np[:, :k] = np.asarray(first_hp, dtype=np.float32)[:, None]
+            else:
+                hparams_np[:, :k] = np.asarray(hp_list, dtype=np.float32).T
+
+            index = slot.index_cpu.to(chunk.device, non_blocking=True)
+            hparams = slot.hparams_cpu.to(chunk.device, non_blocking=True)
+            if slot.event is None:
+                slot.event = torch.cuda.Event()
+            slot.event.record(torch.cuda.current_stream(chunk.device))
+
+            numel_div, p_al, ea_al, easq_al = chunk.static_divisible
+            _adam_bf16_sr_kernel[(chunk.num_programs,)](
+                chunk.p0,
+                g0,
+                chunk.ea0,
+                chunk.easq0,
+                index,
+                hparams,
+                k,
+                grad_scale if grad_scale is not None else g0,
+                skip if skip is not None else g0,
+                HAS_GRAD_SCALE=grad_scale is not None,
+                HAS_SKIP=skip is not None,
+                NUMEL_DIVISIBLE=numel_div,
+                P_ALIGNED=p_al,
+                GRAD_ALIGNED=grad_aligned,
+                EA_ALIGNED=ea_al,
+                EASQ_ALIGNED=easq_al,
+                TABLE_SIZE=chunk.table_size,
+                BLOCKS_PER_PROGRAM=_BLOCKS_PER_PROGRAM,
+                BLOCK_SIZE=SR_BLOCK_SIZE,
+                num_warps=_ADAM_NUM_WARPS,
+                maxnreg=_ADAM_MAX_REGISTERS,
+            )
+
+        torch.autograd.graph.increment_version(plan.all_params)
+        return True
 
     def defer_grad_scale(self, scale: Tensor) -> None:
         """Multiply every gradient by ``scale`` (a device fp32 scalar) once, inside the next :meth:`step`. Each is
@@ -433,12 +892,18 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
 
         grad_scale, self._grad_scale = self._grad_scale, None
         skip = self._take_step_skip(self.param_groups)
+        if self._try_static_step(grad_scale, skip):
+            return loss
         # A full launch goes out at once, so the GPU starts on it while the host builds the rest.
         pending: dict[tuple, list[_FusedUpdate]] = defaultdict(list)
         fused_params = []
+        launch_slot = 0
         for group in self.param_groups:
             # They carry the group's hyperparameters, so they live per group (and dtype).
             flagged_operands: dict[torch.dtype, tuple[Tensor, ...]] = {}
+            group_hparams_by_step: dict[int, tuple[float, float, float, float, float, float, float, float]] = {}
+            beta1, beta2 = group["betas"]
+            one_minus_beta1, one_minus_beta2 = 1.0 - beta1, 1.0 - beta2
             for p, name in zip(group["params"], group["param_names"], strict=True):
                 # A param with no grad counts too, so replicas whose grad presence differs agree on its seed's step.
                 state = self.state[p]
@@ -450,15 +915,28 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 if p.grad is None:
                     continue
 
-                if p.dtype == torch.bfloat16 and self._use_triton and p.is_cuda:
+                can_fuse_triton = self._use_triton and p.is_cuda and p.dtype == torch.bfloat16
+                if can_fuse_triton:
                     fused_params.append(p)
-                    update = _fused_update(p, name, state, group)
+                    step = state["step"]
+                    hp = group_hparams_by_step.get(step)
+                    if hp is None:
+                        hp = (*_step_hparams(group, step), one_minus_beta1, one_minus_beta2)
+                        group_hparams_by_step[step] = hp
+                    update = _fused_update(p, name, state, group, hparams=hp)
                     if not update.tensors[0].numel():
                         continue
                     launch = pending[update.group_key]
                     launch.append(update)
                     if len(launch) == _tensors_per_launch(update.tensors[0].device):
-                        _fused_adam_bf16_step(launch, grad_scale, skip)
+                        _fused_adam_bf16_step(
+                            launch,
+                            grad_scale,
+                            skip,
+                            staging_pool=self._staging_pool,
+                            launch_slot=launch_slot,
+                        )
+                        launch_slot += 1
                         launch.clear()
                     continue
                 beta1, beta2, step_size, bc2_sqrt, eps, wd_factor = _step_hparams(group, state["step"])
@@ -474,7 +952,7 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                         wd_factor,
                         beta1,
                         beta2,
-                        sr_seed_pair(_SR_KEY, state["step"], sr_param_index(name)),
+                        sr_seed_pair(_SR_KEY, state["step"], _cached_sr_param_index(name)),
                         grad_scale,
                         skip,
                     )
@@ -504,9 +982,23 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
 
         for launch in pending.values():
             if launch:
-                _fused_adam_bf16_step(launch, grad_scale, skip)
+                _fused_adam_bf16_step(
+                    launch,
+                    grad_scale,
+                    skip,
+                    staging_pool=self._staging_pool,
+                    launch_slot=launch_slot,
+                )
+                launch_slot += 1
         if fused_params:
             torch.autograd.graph.increment_version(fused_params)
+            if (
+                self._static_plan is None
+                and not self._static_plan_attempted
+                and len(fused_params) == sum(len(g["params"]) for g in self.param_groups)
+            ):
+                self._static_plan_attempted = True
+                self._static_plan = self._build_static_plan()
         return loss
 
 

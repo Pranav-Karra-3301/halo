@@ -1,0 +1,33 @@
+/usr/local/lib/python3.12/dist-packages/torch/autograd/graph.py:869: UserWarning: The AccumulateGrad node's stream does not match the stream of the node that produced the incoming gradient. This may incur unnecessary synchronization and break CUDA graph capture if the AccumulateGrad node's stream is the default stream. This mismatch is caused by an AccumulateGrad node created prior to the current iteration being kept alive. This can happen if the autograd graph is still being kept alive by tensors such as the loss, or if you are using DDP, which will stash a reference to the node. To resolve the mismatch, delete all references to the autograd graph or ensure that DDP initialization is performed under the same stream as subsequent forwards. If the mismatch is intentional, you can use torch.autograd.graph.set_warn_on_accumulate_grad_stream_mismatch(False) to suppress this warning. (Triggered internally at /pytorch/torch/csrc/autograd/input_buffer.cpp:240.)
+  return Variable._execution_engine.run_backward(  # Calls into the C++ engine to run the backward pass
+ok 2304 2304 True 8192 False False
+ok 2304 2304 True 16384 False False
+ok 2304 2304 True 1231 True False
+ok 2304 2304 True 32768 False False
+ok 2304 2304 True 8192 False True
+ok 1152 2304 True 8192 False False
+ok 1152 2304 True 16384 False False
+ok 1152 2304 True 1231 True False
+ok 1152 2304 True 32768 False False
+ok 1152 2304 True 8192 False True
+ok 2304 1152 True 8192 False False
+ok 2304 1152 True 16384 False False
+ok 2304 1152 True 1231 True False
+ok 2304 1152 True 32768 False False
+ok 2304 1152 True 8192 False True
+ok 2304 2304 False 8192 False False
+ok 2304 2304 False 16384 False False
+ok 2304 2304 False 1231 True False
+ok 2304 2304 False 32768 False False
+ok 2304 2304 False 8192 False True
+ok 1152 2304 False 8192 False False
+ok 1152 2304 False 16384 False False
+ok 1152 2304 False 1231 True False
+ok 1152 2304 False 32768 False False
+ok 1152 2304 False 8192 False True
+ok 2304 1152 False 8192 False False
+ok 2304 1152 False 16384 False False
+ok 2304 1152 False 1231 True False
+ok 2304 1152 False 32768 False False
+ok 2304 1152 False 8192 False True
+All 30 checks passed
