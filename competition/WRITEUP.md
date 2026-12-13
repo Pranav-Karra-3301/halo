@@ -1,18 +1,20 @@
-# Optimizing Muse Glimmer 30B single-GPU LoRA SFT in Halo
+# Selective checkpointing on Muse Glimmer 30B
+
+Selective checkpointing lets the decoder retain more intermediate activations when memory allows. Together with fused kernels, it increased throughput from 3,902.0 to 7,210.1 tokens per second on one B200. The geometric mean counts 11 distinct shapes because the two 32k labels describe the same run.
 
 Team lead: @Pranav-Karra-3301
-Track: `opt-meta`, reference row `muse-glimmer-30b-sft-lora-1gpu`, category `sft-step-time`
-Partner track: `modal`
-Model: `meta-models/Muse-Glimmer-30B`, revision `1297fd7dfeac4598948a5d15886968435c81c2b7`
-Dataset: `HuggingFaceH4/ultrachat_200k` split `train_sft`, revision `8049631c405ae6576f93f445c6b8166f76f5505a`
-Base commit: `4a6c0a60420262c1da8de11b32277a0d1bc1581b`
-Measured code commit: `ba40636d00221263f76f45721177019201f5b433`, branch `opt-meta`
 
-## Headline result
+At 16K × 1, retaining activations raised peak allocation from 111.8 to 154.7 GiB. At 32K × 1, the optimized path saved 12.4 GiB. The same planner made different choices as the memory budget tightened. Both paths used the same benchmark row.
 
-On 1 NVIDIA B200 GPU, the reference benchmark geometric mean increases from 3,902.0 to 7,210.1 attended tokens/s/GPU, a gain of 1.8478 or +84.78% across all 11 unique shapes. The row prints 12 labels because sequence length 32,768 at batch 1 and largest batch share one run. Every point sits outside the noise margin with zero slowdowns. Every repeat passes all seven kit equivalence checks (`finite_loss`, `batch_digests`, `order`, `data`, `step1_loss`, `loss_band`, and `loss_mean`) while stepping the same 728 gradient-bearing tensor handles on both sides. At every largest-batch shape, peak allocated GPU memory drops from 165.9 GiB to 153.5 GiB, saving 12.4 GiB across the measured stack.
+## Throughput and memory
 
-The sweep ran inside one Modal B200 container using `public.ecr.aws/whitecircle/halo:blackwell-1.3.0`. Each side ran one discarded warm-up launch, followed by 3 interleaved repeats per shape at seed 42 over 25 steps. Throughput was timed over steps 6 to 25, and `loss_mean` was checked over steps 2 to 25. Both base and head received `HALO_ADAPTIVE_SINGLE_GPU_GC=1` in the environment. At Modal's published on-demand B200 GPU rate of $0.002081/s or $7.4916/h, verified 2026-12-07 at `https://modal.com/pricing`, the geometric-mean throughput gain lowers illustrative GPU compute cost from $0.5333 to $0.2886 per million attended tokens, a 45.88% reduction.
+The optimized path was 1.8478× as fast (+84.78%) across 11 distinct shapes on one B200. At 32,768 tokens, batch one is also the largest batch. Those labels share a measurement. Every shape improved beyond the noise margin. At the largest batch for each length, peak allocation fell from 165.9 to 153.5 GiB.
+
+Both paths updated 728 tensors. Every repeat passed the seven checks on finite loss, batch digests, order, data, first-step loss, loss range and mean loss.
+
+The sweep used one Modal B200 container with `public.ecr.aws/whitecircle/halo:blackwell-1.3.0` and `HALO_ADAPTIVE_SINGLE_GPU_GC=1` on both paths. After a discarded warm-up, each side ran three interleaved repeats of 25 steps at seed 42. Steps 6–25 measured throughput. Steps 2–25 supplied the mean loss.
+
+The cost estimate uses the [Modal rate](https://modal.com/pricing) recorded on December 7, 2026, of $0.002081 per GPU-second ($7.4916 per hour). At the measured geometric means, one million attended tokens cost $0.5333 on the base path and $0.2886 on the optimized path, a 45.88% reduction.
 
 | Point | Base (tokens/s/GPU) | Head (tokens/s/GPU) | Speedup | Peak GiB (base/head) | Base $/M tok | Head $/M tok | Checks |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -32,7 +34,7 @@ The sweep ran inside one Modal B200 container using `public.ecr.aws/whitecircle/
 
 Full benchmark outputs live in `competition/artifacts/opt-meta/result.json` and `competition/artifacts/opt-meta/report.txt`.
 
-## Bottlenecks in stock Halo on Muse Glimmer 30B
+## Bottlenecks in the base model
 
 Muse Glimmer 30B runs 52 hybrid text decoder layers: 39 sliding-window layers at window 2,048 with RoPE, and 13 global layers with NoPE. The text path holds 25.16 billion frozen linear weights and 383.39 million trainable rank-64 LoRA parameters across `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, and `down_proj`. Baseline profiling on 1 B200 GPU at `4a6c0a604202` exposed five bottlenecks.
 
@@ -42,7 +44,7 @@ Muse Glimmer 30B runs 52 hybrid text decoder layers: 39 sliding-window layers at
 4. Per-step `attention_mask` checks trigger host-device synchronization before FlashAttention. `AdamWBF16` also stages host-to-device metadata across 728 adapter tensors every step beside a multi-pass gradient clipping path.
 5. Full-layer gradient checkpointing runs on all 52 layers at every batch size. At batch 1, it replays forward projections and attention even when 70 to 118 GiB of B200 memory sits idle.
 
-## Method
+## Method and ablations
 
 The measured commit `ba40636d0022` addresses each of those five bottlenecks with scoped changes.
 
@@ -93,7 +95,9 @@ To separate the default no-flag path (`HALO_ADAPTIVE_SINGLE_GPU_GC=0`: fused ker
 
 Default no-flag (`HALO_ADAPTIVE_SINGLE_GPU_GC=0`) was directly measured at three single-row corners and reduced peak memory below base at all three: `1024x1` hits 4,153.2 tok/s (**1.4244x** vs official base, 58.8 vs 61.0 GiB), `4096x1` hits 5,918.5 tok/s (**1.4839x** same-container / **1.5083x** vs official base, 61.9 vs 71.2 GiB), and `8192x1` hits 6,134.3 tok/s (**1.5068x** vs official base, 65.7 vs 84.7 GiB, −19.0 GiB). At all six largest-batch points (`1k×32` through `32k×1`), GC-off behavior (**1.5558x–1.6859x**, 153.5 vs 165.9 GiB) is inferred because `GC=1` already retained full 52/52 checkpointing under tight VRAM.
 
-## Training equivalence, FP32 sanity check, and 5-step diagnostic (`ba40636d`)
+## Training equivalence and gradient checks
+
+The five-step diagnostic uses revision `ba40636d` and an FP32 comparison.
 
 **Primary equivalence evidence — official 3-repeat `loss_mean` check (`result.json`):** Across all 11 unique shapes and 3 interleaved repeats per side, every repeat passes all seven kit equivalence checks (`finite_loss`, `batch_digests`, `order`, `data`, `step1_loss`, `loss_band`, and `loss_mean`) stepping the same 728 gradient-bearing tensors. Head/base `loss_mean` (steps 2–25) sits within **−0.18% to +0.02%** across all 11 points (exact range `−0.1747%` at `1024x1` to `+0.0200%` at `32768x1`), well inside the kit's 0.5% tolerance.
 
@@ -116,6 +120,12 @@ To inspect gradient behavior directly on locked `ba40636d` vs `base_commit` (`4a
 3. **Locked `ba40636d` CPU test, convention, and lint receipt (`cpu_tests_ba40636d.log`):** Running inside `public.ecr.aws/whitecircle/halo:blackwell-1.3.0` (Modal CPU-only, 0 GPU) on exact `ba40636d`: **9/9** locked `tests/cpu/models/test_muse_glimmer_optimizations.py` pass, **164/164** Halo code-convention checks (**4,198 subtests**) pass, `ruff check` (both in-container and host pinned `ruff@0.9.10`) passes with 0 errors across all 12 touched `halo/` files plus the test file, and **184** related Muse Glimmer/GC/SFT CPU tests pass (12 multi-rank Gloo tests failed solely due to Modal's unmodifiable `net.ipv4.ip_local_port_range=16000` in `tests/common/ports.py`). No GPU unit tests ran on locked `ba40636d`.
 
 4. **Historical Wave 3 diagnostic (`bf947590`, archived):** An earlier step-1 diagnostic on temporary pre-commit Wave 3 container SHA `bf947590` (`parity_30b_wave3_diagnostic.log`, `parity_30b_summary.json`) showed that switching unmodified stock Halo from FA4 to FA2 at `2048x16` lowers step-1 grad norm by 36.9% (1.5022 -> 0.9485), crossing the same 1.0 clip threshold. Note `bf947590` used direct dense FA4 (`fa4_hits=104`) absent from locked `ba40636d`.
+
+Run the full paired sweep to recover the geometric mean.
+
+```bash
+HALO_ADAPTIVE_SINGLE_GPU_GC=1 python scripts/benchmarks/reference/compare.py run muse-glimmer-30b-sft-lora-1gpu --base 4a6c0a60420262c1da8de11b32277a0d1bc1581b
+```
 
 ## Platforms used
 
@@ -167,13 +177,24 @@ Comparing the six shortest 3-repeat shapes (`1024x1` through `4096x8`) from a se
 | `4096x1` | 2.1844x | 2.1900x | 0.26% | 8,571.8 | 8,673.5 |
 | `4096x8` | 1.6593x | 1.6698x | 0.63% | 6,728.5 | 6,812.4 |
 
-### Disclosed Modal runner details and pending GPU jobs
+### Modal runner details and scope
 
 Modal injects a fresh per-container GPU UUID into `NVIDIA_VISIBLE_DEVICES` on startup, which Halo's reference kit hashes into launch identity (`launching.py`). The historical development runner pinned `NVIDIA_VISIBLE_DEVICES=all` on GPU runs so resume worked across containers. In the standalone `competition/modal_bench/bench.py`, the runner queries and logs the real GPU UUID and hostname via `nvidia-smi` first, then pins `NVIDIA_VISIBLE_DEVICES=all` on `row` and `point` GPU containers so preempted runs can resume cleanly. Every manifest number in `competition/submission.yaml` comes strictly from the single-container `meta_official_r3` run (`result.json`), which completed in one 8-hour container without cross-container resume.
 
-Remaining optional GPU jobs not executed: the 11-container `bench.py::sweep` (estimated 25–35 min wall), an H200 SM90 cross-GPU check on `hopper-1.3.0`, and a full 3-repeat sweep of staged `opt-meta-wave3`. Branch `opt-meta` stays locked to its verified `ba40636d` code and official 1.8478x manifest.
+The full multi-container sweep and H200 comparison have not been tested. The measured branch uses the locked code above.
+
+### Lovable
+
+The Halo Studio companion presents recorded results alongside a local manifest checker. This study contains the full measurements and limitations. Training, scoring and timing ran independently of the interface.
 
 ## How to reproduce
+
+- Track: `opt-meta`, reference row `muse-glimmer-30b-sft-lora-1gpu`, category `sft-step-time`
+- Partner track: `modal`
+- Model: `meta-models/Muse-Glimmer-30B`, revision `1297fd7dfeac4598948a5d15886968435c81c2b7`
+- Dataset: `HuggingFaceH4/ultrachat_200k` split `train_sft`, revision `8049631c405ae6576f93f445c6b8166f76f5505a`
+- Base commit: `4a6c0a60420262c1da8de11b32277a0d1bc1581b`
+- Measured code commit: `ba40636d00221263f76f45721177019201f5b433`, branch `opt-meta`
 
 Run on 1 NVIDIA B200 GPU inside `public.ecr.aws/whitecircle/halo:blackwell-1.3.0`:
 
@@ -193,18 +214,6 @@ modal run competition/modal_bench/bench.py::rerun \
 ```
 
 To verify the ledger or inspect the local dashboard without Modal credentials, run `python3 -m competition.modal_bench.ledger rebuild --check`, start `uvicorn competition.modal_bench.app:web_app --port 8080`, or open `competition/demo/index.html` in any browser.
-
-## Staged Wave 3 hardening on branch `opt-meta-wave3`
-
-To keep `opt-meta` aligned with its locked 3-repeat manifest SHA `ba40636d`, post-Wave-2 refactoring and sub-layer `recompute_gu` code are isolated on private branch `opt-meta-wave3` (`dca2b1b9`, branched from `5e783137` with draft empty `result:` until measured). Exact-SHA GPU and CPU test suites on `dca2b1b9` passed on NVIDIA B200 (`competition/artifacts/opt-meta/wave3_dca2b1b9_gpu_cpu_tests.log`: 7/7 GPU kernel, bf16 PEFT, `recompute_gu`, packed `deepcopy`, and bit-exact 3-step `load_state_dict` resume checks plus 10/10 CPU checks).
-
-A 1-repeat preview on temporary container commit `bf947590`, built from the pre-commit Wave 3 working tree before `c7bb2c19`, yielded 1.9192x raw across 5 shapes vs 1.9034x matched-5 on locked `ba40636d`, a +0.83% difference within the 1.34% separate-container spread:
-
-- Long-sequence gains: `16384x1` rose from 7,207.6 to 7,727.6 tokens/s, +7.21%. `32768x1` rose from 6,182.9 to 6,518.3 tokens/s, +5.43%. `4096x8` rose from 6,728.5 to 7,008.1 tokens/s, +4.15%.
-- Short-sequence regressions: `1024x1` dropped from 7,340.8 to 7,132.2 tokens/s, -2.84%. `4096x1` dropped from 8,571.8 to 8,508.1 tokens/s, -0.74%.
-- Maintainability and bug fixes on `opt-meta-wave3` (`dca2b1b9`): live `AdamWBF16._static_plan` under `NonFiniteStepGuardMixin`, unified `GradientCheckpointingPlanCallback` with persisted crash-floor backoff and realistic `recompute_gu` backward workspace sizing, deferred clipping in `halo/trainers/parallelism/grad_clipping.py`, `put_on_device=False` guarded against `dispatch_batches=True`, one-shot single-doc stamp ownership, removal of the global `FLASH_ATTENTION_BWD_PACK_GQA` backward hook, `direct_mask` dropout=0 fallback and `adapter_names`/tensor `logits_to_keep` guards, `unapply_packed_muse_glimmer_projections` plus `_refresh_packed_group_after_load` post-hook for bit-exact bf16 `load_state_dict` resume, verified bf16-adapter GPU tests in `tests/gpu/kernels/test_muse_glimmer_optimizations.py` registered in `tests/gpu/manifest.py`, and updated docs.
-
-Staged `opt-meta-wave3` remains separate from locked `opt-meta` (`ba40636d`); note that the 7 GPU / 10 CPU unit test receipt (`wave3_dca2b1b9_gpu_cpu_tests.log`) ran on staged `dca2b1b9`, not on locked `ba40636d`.
 
 ## Third-party materials and limits
 
