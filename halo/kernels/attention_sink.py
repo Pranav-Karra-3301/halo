@@ -591,7 +591,7 @@ class _FusedCombineNearFarSinks(torch.autograd.Function):
             dlse_near if ctx.needs_input_grad[1] else None,
             dout_far if ctx.needs_input_grad[2] else None,
             dlse_far if ctx.needs_input_grad[3] else None,
-            dsinks if ctx.needs_input_grad[4] else None,
+            dsinks.transpose(1, 2).contiguous().transpose(1, 2) if ctx.needs_input_grad[4] else None,
             None,
         )
 

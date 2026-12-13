@@ -103,12 +103,17 @@ def _place_kernel(
 ):
     lane, slot, exists, expert, local = _block_slots(experts_ptr, n_rows, n_local, TOP_K, K_PAD, ROWS)
     pid = tl.program_id(0).to(tl.int64)
-    # The block's slots by expert, in slot order within one: (expert, lane) packed in one int64 and sorted, the
-    # non-local slots keyed past every expert. A sorted lane's position is its index ``lane``.
-    key = tl.where(local, expert, n_local).to(tl.int64)
-    packed = tl.sort((key << LANE_BITS) | lane.to(tl.int64))
-    s_key = packed >> LANE_BITS
-    s_lane = packed - (s_key << LANE_BITS)
+    # Keys are ordered by expert and then lane. Reserve space for the past-the-end
+    # expert too. E_PAD is fixed at warmup, independent of receive sizes or padding.
+    tl.static_assert(2 * LANE_BITS <= 31)
+    if E_PAD < (1 << (31 - LANE_BITS)):
+        key = tl.where(local, expert, n_local).to(tl.int32)
+        packed = tl.sort((key << LANE_BITS) | lane)
+    else:
+        key = tl.where(local, expert, n_local).to(tl.int64)
+        packed = tl.sort((key << LANE_BITS) | lane.to(tl.int64))
+    s_key = (packed >> LANE_BITS).to(tl.int64)
+    s_lane = (packed & ((1 << LANE_BITS) - 1)).to(tl.int32)
     s_local = s_key < n_local
     shift = tl.load(shift_ptr + pid * E_PAD + s_key, mask=s_local, other=0).to(tl.int64)
     s_dest = tl.where(s_local, shift + lane, n_valid)
@@ -117,9 +122,12 @@ def _place_kernel(
     tl.store(sorted_token_ptr + s_dest, s_row, mask=s_local)
     tl.store(sorted_weight_ptr + s_dest, tl.load(weights_ptr + s_slot, mask=s_local), mask=s_local)
     tl.store(sorted_expert_ptr + s_dest, s_key, mask=s_local)
-    # Back in slot order by a sort on the lane (every lane distinct), then each row's sorted positions ascending, its
-    # non-local slots last as the sentinel n_valid.
-    dest = tl.sort((s_lane << 32) | s_dest) - (lane.to(tl.int64) << 32)
+    # Invert the permutation of local ranks, not global offsets. Both fields are
+    # lane numbers, so the second sort always fits in 32 bits. Reapply the shift
+    # at the original expert id and restore the full-width sentinel for nonlocal lanes.
+    rank = tl.sort((s_lane << LANE_BITS) | lane) & ((1 << LANE_BITS) - 1)
+    base = tl.load(shift_ptr + pid * E_PAD + expert, mask=local, other=0).to(tl.int64)
+    dest = tl.where(local, base + rank, n_valid)
     tl.store(dest_ptr + slot, dest.to(tl.int32), mask=exists)
     row_dest = tl.sort(tl.reshape(dest, ROWS, K_PAD), dim=1)
     tl.store(inv_map_ptr + tl.reshape(slot, ROWS, K_PAD), row_dest, mask=tl.reshape(exists, ROWS, K_PAD))

@@ -99,9 +99,22 @@ def softcapped_silu_mul_eager(
     return (g_cap * torch.sigmoid(g) * u_cap).to(input_dtype)
 
 
-def _glu_launch(n_rows: int, width: int) -> tuple[tuple[int, int], dict]:
-    """Keyed on the width alone, so the EP layer's small-token warmup compiles the binary a full dispatch runs. Tuned
-    on the Gemma 4 and Qwen/GLM expert widths."""
+def _glu_launch(gate: torch.Tensor, up: torch.Tensor, combine: GluCombine) -> tuple[tuple[int, int], dict]:
+    """Pick a width and stride tile independent of the live expert counts, including at warmup."""
+    n_rows, width = gate.shape
+    # For a packed soft-capped GLU with a short final tile the eight-row launch leaves too many idle lanes.
+    # Use shorter blocks with two warps. Each element still sees exactly the same FP32 operations.
+    if (
+        combine.activation == _SOFTCAPPED_SILU
+        and gate.is_cuda
+        and gate.device == up.device
+        and gate.dtype == up.dtype == torch.bfloat16
+        and width > 1024
+        and width % 512 == 128
+        and gate.stride() == up.stride() == (2 * width, 1)
+        and torch.cuda.get_device_capability(gate.device) == (10, 0)
+    ):
+        return (triton.cdiv(n_rows, 4), triton.cdiv(width, 256)), {"BLOCK_M": 256, "ROWS": 4, "num_warps": 2}
     block_m, rows = (1024, 4) if width <= 1024 else (512, 8)
     return (triton.cdiv(n_rows, rows), triton.cdiv(width, block_m)), {"BLOCK_M": block_m, "ROWS": rows}
 
@@ -255,7 +268,7 @@ def _kernel_args(combine: GluCombine) -> dict:
 def _glu_forward(gate: torch.Tensor, up: torch.Tensor, combine: GluCombine) -> torch.Tensor:
     n_rows, width = gate.shape
     out = torch.empty((n_rows, width), device=gate.device, dtype=gate.dtype)
-    grid, tile = _glu_launch(n_rows, width)
+    grid, tile = _glu_launch(gate, up, combine)
     _glu_fwd_kernel[grid](gate, up, out, n_rows, width, gate.stride(0), up.stride(0), **_kernel_args(combine), **tile)
     return out
 
@@ -269,7 +282,7 @@ def _glu_backward(
     combine: GluCombine,
 ) -> None:
     n_rows, width = gate.shape
-    grid, tile = _glu_launch(n_rows, width)
+    grid, tile = _glu_launch(gate, up, combine)
     _glu_bwd_kernel[grid](
         gate,
         up,

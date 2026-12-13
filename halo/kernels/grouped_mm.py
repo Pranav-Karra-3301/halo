@@ -1,9 +1,15 @@
 """``torch.nn.functional.grouped_mm`` with a backward that materializes the broadcast (zero-stride) grads SM100+
 rejects (``"Invalid strides/sizes, got [0, 0, 0]"``) and offsets cast to the int32 the kernel requires."""
 
+import functools
+import logging
+from importlib import import_module
+
 import torch
 import torch.nn.functional as F
 from torch.autograd import Function
+
+logger = logging.getLogger(__name__)
 
 # torch's grouped GEMM reads every operand's trailing stride as a multiple of this; a rank or width below it is refused
 # with a stride error at the first matmul, not at construction.
@@ -27,8 +33,18 @@ def grouped_mm_grads(mat_a, mat_b, grad_output, offs, needs_a: bool, needs_b: bo
     return grad_a, grad_b
 
 
-# For small, irregular expert groups one CTA along M avoids underfilled
-# 256-row blocks. Larger groups retain the native grouped GEMM.
+@functools.lru_cache(maxsize=1)
+def _short_group_backend():
+    """Resolve the optional QuACK interface once when the first eligible bank warms up."""
+    try:
+        interface = import_module("quack.gemm_interface")
+        return interface.GemmConfig, interface.gemm_tuned.fn
+    except (ImportError, AttributeError) as exc:
+        logger.warning("QuACK unavailable, keeping native grouped GEMM (%s)", exc)
+        return None
+
+
+# Short, irregular experts use a 128-row block. Large groups retain the native grouped GEMM.
 def _short_group_mm(a, b, offs):
     if (
         offs is None
@@ -58,16 +74,29 @@ def _short_group_mm(a, b, offs):
         or b.storage_offset() % 8
     ):
         return F.grouped_mm(a, b, offs=offs)
-    try:
-        from quack.gemm_interface import GemmConfig, gemm_tuned
-    except ImportError:
+    backend = _short_group_backend()
+    if backend is None:
         return F.grouped_mm(a, b, offs=offs)
+    config_type, gemm = backend
     # Both implementations use BF16 operands, FP32 accumulation and BF16 output.
     # Quack needs a leading zero ahead of torch's cumulative group ends.
     cu = F.pad(offs, (1, 0))
     out = a.new_empty((a.shape[0], b.shape[2]))
-    config = GemmConfig(tile_m=128, tile_n=192, cluster_m=1, cluster_n=1, device_capacity=10)
-    gemm_tuned.fn(a, b, out, cu_seqlens_m=cu, config=config)
+    # A wide bank with enough independent groups can share the 128-row tile
+    # across a pair of CTAs. Small banks retain their single-CTA tile.
+    if b.shape[0] >= 64 and min(b.shape[1:]) >= 1024:
+        config = config_type(
+            tile_m=128,
+            tile_n=256,
+            cluster_m=2,
+            cluster_n=1,
+            pingpong=False,
+            is_dynamic_persistent=True,
+            device_capacity=10,
+        )
+    else:
+        config = config_type(tile_m=128, tile_n=192, cluster_m=1, cluster_n=1, device_capacity=10)
+    gemm(a, b, out, cu_seqlens_m=cu, config=config)
     return out
 
 
