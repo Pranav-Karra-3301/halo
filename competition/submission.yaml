@@ -98,7 +98,7 @@ partner:
 # ------------------------------------------------------------------------------------------------------------
 # 7. Which submission is judged, and the rest                                                   (every track)
 # ------------------------------------------------------------------------------------------------------------
-final_review: true
+final_review: false
 trajectories:
   - "https://huggingface.co/datasets/pranavkarra/halo-competition-trajectories/resolve/main/opt-hf-claude-trajectories.tar.gz"
   - "https://huggingface.co/datasets/pranavkarra/halo-competition-trajectories/resolve/main/coordinator-antigravity-trajectories.tar.gz"
