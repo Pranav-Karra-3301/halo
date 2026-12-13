@@ -1,0 +1,192 @@
+{
+  "schema": "scorelens_blind_replay_1",
+  "checkpoint": {
+    "repo": "pranavkarra/scorelens-olimpic-30b-lora",
+    "revision": "c93fe3e956b2689747c57c11345999c2914c5192",
+    "sha256": {
+      "adapter_config.json": "682fdd2f20ee5c7d9df9bd19dec5f51e375300f036fc6fb727b93a45c7a34e68",
+      "adapter_model.safetensors": "5ce3ac1fc6c71fd4667fb296b5df124c9e618d367ad1f85cb1d85c683e175fed"
+    }
+  },
+  "base": {
+    "repo": "meta-models/Muse-Glimmer-30B",
+    "revision": "1297fd7dfeac4598948a5d15886968435c81c2b7"
+  },
+  "training": {
+    "seed": 42,
+    "dataset": "pranavkarra/scorelens-olimpic-synthetic",
+    "manifest_sha256": "1435afa51b346db5d73e79992bb0bd51a9b4e6f1d46f11919aeed01dbb86cccb",
+    "rows": {
+      "train": 7500,
+      "test": 160
+    }
+  },
+  "source": {
+    "repo": "zzsi/olimpic",
+    "revision": "f267af6c946503e1562fe7ef4110a407038504dc",
+    "sha256": {
+      "dev-00000-of-00001.parquet": "1a730e0f453aeb7207056d2a438b5bcaf41d75ffb2c4adde36ec3b07efae7c60",
+      "test-00000-of-00001.parquet": "68fddaec0b4d51f73b2541de458d1f208838ec463d609a032b3ea467ca3aa3b7",
+      "train-00000-of-00004.parquet": "af7d46fea8d9527f9c255282a41ae07d5b61a0d7f37dad8b952d0b7ef89bdff7",
+      "train-00001-of-00004.parquet": "650dff19fdb491ae89a07e681a05e8678d6280487e800d31d1c9304e6d36640d",
+      "train-00002-of-00004.parquet": "3ac2e14c60429ef95b3c47605700028af6096685c43078f391daaba613a95fd0",
+      "train-00003-of-00004.parquet": "06e8b41f29f1c5ac35380761c6f3bdee5a5a868c95bd2221f069a7c41ba4d949"
+    }
+  },
+  "inputs": {
+    "test": "scanned",
+    "frozen_systems": 1293,
+    "distinct_scores": 100,
+    "reference_sha256": "28523c1cb40942c83b3ec488e9759aabcc4526465db7c5784bab65a8d06e1fe5",
+    "fewshot_train": [
+      [
+        "6583477",
+        "p1-s1"
+      ],
+      [
+        "6583907",
+        "p3-s4"
+      ],
+      [
+        "6211549",
+        "p1-s4"
+      ]
+    ],
+    "motif_flags_synthetic_only": [
+      "5026306",
+      "5837811",
+      "6379527"
+    ]
+  },
+  "images": {
+    "prepare": "public.ecr.aws/whitecircle/halo:blackwell-1.3.1",
+    "decode": "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.1"
+  },
+  "evaluation_seeds": [
+    42,
+    43,
+    44
+  ],
+  "files": {
+    "sightread/__init__.py": "3981e19e843861bd225cd33b2c3d555bcfc7d457273f4847bb8baf527b118473",
+    "sightread/build_dataset.py": "d46f9676962a1fd6e2b087c8b5c0881eed983c9357ee4185b293fb2081b6d88b",
+    "sightread/eval_omr.py": "bbd6154cfcc452e0c72f0e4d4b911949c68ee6d79d13350ee7ac7c0384f7afc9",
+    "sightread/eval_vllm.py": "5aa45144110c54784a060ba0e81f17b7bdda28e11252567401dc050c889f559c",
+    "sightread/eval_regressions.py": "f0c23cab9dfdf6058a0f12dc71201d926d4d6ae6aeff878ba67c75879c92f064",
+    "sightread/preprocess.py": "25092b4c94898c8e5c71dcd09ccb441572628e70fb2744c9189c72f2ae7f0b77",
+    "sightread/prompts.py": "ad46ff2331576a0d1d917ae7556e5d05343245b35f586dc729138feb8c2d253c",
+    "sightread/verifier.py": "c3e8db1b1d130579986e54f08f622b0f49c9ddba51973d150b63be68a0a1ce23",
+    "sightread/reproduce.sh": "1b499112be20feb644eeae46b52509ed22aa7d3d59563c6287d8417a7ae79b00",
+    "sightread/reproduce_32_ids.json": "f4e377e81fdc4ed9bb279d9024754de17b6cb7a92398252b70736235421b29de",
+    "sightread/blind_1293_ids.json": "e4d8d209feff511e5f29c11355bcd469528cf105f9a472b68e2a4b1cda720ed0",
+    "sightread/blind_extra.py": "c21c3bb07629c63bbeb7a8b2d243df888e7d0becea5139ac2880dd6883263797",
+    "jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja": "d3b1ddb2ded615b720b6d853099747af76e6a141a5f5797856b905bb0e51bc56"
+  },
+  "dataset_helper_subset": {
+    "measured_sha256": "d46f9676962a1fd6e2b087c8b5c0881eed983c9357ee4185b293fb2081b6d88b",
+    "subset_sha256": "a55419b196b7eaba63b769c595c543d37860a74895dda8666681411be82df68f",
+    "original_repo": "pranavkarra/sightread-glimmer-30b-lora",
+    "original_revision": "0775fbebd36af4bcdb7d7fd163409c6f98d4c1ac",
+    "definitions": {
+      "EXCLUDED_DEV_DUPLICATE_SCORE_IDS": {
+        "measured_lines": [
+          67,
+          67
+        ],
+        "subset_lines": [
+          32,
+          32
+        ],
+        "sha256": "c2dc3a518fc4f66841215c86afc3ae7144a9cc1ff2798275eb6bd0817f050055"
+      },
+      "canonical_grandstaff_piece_key": {
+        "measured_lines": [
+          77,
+          90
+        ],
+        "subset_lines": [
+          35,
+          48
+        ],
+        "sha256": "53e8e4a7b1f3ee4abcbca197069e2cecd2f0a0fbddac7c667ecd9790df109811"
+      },
+      "compute_hard_feature_weight": {
+        "measured_lines": [
+          104,
+          121
+        ],
+        "subset_lines": [
+          51,
+          68
+        ],
+        "sha256": "f42339667132b521b6eea9c71d7a1890323b4257bdff58b8844a70e6d82a358a"
+      },
+      "run_label_sequence_leakage_audit": {
+        "measured_lines": [
+          124,
+          218
+        ],
+        "subset_lines": [
+          71,
+          165
+        ],
+        "sha256": "786009419ab2e6a6601efb4030d649514f34f0d63443a6481b16c599872f5543"
+      },
+      "_pil_from_any": {
+        "measured_lines": [
+          221,
+          231
+        ],
+        "subset_lines": [
+          168,
+          178
+        ],
+        "sha256": "1d91dfbbf5568f047db55842abd5a2db9e11b8f2b5256c07c502f82289460495"
+      },
+      "_encode_image_bytes": {
+        "measured_lines": [
+          234,
+          240
+        ],
+        "subset_lines": [
+          181,
+          187
+        ],
+        "sha256": "519a495cf8f377cd53326daf9e8f749d4e220c91b391e1f716416628e0bf9c65"
+      },
+      "_build_eval_row": {
+        "measured_lines": [
+          358,
+          386
+        ],
+        "subset_lines": [
+          190,
+          218
+        ],
+        "sha256": "57433455d8a63d24cab598b8418b15e7c61d5ebdb1aab67c94bca1098f548d15"
+      },
+      "select_fewshot_train_exemplars": {
+        "measured_lines": [
+          389,
+          494
+        ],
+        "subset_lines": [
+          221,
+          326
+        ],
+        "sha256": "6dbbe28ea179bc5ac139369da51e231af7efa117687d3165774332540e69a709"
+      },
+      "select_fewshot_train_exemplars._pick_for_slot": {
+        "measured_lines": [
+          403,
+          469
+        ],
+        "subset_lines": [
+          235,
+          301
+        ],
+        "sha256": "3d9c234eea45be1c9a4a3ec3955c5600d8e55f43bb63974aa4e4b0b25e6ffa92"
+      }
+    }
+  }
+}

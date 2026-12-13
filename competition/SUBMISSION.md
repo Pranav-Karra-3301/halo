@@ -1,45 +1,38 @@
-# Submission
+# ScoreLens · Synthetic training
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
-## Track
-
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+**Team lead: @Pranav-Karra-3301** · Public branch `ft-meta-scorelens` · `ft-meta` · `meta-models/Muse-Glimmer-30B` · Modal
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+I trained a LoRA from the base model on 7,500 synthetic piano systems. Scan and camera effects teach the model to read distorted notation without training on real scans. Halo SFT learns the Linearized MusicXML response. I kept the last checkpoint and tested on historical print.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Mean per-system note F1 rose from **0.0203562 to 0.5645156** on the stock check. Seed 42 for training. One B200 per scope, three pairs with seeds 42, 43 and 44, greedy decoding up to 1,536 tokens. Batch 16 on Transformers. The base gets three demonstrations and ScoreLens gets none.
+
+| Scan set | Note F1 ↑ | Token error ↓ |
+| --- | ---: | ---: |
+| HF Transformers, paired check, n=32 | 0.0203562 → 0.5645156 | 1.3974472 → 0.2452685 |
+| vLLM, withheld systems, n=1293 | 0.0230514 → 0.5616859 | 1.5449635 → 0.2288622 |
+| vLLM, fixed strict subset, n=1125 | 0.0229046 → 0.5757911 | 1.5301957 → 0.2197981 |
+| vLLM, excluding current motif flags, n=1247 | 0.0233720 → 0.5704967 | 1.5488778 → 0.2210442 |
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+bash sightread/reproduce.sh pranavkarra/scorelens-olimpic-30b-lora
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+One B200, median 4.82 minutes per pair. Set `SEED` for each repeat. [Full training set](https://huggingface.co/datasets/pranavkarra/scorelens-olimpic-synthetic) · [Adapter](https://huggingface.co/pranavkarra/scorelens-olimpic-30b-lora) · [Larger check](../sightread/BLIND_REPLAY.md) · [Writeup](https://huggingface.co/spaces/pranavkarra/sightread-glimmer-writeup)
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+[Halo](https://github.com/whitecircle/halo/tree/f46dfdbb0bd1217101ed308fd449485d0602d01e) · [Muse Glimmer](https://huggingface.co/meta-models/Muse-Glimmer-30B/tree/1297fd7dfeac4598948a5d15886968435c81c2b7) · [OLiMPiC](https://github.com/ufal/olimpic-icdar24#licenses) · [Mirror](https://huggingface.co/datasets/zzsi/olimpic/tree/f267af6c946503e1562fe7ef4110a407038504dc) · [OpenScore](https://fourscoreandmore.org/openscore/) · [PEFT](https://github.com/huggingface/peft) · [Transformers](https://github.com/huggingface/transformers) · [vLLM](https://github.com/vllm-project/vllm)
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+These are replays of one trained adapter on overlapping checks. Earlier experiments used other systems from the same works. The stricter checks exclude suspected motif overlaps. The [original X post](https://x.com/pranavkarra/status/2132206661888790843) describes the earlier mixed-data run and links to this project's Space. The 10,926-example result and adapter are outside this entry. Agent traces are partial.
 
 ## Acknowledgment
 
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
-
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @Pranav-Karra-3301, 2026-12-06

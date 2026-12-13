@@ -1,0 +1,77 @@
+{
+  "steps": 469,
+  "epochs": 1.0,
+  "rows": {
+    "train": 7500,
+    "test": 160
+  },
+  "training_seconds": 6264.630406639,
+  "checkpoint": "checkpoint-469",
+  "adapter_sha256": {
+    "adapter_config.json": "682fdd2f20ee5c7d9df9bd19dec5f51e375300f036fc6fb727b93a45c7a34e68",
+    "adapter_model.safetensors": "5ce3ac1fc6c71fd4667fb296b5df124c9e618d367ad1f85cb1d85c683e175fed"
+  },
+  "validation": [
+    {
+      "epoch": 0.26666666666666666,
+      "eval_entropy": 0.11061383166150675,
+      "eval_loss": 0.12612560391426086,
+      "eval_mean_token_accuracy": 0.9598806529565518,
+      "eval_model_preparation_time": 0.0257,
+      "eval_num_attended_tokens_seen": 5251431.0,
+      "eval_runtime": 48.5354,
+      "eval_samples_per_second": 3.297,
+      "eval_steps_per_second": 1.648,
+      "num_unmasked_output_tokens_seen": 1149921,
+      "parallelism/dp_size": 1,
+      "step": 125
+    },
+    {
+      "epoch": 0.5333333333333333,
+      "eval_entropy": 0.055196717451290955,
+      "eval_loss": 0.05912701413035393,
+      "eval_mean_token_accuracy": 0.9816787493218918,
+      "eval_model_preparation_time": 0.0257,
+      "eval_num_attended_tokens_seen": 10922938.0,
+      "eval_runtime": 44.6487,
+      "eval_samples_per_second": 3.584,
+      "eval_steps_per_second": 1.792,
+      "num_unmasked_output_tokens_seen": 2281978,
+      "parallelism/dp_size": 1,
+      "step": 250
+    },
+    {
+      "epoch": 0.8,
+      "eval_entropy": 0.037240427685729285,
+      "eval_loss": 0.039215873926877975,
+      "eval_mean_token_accuracy": 0.9877324061744834,
+      "eval_model_preparation_time": 0.0257,
+      "eval_num_attended_tokens_seen": 16168577.0,
+      "eval_runtime": 44.8797,
+      "eval_samples_per_second": 3.565,
+      "eval_steps_per_second": 1.783,
+      "num_unmasked_output_tokens_seen": 3430289,
+      "parallelism/dp_size": 1,
+      "step": 375
+    },
+    {
+      "epoch": 1.0,
+      "eval_entropy": 0.03368713822585624,
+      "eval_loss": 0.035088635981082916,
+      "eval_mean_token_accuracy": 0.9889406716969966,
+      "eval_model_preparation_time": 0.0257,
+      "eval_num_attended_tokens_seen": 20102989.0,
+      "eval_runtime": 44.5429,
+      "eval_samples_per_second": 3.592,
+      "eval_steps_per_second": 1.796,
+      "num_unmasked_output_tokens_seen": 4289941,
+      "parallelism/dp_size": 1,
+      "step": 469
+    }
+  ],
+  "image": "public.ecr.aws/whitecircle/halo:blackwell-1.3.1",
+  "seed": 42,
+  "dataset_revision": "335e403390a284c6c5e9d0814b9158a2a2e6aaa8",
+  "adapter_revision": "c93fe3e956b2689747c57c11345999c2914c5192",
+  "dataset_manifest_sha256": "1435afa51b346db5d73e79992bb0bd51a9b4e6f1d46f11919aeed01dbb86cccb"
+}
