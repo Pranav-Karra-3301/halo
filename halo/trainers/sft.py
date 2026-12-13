@@ -3,6 +3,7 @@ metrics, folded across the world once per log."""
 
 import contextlib
 import copy
+import gc
 import inspect
 import logging
 from collections.abc import Callable, Mapping
@@ -46,6 +47,7 @@ from halo.trainers.construction.trainer_rules import reject_cp_packed_collator, 
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
 from halo.trainers.hidden_state_forward import forward_redirection
 from halo.trainers.metrics.world_metrics import WorldMetrics
+from halo.trainers.parallelism.grad_clipping import is_clipping_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -340,6 +342,7 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
 
         self._loss_metrics = {"train": WorldMetrics(), "eval": WorldMetrics()}
         self._sft_fused_head_cache: dict[int, _SftFusedHead | None] = {}
+        self._sft_unwrapped_cache: dict[int, torch.nn.Module] = {}
         self._sft_fused_head_active_logged: set[int] = set()
         self._sft_fused_head_miss_logged: set[tuple[int, str]] = set()
         self._sft_flce_explicitly_disabled = explicit_flce_off
@@ -366,6 +369,8 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             install_packed_inkling2_projections(self.model)
         if single_gpu_plain:
             self._install_single_gpu_dataloader_meta()
+            self._install_single_gpu_deferred_clip()
+            self._install_single_gpu_fast_train_mode()
             self._install_adaptive_single_gpu_gc()
             self._backbone_graph_runner = BackboneGraphRunner()
 
@@ -391,6 +396,56 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         self.accelerator.prepare_data_loader = prepare_data_loader
         self.accelerator._halo_cpu_meta_dl = True
 
+    def _install_single_gpu_deferred_clip(self) -> None:
+        """Fast zero-sync single-GPU L2 gradient clipping with deferred scaling into ``AdamWBF16``."""
+        if getattr(self.accelerator, "_halo_single_gpu_clip", False) or getattr(self, "_qlora_dp_sync", False):
+            return
+        base_clip = self.accelerator.clip_grad_norm_
+
+        def single_gpu_clip_grad_norm_(parameters, max_norm, norm_type=2):
+            if norm_type != 2 or getattr(self.accelerator, "scaler", None) is not None:
+                return base_clip(parameters, max_norm, norm_type)
+            params = list(parameters.parameters() if hasattr(parameters, "parameters") else parameters)
+            grads = [p.grad for p in params if p.grad is not None]
+            if not grads:
+                return torch.tensor(0.0)
+            first_device = grads[0].device
+            if first_device.type != "cuda" or any(type(g) is not torch.Tensor or g.device != first_device for g in grads):
+                return base_clip(params, max_norm, norm_type)
+            norms = torch._foreach_norm(grads, dtype=torch.float32)
+            total_norm = torch.linalg.vector_norm(torch.stack(norms))
+            if not is_clipping_enabled(max_norm):
+                return total_norm
+            clip_coef = torch.nan_to_num((float(max_norm) / (total_norm + 1e-6)).clamp(max=1.0), nan=1.0)
+            deferred = self._grad_scale_deferring_optimizer(params)
+            if deferred is not None:
+                deferred.defer_grad_scale(clip_coef)
+            else:
+                torch._foreach_mul_(grads, clip_coef)
+            return total_norm
+
+        self.accelerator.clip_grad_norm_ = single_gpu_clip_grad_norm_
+        self.accelerator._halo_single_gpu_clip = True
+
+    def _install_single_gpu_fast_train_mode(self) -> None:
+        """Skip redundant full-tree ``model.train(True)`` submodule walks on every single-GPU training step while
+        resetting automatically on any ``model.eval()`` or ``model.train(False)`` call."""
+        target = getattr(self, "model", None)
+        if target is None or getattr(target, "_halo_fast_train_installed", False):
+            return
+        orig_train = target.train
+
+        def fast_train(mode: bool = True):
+            if mode and getattr(target, "_halo_all_train", False):
+                return target
+            res = orig_train(mode)
+            target._halo_all_train = bool(mode)
+            return res
+
+        target.train = fast_train
+        target._halo_all_train = False
+        target._halo_fast_train_installed = True
+
     def _prepare_inputs(self, inputs):
         all_attended, seq_pos, valid_idx_cpu, shifted_len = _extract_cpu_batch_meta(inputs)
         prepared = super()._prepare_inputs(inputs)
@@ -408,21 +463,58 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             self.add_callback(cb)
 
     def training_step(self, model, inputs, num_items_in_batch=None):
+        adaptive_gc = getattr(self, "_adaptive_gc_callback", None)
+        can_retry = adaptive_gc is not None and self.args.gradient_accumulation_steps == 1
+        if not can_retry:
+            return super().training_step(model, inputs, num_items_in_batch)
+
+        cpu_rng = torch.get_rng_state()
+        cuda_device = (
+            next((t.device for t in inputs.values() if isinstance(t, torch.Tensor) and t.is_cuda), None)
+            if isinstance(inputs, Mapping)
+            else None
+        )
+        cuda_rng = torch.cuda.get_rng_state(cuda_device) if cuda_device is not None else None
+        train_wm = self._loss_metrics["train"]
+        wm_lens = {k: len(rows) for k, (_, rows) in train_wm._records.items()}
+        trl_metrics = getattr(self, "_metrics", None)
+        trl_train = trl_metrics.get("train") if isinstance(trl_metrics, dict) else None
+        trl_lens = {k: len(v) for k, v in trl_train.items()} if isinstance(trl_train, dict) else None
+
+        oom_msg: str | None = None
         try:
             return super().training_step(model, inputs, num_items_in_batch)
-        except torch.OutOfMemoryError:
-            adaptive_gc = getattr(self, "_adaptive_gc_callback", None)
-            if (
-                adaptive_gc is not None
-                and self.args.gradient_accumulation_steps == 1
-                and adaptive_gc.backoff_after_oom(model)
-            ):
-                if self._backbone_graph_runner is not None:
-                    self._backbone_graph_runner.disable()
-                model.zero_grad(set_to_none=True)
-                torch.cuda.empty_cache()
-                return super().training_step(model, inputs, num_items_in_batch)
-            raise
+        except torch.OutOfMemoryError as exc:
+            oom_msg = str(exc)
+
+        # Outside the except block: exception traceback frames and failed-step activations are released before recovery.
+        if not adaptive_gc.backoff_after_oom(model):
+            raise torch.OutOfMemoryError(oom_msg or "CUDA out of memory")
+        if self._backbone_graph_runner is not None:
+            self._backbone_graph_runner.disable()
+        model.zero_grad(set_to_none=True)
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        # Restore RNG streams and roll back any metrics recorded before the OOM so the retry never double-logs.
+        torch.set_rng_state(cpu_rng)
+        if cuda_rng is not None and cuda_device is not None:
+            torch.cuda.set_rng_state(cuda_rng, cuda_device)
+        for key in list(train_wm._records.keys()):
+            if key not in wm_lens:
+                del train_wm._records[key]
+            else:
+                _, rows = train_wm._records[key]
+                del rows[wm_lens[key] :]
+        if trl_lens is not None and isinstance(trl_train, dict):
+            for key in list(trl_train.keys()):
+                if key not in trl_lens:
+                    del trl_train[key]
+                else:
+                    del trl_train[key][trl_lens[key] :]
+
+        return super().training_step(model, inputs, num_items_in_batch)
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Under CP, the wrapper's loss on this rank's chunk. Metrics are recorded for the once-per-log flush, where
@@ -471,13 +563,19 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         ``lce_forward`` does not patch)."""
         if model is None or getattr(self, "_sft_flce_explicitly_disabled", False):
             return None
-        base = base_transformers_model(model)
         cache = self._sft_fused_head_cache
-        key = id(base)
-        if key in cache:
-            return cache[key]
+        model_key = id(model)
+        if model_key in cache:
+            return cache[model_key]
+        base = base_transformers_model(model)
+        base_key = id(base)
+        if base_key in cache:
+            result = cache[base_key]
+            cache[model_key] = result
+            return result
         result = self._probe_sft_fused_head(model, base)
-        cache[key] = result
+        cache[base_key] = result
+        cache[model_key] = result
         return result
 
     @staticmethod
@@ -727,7 +825,17 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
 
         redirection = forward_redirection(self)
         accelerator = getattr(self, "accelerator", None)
-        unwrapped = accelerator.unwrap_model(model) if accelerator is not None else model
+        if accelerator is not None:
+            unwrap_cache = getattr(self, "_sft_unwrapped_cache", None)
+            if unwrap_cache is None:
+                unwrap_cache = {}
+                self._sft_unwrapped_cache = unwrap_cache
+            unwrapped = unwrap_cache.get(id(model))
+            if unwrapped is None:
+                unwrapped = accelerator.unwrap_model(model)
+                unwrap_cache[id(model)] = unwrapped
+        else:
+            unwrapped = model
         outputs = redirection(model, unwrapped, _fused_forward, **backbone_inputs)
         return outputs.loss, outputs
 
@@ -817,6 +925,8 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
     def prediction_step(self, model, inputs, prediction_loss_only, ignore_keys=None):
         """Route loss-only eval through Liger's fused CE rather than materialize full ``[B, S, vocab]`` fp32 logits;
         every other clause names a consumer that still needs real logits."""
+        if getattr(model, "_halo_all_train", False):
+            model._halo_all_train = False
         if (
             prediction_loss_only
             and not self.LOSS_READS_LOGITS

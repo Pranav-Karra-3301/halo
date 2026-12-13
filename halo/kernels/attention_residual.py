@@ -18,6 +18,12 @@ def _as_3d_blocks(tensor: torch.Tensor, n_tokens: int, m_blocks: int, hidden: in
         return tensor.reshape(n_tokens, 0, hidden)
     if tensor.stride(-1) != 1:
         tensor = tensor.contiguous()
+    if tensor.ndim == 3:
+        return tensor
+    if tensor.ndim == 4 and (tensor.shape[0] == 1 or tensor.stride(0) == tensor.shape[1] * tensor.stride(1)):
+        return torch.as_strided(
+            tensor, (n_tokens, m_blocks, hidden), (tensor.stride(1), tensor.stride(2), 1), tensor.storage_offset()
+        )
     try:
         return tensor.view(n_tokens, m_blocks, hidden)
     except RuntimeError:
@@ -27,6 +33,10 @@ def _as_3d_blocks(tensor: torch.Tensor, n_tokens: int, m_blocks: int, hidden: in
 def as_2d_tokens(tensor: torch.Tensor, n_tokens: int, hidden: int) -> torch.Tensor:
     if tensor.stride(-1) != 1:
         tensor = tensor.contiguous()
+    if tensor.ndim == 2:
+        return tensor
+    if tensor.ndim == 3 and (tensor.shape[0] == 1 or tensor.stride(0) == tensor.shape[1] * tensor.stride(1)):
+        return torch.as_strided(tensor, (n_tokens, hidden), (tensor.stride(1), 1), tensor.storage_offset())
     try:
         return tensor.view(n_tokens, hidden)
     except RuntimeError:
@@ -499,7 +509,9 @@ def _eager_attention_residual(
     return weights.transpose(-1, -2) @ stacked
 
 
-def _block_h_for(hidden: int) -> int:
+def _block_h_for(hidden: int, *, multi_query: bool = False) -> int:
+    if multi_query and hidden <= 4096:
+        return max(64, triton.next_power_of_2(hidden))
     if hidden >= 1024:
         return 1024
     return max(64, triton.next_power_of_2(hidden))
@@ -565,7 +577,7 @@ class _FusedAttentionResidual(torch.autograd.Function):
                 )
             else:
                 q_pad = max(2, triton.next_power_of_2(q_count))
-                block_h = _block_h_for(hidden)
+                block_h = _block_h_for(hidden, multi_query=True)
                 _attn_res_qm_fwd_kernel[(n_tokens,)](
                     b_ptr,
                     e_ptr,
@@ -664,7 +676,7 @@ class _FusedAttentionResidual(torch.autograd.Function):
                 )
             else:
                 q_pad = max(2, triton.next_power_of_2(q_count))
-                block_h = _block_h_for(hidden)
+                block_h = _block_h_for(hidden, multi_query=True)
                 _attn_res_qm_bwd_dx_kernel[(n_tokens,)](
                     dy_3d,
                     b_ptr,

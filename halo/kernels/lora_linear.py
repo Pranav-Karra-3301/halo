@@ -330,40 +330,56 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
         use_dropouts: list[bool] = []
         need_saved_x = False
 
-        for idx in range(n_lora):
-            branch_idx = lora_branch_indices[idx]
-            start, end = branch_slices[branch_idx]
-            lora_a = lora_weights[2 * idx]
-            lora_b = lora_weights[2 * idx + 1]
-            scaling = scalings[idx]
-            dropout_p = dropout_ps[idx]
-            use_drop = dropout_trainings[idx] and dropout_p > 0.0
-            use_dropouts.append(use_drop)
+        use_dropouts = [dropout_trainings[idx] and dropout_ps[idx] > 0.0 for idx in range(n_lora)]
+        saved_a_cat: torch.Tensor | None = None
+        if n_lora > 1 and not any(use_dropouts) and x2d.shape[0] >= 4096:
+            ranks = tuple(lora_weights[2 * idx].shape[0] for idx in range(n_lora))
+            a_cat = torch.cat([lora_weights[2 * idx] for idx in range(n_lora)], dim=0)
+            saved_a_cat = a_cat
+            h_cat = torch.mm(x2d, a_cat.t())
+            hs = list(h_cat.split(ranks, dim=1))
+            drop_a = [None] * n_lora
+            drop_b = [None] * n_lora
+            need_saved_x = True
+            for idx in range(n_lora):
+                branch_idx = lora_branch_indices[idx]
+                start, end = branch_slices[branch_idx]
+                lora_b = lora_weights[2 * idx + 1]
+                out[:, start:end].addmm_(hs[idx], lora_b.t(), alpha=scalings[idx])
+        else:
+            for idx in range(n_lora):
+                branch_idx = lora_branch_indices[idx]
+                start, end = branch_slices[branch_idx]
+                lora_a = lora_weights[2 * idx]
+                lora_b = lora_weights[2 * idx + 1]
+                scaling = scalings[idx]
+                dropout_p = dropout_ps[idx]
+                use_drop = use_dropouts[idx]
 
-            if use_drop:
-                x_drop, mask = torch.ops.aten.native_dropout(x2d, dropout_p, True)
-                h = F.linear(x_drop, lora_a)
-                if direct_mask:
-                    drop_a.append(x_drop)
-                    drop_b.append(mask)
+                if use_drop:
+                    x_drop, mask = torch.ops.aten.native_dropout(x2d, dropout_p, True)
+                    h = F.linear(x_drop, lora_a)
+                    if direct_mask:
+                        drop_a.append(x_drop)
+                        drop_b.append(mask)
+                    else:
+                        del x_drop
+                        drop_a.append(pack_bool_mask(mask))
+                        drop_b.append(None)
+                        del mask
+                        need_saved_x = True
                 else:
-                    del x_drop
-                    drop_a.append(pack_bool_mask(mask))
+                    h = F.linear(x2d, lora_a)
+                    drop_a.append(None)
                     drop_b.append(None)
-                    del mask
                     need_saved_x = True
-            else:
-                h = F.linear(x2d, lora_a)
-                drop_a.append(None)
-                drop_b.append(None)
-                need_saved_x = True
 
-            if out.numel() > 0:
-                out[:, start:end].addmm_(h, lora_b.t(), alpha=scaling)
-            hs.append(h)
+                if out.numel() > 0:
+                    out[:, start:end].addmm_(h, lora_b.t(), alpha=scaling)
+                hs.append(h)
 
         saved_x = x2d if need_saved_x else None
-        ctx.save_for_backward(saved_x, packed_base_weight, *lora_weights, *hs, *drop_a, *drop_b)
+        ctx.save_for_backward(saved_x, packed_base_weight, saved_a_cat, *lora_weights, *hs, *drop_a, *drop_b)
         ctx.meta = (
             orig_shape,
             branch_slices,
@@ -390,7 +406,8 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
         n_lora = len(lora_branch_indices)
         saved_x = saved[0]
         packed_base_weight = saved[1]
-        offset = 2
+        saved_a_cat = saved[2]
+        offset = 3
         lora_weights = saved[offset : offset + 2 * n_lora]
         offset += 2 * n_lora
         hs = saved[offset : offset + n_lora]
@@ -417,6 +434,63 @@ class _FusedSharedInputLoraPackedFn(torch.autograd.Function):
             return (dx, None, None, None, None, None, None, *lora_grads)
 
         dx2d = torch.mm(dy2d, packed_base_weight) if need_dx else None
+        if n_lora > 1 and not any(use_dropouts) and dy2d.shape[0] >= 4096:
+            active_indices: list[int] = []
+            active_as: list[torch.Tensor] = []
+            active_ranks: list[int] = []
+            active_scalings: list[float] = []
+            any_need_da = False
+            for idx in range(n_lora):
+                branch_idx = lora_branch_indices[idx]
+                start, end = branch_slices[branch_idx]
+                lora_a = lora_weights[2 * idx]
+                h = hs[idx]
+                scaling = scalings[idx]
+                need_da = ctx.needs_input_grad[7 + 2 * idx]
+                need_db = ctx.needs_input_grad[7 + 2 * idx + 1]
+                if not (need_dx or need_da or need_db):
+                    continue
+                if need_db:
+                    db = torch.mm(dy2d[:, start:end].t(), h)
+                    if scaling != 1.0:
+                        db.mul_(scaling)
+                    lora_grads[2 * idx + 1] = db
+                if need_da or need_dx:
+                    active_indices.append(idx)
+                    active_as.append(lora_a)
+                    active_ranks.append(lora_a.shape[0])
+                    active_scalings.append(scaling)
+                    any_need_da = any_need_da or need_da
+            if active_indices:
+                total_r = sum(active_ranks)
+                dh_cat = torch.empty((dy2d.shape[0], total_r), device=dy2d.device, dtype=dy2d.dtype)
+                same_scale = all(s == active_scalings[0] for s in active_scalings)
+                r0 = 0
+                for idx, r_i, s_i in zip(active_indices, active_ranks, active_scalings, strict=True):
+                    start, end = branch_slices[lora_branch_indices[idx]]
+                    r1 = r0 + r_i
+                    dh_slice = dh_cat[:, r0:r1]
+                    torch.mm(dy2d[:, start:end], lora_weights[2 * idx + 1], out=dh_slice)
+                    if not same_scale and s_i != 1.0:
+                        dh_slice.mul_(s_i)
+                    r0 = r1
+                if same_scale and active_scalings[0] != 1.0:
+                    dh_cat.mul_(active_scalings[0])
+                if any_need_da:
+                    da_cat = torch.mm(dh_cat.t(), saved_x)
+                    da_parts = da_cat.split(active_ranks, dim=0) if len(active_ranks) > 1 else (da_cat,)
+                    for idx, da_part in zip(active_indices, da_parts, strict=True):
+                        if ctx.needs_input_grad[7 + 2 * idx]:
+                            lora_grads[2 * idx] = da_part
+                if need_dx:
+                    if saved_a_cat is not None and len(active_indices) == n_lora:
+                        a_cat = saved_a_cat
+                    else:
+                        a_cat = torch.cat(active_as, dim=0) if len(active_as) > 1 else active_as[0]
+                    dx2d.addmm_(dh_cat, a_cat)
+            dx = dx2d.view(orig_shape) if dx2d is not None else None
+            return (dx, None, None, None, None, None, None, *lora_grads)
+
         dx_buf: torch.Tensor | None = None
         x_drop_buf: torch.Tensor | None = None
 
