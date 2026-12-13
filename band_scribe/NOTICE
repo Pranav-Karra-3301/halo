@@ -1,0 +1,16 @@
+Band Scribe · Procedural one-bar transcription
+White Circle Halo Competition, ft-gemma
+
+Original synthesis, training recipe, study code, ABC codec, and evaluation wrappers by Pranav Karra.
+License for the separable study materials and generated dataset: Apache License, Version 2.0.
+The separate Halo runtime retains its upstream license. It is used unchanged.
+
+Base model: google/gemma-4-E4B-it by Google DeepMind, Apache License, Version 2.0.
+Revision: 4ecc2ba63bcac23ba4a767fc87025b1450f84c9c
+https://huggingface.co/google/gemma-4-E4B-it
+https://gemma.ai/resources/apache-2/
+
+Changes relative to the base model: low-rank adapters in language and audio self-attention,
+plus a trained audio bridge. The adapter is a separate artifact. All original base weights
+must be obtained from Google DeepMind's public model repository.
+Google DeepMind and White Circle do not endorse the measured results by virtue of these references.

@@ -1,0 +1,15 @@
+{
+  "adapter": {
+    "files": {
+      "adapter_config.json": "6b56e1da4de3113f3baf15b169aee10a0f7169a37bac128083214644524043b0",
+      "adapter_model.safetensors": "c016d1eb4eb305bd5aa88b14516d7fe4ffa25bb3dd21dafbe462e72dc49ded0c"
+    },
+    "repo": "pranavkarra/band-scribe-gemma-4-e4b-lora",
+    "revision": "60ce235e075f7f6dee71a7c19679703b57f6fe99"
+  },
+  "dataset": {
+    "repo": "pranavkarra/band-scribe-synthetic",
+    "revision": "a0706e8c6a7dd3638259964001aee82fe644a357"
+  },
+  "source_inventory": "a039a81ad9c448c21cd0d54c4c007d52e9d9619bc0c640604569431361c24919"
+}

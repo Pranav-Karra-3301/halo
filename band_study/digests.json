@@ -1,0 +1,68 @@
+{
+  "distinct": {
+    "abc": 8512,
+    "contour": 14185,
+    "events": 8512,
+    "id": 8512,
+    "ordered_pitches": 14185,
+    "pcm16le": 8512,
+    "window6": 28185
+  },
+  "distributions": {
+    "test": {
+      "1_voice": 65,
+      "2_voice": 127,
+      "Bass": 64,
+      "Guitar": 64,
+      "Piano": 63,
+      "Strings": 64,
+      "Winds": 64,
+      "default": 96,
+      "shift": 96
+    },
+    "train": {
+      "1_voice": 2731,
+      "2_voice": 5461,
+      "Bass": 2730,
+      "Guitar": 2730,
+      "Piano": 2732,
+      "Strings": 2730,
+      "Winds": 2731,
+      "default": 8192
+    },
+    "validation": {
+      "1_voice": 43,
+      "2_voice": 85,
+      "Bass": 43,
+      "Guitar": 42,
+      "Piano": 40,
+      "Strings": 44,
+      "Winds": 44,
+      "default": 128
+    }
+  },
+  "duplicate_counts": {
+    "abc": 0,
+    "contour": 0,
+    "events": 0,
+    "id": 0,
+    "ordered_pitches": 0,
+    "pcm16le": 0,
+    "window6": 0
+  },
+  "files": {
+    "test.parquet": "6c2571145e9018a4e957bb5d2a07f29a9964cc8e41afb37374d8dd95cc2e4f04",
+    "train.parquet": "8f527b5774b92c2f39dbd4bac7306311b89a96a706a3d5d55b23d09f287b1565",
+    "validation.parquet": "9cf1af534f94b2ab8f92f4658b1925ed44c894ad0824af0123ed64f144db8903"
+  },
+  "preprocessing": "PCG64 additive synthesis, mono signed PCM16LE 16 kHz, no sampled soundfonts",
+  "split_counts": {
+    "test": 192,
+    "train": 8192,
+    "validation": 128
+  },
+  "versions": {
+    "numpy": "2.5.5",
+    "pyarrow": "26.0.1"
+  }
+}

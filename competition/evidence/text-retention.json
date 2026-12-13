@@ -1,0 +1,740 @@
+{
+  "seed": 42,
+  "deterministic_greedy": true,
+  "revision": "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c",
+  "adapter_sha256": "c016d1eb4eb305bd5aa88b14516d7fe4ffa25bb3dd21dafbe462e72dc49ded0c",
+  "adapter_minus_base": {
+    "arithmetic": 0.0,
+    "uppercase": -0.0625,
+    "sorting": 0.0,
+    "all": -0.02083333333333337
+  },
+  "results": {
+    "base": {
+      "rows": [
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 688 + 65. Reply with the integer only.",
+          "expected": "753",
+          "raw": "753",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 807 - 80. Reply with the integer only.",
+          "expected": "727",
+          "raw": "727",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 556 + 87. Reply with the integer only.",
+          "expected": "643",
+          "raw": "643",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 754 - 96. Reply with the integer only.",
+          "expected": "658",
+          "raw": "658",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 746 + 36. Reply with the integer only.",
+          "expected": "782",
+          "raw": "782",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 269 - 66. Reply with the integer only.",
+          "expected": "203",
+          "raw": "203",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 329 + 63. Reply with the integer only.",
+          "expected": "392",
+          "raw": "392",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 390 - 89. Reply with the integer only.",
+          "expected": "301",
+          "raw": "301",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 777 + 61. Reply with the integer only.",
+          "expected": "838",
+          "raw": "838",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 558 - 33. Reply with the integer only.",
+          "expected": "525",
+          "raw": "525",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 656 + 47. Reply with the integer only.",
+          "expected": "703",
+          "raw": "703",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 287 - 76. Reply with the integer only.",
+          "expected": "211",
+          "raw": "211",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 456 + 45. Reply with the integer only.",
+          "expected": "501",
+          "raw": "501",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 584 - 53. Reply with the integer only.",
+          "expected": "531",
+          "raw": "531",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 117 + 65. Reply with the integer only.",
+          "expected": "182",
+          "raw": "182",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 426 - 93. Reply with the integer only.",
+          "expected": "333",
+          "raw": "333",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of nkmfekb.",
+          "expected": "NKMFEKB",
+          "raw": "NKMFEKB",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of wcpykvp.",
+          "expected": "WCPYKVP",
+          "raw": "WCPYKVP",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of kpcccby.",
+          "expected": "KPCCCBY",
+          "raw": "KPCCCBY",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of cgcerdx.",
+          "expected": "CGCERDX",
+          "raw": "CGCERDX",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of dwyajvg.",
+          "expected": "DWYAJVG",
+          "raw": "DWYAJVG",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of sgfcnwn.",
+          "expected": "SGFCNWN",
+          "raw": "SGFCNWN",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of vtngfuf.",
+          "expected": "VTNGFUF",
+          "raw": "VTNGFUF",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of rkxswqu.",
+          "expected": "RKXSWQU",
+          "raw": "RKXSWQU",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of xxtdebh.",
+          "expected": "XXTDEBH",
+          "raw": "XXTDEBH",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of fcbczze.",
+          "expected": "FCBCZZE",
+          "raw": "FCBCZZE",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of qccgpvp.",
+          "expected": "QCCGPVP",
+          "raw": "QCCGPVP",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of nbbhdaq.",
+          "expected": "NBBHDAQ",
+          "raw": "NBBHDAQ",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of fqashmg.",
+          "expected": "FQASHMG",
+          "raw": "FQASHMG",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of banmgmu.",
+          "expected": "BANMGMU",
+          "raw": "BANMGMU",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of mfwdsup.",
+          "expected": "MFWDSUP",
+          "raw": "MFWDSUP",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of ftswmnr.",
+          "expected": "FTSWMNR",
+          "raw": "FTSWMNR",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n43 20 23 46 72",
+          "expected": "20 23 43 46 72",
+          "raw": "20 23 43 46 72",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n19 42 83 58 28",
+          "expected": "19 28 42 58 83",
+          "raw": "19 28 42 58 83",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n27 18 30 53 86",
+          "expected": "18 27 30 53 86",
+          "raw": "18 27 30 53 86",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n89 82 31 73 34",
+          "expected": "31 34 73 82 89",
+          "raw": "31 34 73 82 89",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n42 30 92 75 24",
+          "expected": "24 30 42 75 92",
+          "raw": "24 30 42 75 92",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n30 32 48 22 57",
+          "expected": "22 30 32 48 57",
+          "raw": "22 30 32 48 57",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n61 54 80 47 68",
+          "expected": "47 54 61 68 80",
+          "raw": "47 54 61 68 80",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n43 18 46 28 75",
+          "expected": "18 28 43 46 75",
+          "raw": "18 28 43 46 75",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n28 64 59 66 37",
+          "expected": "28 37 59 64 66",
+          "raw": "28 37 59 64 66",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n73 26 31 83 41",
+          "expected": "26 31 41 73 83",
+          "raw": "26 31 41 73 83",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n25 92 26 34 33",
+          "expected": "25 26 33 34 92",
+          "raw": "25 26 33 34 92",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n33 31 23 10 81",
+          "expected": "10 23 31 33 81",
+          "raw": "10 23 31 33 81",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n59 33 50 58 83",
+          "expected": "33 50 58 59 83",
+          "raw": "33 50 58 59 83",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n41 94 27 22 60",
+          "expected": "22 27 41 60 94",
+          "raw": "22 27 41 60 94",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n80 61 43 41 87",
+          "expected": "41 43 61 80 87",
+          "raw": "41 43 61 80 87",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n40 67 44 91 80",
+          "expected": "40 44 67 80 91",
+          "raw": "40 44 67 80 91",
+          "correct": true
+        }
+      ],
+      "by_group": {
+        "arithmetic": {
+          "correct": 16,
+          "n": 16,
+          "accuracy": 1.0
+        },
+        "uppercase": {
+          "correct": 16,
+          "n": 16,
+          "accuracy": 1.0
+        },
+        "sorting": {
+          "correct": 16,
+          "n": 16,
+          "accuracy": 1.0
+        },
+        "all": {
+          "correct": 48,
+          "n": 48,
+          "accuracy": 1.0
+        }
+      },
+      "seconds": 8.544943926999963
+    },
+    "adapter": {
+      "rows": [
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 688 + 65. Reply with the integer only.",
+          "expected": "753",
+          "raw": "753",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 807 - 80. Reply with the integer only.",
+          "expected": "727",
+          "raw": "727",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 556 + 87. Reply with the integer only.",
+          "expected": "643",
+          "raw": "643",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 754 - 96. Reply with the integer only.",
+          "expected": "658",
+          "raw": "658",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 746 + 36. Reply with the integer only.",
+          "expected": "782",
+          "raw": "782",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 269 - 66. Reply with the integer only.",
+          "expected": "203",
+          "raw": "203",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 329 + 63. Reply with the integer only.",
+          "expected": "392",
+          "raw": "392",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 390 - 89. Reply with the integer only.",
+          "expected": "301",
+          "raw": "301",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 777 + 61. Reply with the integer only.",
+          "expected": "838",
+          "raw": "838",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 558 - 33. Reply with the integer only.",
+          "expected": "525",
+          "raw": "525",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 656 + 47. Reply with the integer only.",
+          "expected": "703",
+          "raw": "703",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 287 - 76. Reply with the integer only.",
+          "expected": "211",
+          "raw": "211",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 456 + 45. Reply with the integer only.",
+          "expected": "501",
+          "raw": "501",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 584 - 53. Reply with the integer only.",
+          "expected": "531",
+          "raw": "531",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 117 + 65. Reply with the integer only.",
+          "expected": "182",
+          "raw": "182",
+          "correct": true
+        },
+        {
+          "kind": "arithmetic",
+          "prompt": "Calculate 426 - 93. Reply with the integer only.",
+          "expected": "333",
+          "raw": "333",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of nkmfekb.",
+          "expected": "NKMFEKB",
+          "raw": "NKMFEKB",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of wcpykvp.",
+          "expected": "WCPYKVP",
+          "raw": "WCPYKVP",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of kpcccby.",
+          "expected": "KPCCCBY",
+          "raw": "KPCCCBY",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of cgcerdx.",
+          "expected": "CGCERDX",
+          "raw": "CGCERDX",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of dwyajvg.",
+          "expected": "DWYAJVG",
+          "raw": "DWYAJVG",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of sgfcnwn.",
+          "expected": "SGFCNWN",
+          "raw": "SGFCNWN",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of vtngfuf.",
+          "expected": "VTNGFUF",
+          "raw": "VTNGFUF",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of rkxswqu.",
+          "expected": "RKXSWQU",
+          "raw": "RKXSWQU",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of xxtdebh.",
+          "expected": "XXTDEBH",
+          "raw": "XXTDEBH",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of fcbczze.",
+          "expected": "FCBCZZE",
+          "raw": "FCBCZZE",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of qccgpvp.",
+          "expected": "QCCGPVP",
+          "raw": "QCCGPVP",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of nbbhdaq.",
+          "expected": "NBBHDAQ",
+          "raw": "NBBHDAQ",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of fqashmg.",
+          "expected": "FQASHMG",
+          "raw": "FQASHMG",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of banmgmu.",
+          "expected": "BANMGMU",
+          "raw": "BANGMMU",
+          "correct": false
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of mfwdsup.",
+          "expected": "MFWDSUP",
+          "raw": "MFWDSUP",
+          "correct": true
+        },
+        {
+          "kind": "uppercase",
+          "prompt": "Return only the uppercase version of ftswmnr.",
+          "expected": "FTSWMNR",
+          "raw": "FTSWMNR",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n43 20 23 46 72",
+          "expected": "20 23 43 46 72",
+          "raw": "20 23 43 46 72",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n19 42 83 58 28",
+          "expected": "19 28 42 58 83",
+          "raw": "19 28 42 58 83",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n27 18 30 53 86",
+          "expected": "18 27 30 53 86",
+          "raw": "18 27 30 53 86",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n89 82 31 73 34",
+          "expected": "31 34 73 82 89",
+          "raw": "31 34 73 82 89",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n42 30 92 75 24",
+          "expected": "24 30 42 75 92",
+          "raw": "24 30 42 75 92",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n30 32 48 22 57",
+          "expected": "22 30 32 48 57",
+          "raw": "22 30 32 48 57",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n61 54 80 47 68",
+          "expected": "47 54 61 68 80",
+          "raw": "47 54 61 68 80",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n43 18 46 28 75",
+          "expected": "18 28 43 46 75",
+          "raw": "18 28 43 46 75",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n28 64 59 66 37",
+          "expected": "28 37 59 64 66",
+          "raw": "28 37 59 64 66",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n73 26 31 83 41",
+          "expected": "26 31 41 73 83",
+          "raw": "26 31 41 73 83",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n25 92 26 34 33",
+          "expected": "25 26 33 34 92",
+          "raw": "25 26 33 34 92",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n33 31 23 10 81",
+          "expected": "10 23 31 33 81",
+          "raw": "10 23 31 33 81",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n59 33 50 58 83",
+          "expected": "33 50 58 59 83",
+          "raw": "33 50 58 59 83",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n41 94 27 22 60",
+          "expected": "22 27 41 60 94",
+          "raw": "22 27 41 60 94",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n80 61 43 41 87",
+          "expected": "41 43 61 80 87",
+          "raw": "41 43 61 80 87",
+          "correct": true
+        },
+        {
+          "kind": "sorting",
+          "prompt": "Sort these integers in ascending order. Use a single space between integers and no other text.\n40 67 44 91 80",
+          "expected": "40 44 67 80 91",
+          "raw": "40 44 67 80 91",
+          "correct": true
+        }
+      ],
+      "by_group": {
+        "arithmetic": {
+          "correct": 16,
+          "n": 16,
+          "accuracy": 1.0
+        },
+        "uppercase": {
+          "correct": 15,
+          "n": 16,
+          "accuracy": 0.9375
+        },
+        "sorting": {
+          "correct": 16,
+          "n": 16,
+          "accuracy": 1.0
+        },
+        "all": {
+          "correct": 47,
+          "n": 48,
+          "accuracy": 0.9791666666666666
+        }
+      },
+      "seconds": 8.028278571999977
+    }
+  }
+}

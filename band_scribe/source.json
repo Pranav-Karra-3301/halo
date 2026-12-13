@@ -1,0 +1,24 @@
+{
+  "bundle": "fe822bfa3088dc6bc77447df9d5fc55c16ad65efc5dd689377b9c681b340852b",
+  "codec": "270f6d450475f42770a180a15600421aad811a40",
+  "halo": "b9da225f323f6deb8153d9db6b7fc401abca8b73",
+  "halo_digest": "7527e913bcbd01ea96593145ace7ab00037e1bb9ebb1c6fb31e7f0babefeac53",
+  "image": "public.ecr.aws/whitecircle/halo:hopper-1.3.1",
+  "source_sha256": {
+    "band_study/__init__.py": "e147568a5f7d33daff71f1775a44b87a9b762448227fbaeeeabcd496b17e465a",
+    "band_study/checkpoints.py": "0b5ada3ff0a5ebcc9ccbcf0825d103be27a1bf8623c2f58a5c7c58fcf5a6be84",
+    "band_study/corpus.py": "9927cc93ae302ec97dcea90c9ec25fa8ffc0777bd52d35f7508ae794fe198574",
+    "band_study/data.py": "6250547175e50a160edc61b0073ea842e030a219216fcb6c570dcce7b9297674",
+    "band_study/digests.json": "18e85cc343f8f4af39c1c1bc0a44fa0ddd76056199371e176da62542dfe3a7dd",
+    "band_study/evaluate.py": "1d87ae4d77bb82e8a410c4a68231ebfd2d8671f3653ef96320343e066ce646eb",
+    "band_study/preflight.py": "bb89d10c7cd065c4941396d942af6f6cedceb29e0ea07ca5c2e89a95f9d6481f",
+    "band_study/replay.py": "b2ab503cf53069cda55b691176314e85bf3b6666f68f647dd55cf2bdc9151402",
+    "band_study/score.py": "bca12392dbd14470bf5d611b8d61effc1da840dcb9a0c4025219cc8e7f5c3962",
+    "band_study/settings.json": "2179edb826f9443ee65fa386e1d222e05975cde40f4b32bb8916eb2191cac60c",
+    "band_study/train.py": "058f8c56e6174a3e530ce7f408f4304f573ba4d05fd6589b40117f689f7793e5",
+    "gemma_scribe/__init__.py": "a9b58f608ce2c58daae300a4211e7a3d8745fe35fbfcc2e800db85d1ccf656ab",
+    "gemma_scribe/abc_codec.py": "06288da32affe93a95bad02c2726addc08f1eef1001acc6ec8f3548d70716b73",
+    "gemma_scribe/taxonomy.py": "5cb99f330b2938359928b89833cace9b0ccd63bad2544a0df46f6b0c2127a154"
+  },
+  "stock_halo_files": 607
+}

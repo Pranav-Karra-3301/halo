@@ -1,0 +1,45 @@
+{
+  "model": "adapter",
+  "adapter_sha256": "c016d1eb4eb305bd5aa88b14516d7fe4ffa25bb3dd21dafbe462e72dc49ded0c",
+  "revision": "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c",
+  "split": "test",
+  "seed": 43,
+  "shuffled": false,
+  "n": 192,
+  "hardware": "NVIDIA H200",
+  "generation_seconds": 71.799693569,
+  "wall_seconds": 77.450657138,
+  "dataset_sha256": "6c2571145e9018a4e957bb5d2a07f29a9964cc8e41afb37374d8dd95cc2e4f04",
+  "generation": {
+    "max_new_tokens": 224,
+    "do_sample": true,
+    "temperature": 0.2,
+    "top_k": 32,
+    "top_p": 0.95,
+    "num_beams": 1,
+    "use_cache": true
+  },
+  "metrics": {
+    "note_f1": 0.4227380756608974,
+    "note_offset_f1": 0.4075774541372725,
+    "instrument_f1": 0.8090277777777777,
+    "valid": 0.9895833333333334,
+    "exact": 0.08854166666666667
+  },
+  "by_patch": {
+    "default": {
+      "note_f1": 0.6689964795294792,
+      "note_offset_f1": 0.6554176740756738,
+      "instrument_f1": 0.984375,
+      "valid": 1.0,
+      "exact": 0.17708333333333334
+    },
+    "shift": {
+      "note_f1": 0.17647967179231558,
+      "note_offset_f1": 0.15973723419887118,
+      "instrument_f1": 0.6336805555555555,
+      "valid": 0.9791666666666666,
+      "exact": 0.0
+    }
+  }
+}
