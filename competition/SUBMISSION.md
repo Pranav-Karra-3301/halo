@@ -45,4 +45,4 @@ Sensitive path `halo/trainers/sft.py` approved by @Pranav-Karra-3301, 2026-12-06
 
 - Rules read and accepted by: `@Pranav-Karra-3301`, 2026-12-06
 
-[Writeup](https://huggingface.co/spaces/pranavkarra/halo-opt-meta-writeup) · [X post](https://x.com/pranavkarra/status/2132206671867138389) · [Redacted agent traces](trajectories/opt-meta-sessions.tar.gz)
+[Writeup](https://huggingface.co/spaces/pranavkarra/halo-opt-meta-writeup) · [X post](https://x.com/pranavkarra/status/2132206671867138389) · [Activity](trajectories/opt-meta-sessions.tar.gz) · [Redacted dialogue, partial](trajectories/opt-meta-dialogue.tar.gz)
