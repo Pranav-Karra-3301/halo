@@ -17,6 +17,8 @@ Mean per-system note F1 rose from **0.0203562 to 0.5645156** on the stock check.
 | vLLM, fixed strict subset, n=1125 | 0.0229046 → 0.5757911 | 1.5301957 → 0.2197981 |
 | vLLM, excluding current motif flags, n=1247 | 0.0233720 → 0.5704967 | 1.5488778 → 0.2210442 |
 
+With the [same zero-shot prompt](evidence/matched.json) on the same 32 scans, note F1 went from 0.00% to 56.45%. On [100 GSM8K questions](evidence/retention.json), numeric accuracy was 96% and 98% respectively. Both supplementary checks used three greedy pairs. They reuse one adapter and provide no evidence about other general tasks.
+
 ## How to reproduce
 
 ```bash
@@ -25,9 +27,11 @@ bash sightread/reproduce.sh pranavkarra/scorelens-olimpic-30b-lora
 
 One B200, median 4.82 minutes per pair. Set `SEED` for each repeat. [Full training set](https://huggingface.co/datasets/pranavkarra/scorelens-olimpic-synthetic) · [Adapter](https://huggingface.co/pranavkarra/scorelens-olimpic-30b-lora) · [Larger check](../sightread/BLIND_REPLAY.md) · [Writeup](https://huggingface.co/spaces/pranavkarra/sightread-glimmer-writeup)
 
+Check the file hashes, paired prompts and reported averages offline with `python -m sightread.check_controls`. Reproduce the controls in the same image with `python -m sightread.matched_prompt --out matched-results` and `python sightread/gsm8k_retention.py --out retention.json`.
+
 ## What it builds on
 
-[Halo](https://github.com/whitecircle/halo/tree/f46dfdbb0bd1217101ed308fd449485d0602d01e) · [Muse Glimmer](https://huggingface.co/meta-models/Muse-Glimmer-30B/tree/1297fd7dfeac4598948a5d15886968435c81c2b7) · [OLiMPiC](https://github.com/ufal/olimpic-icdar24#licenses) · [Mirror](https://huggingface.co/datasets/zzsi/olimpic/tree/f267af6c946503e1562fe7ef4110a407038504dc) · [OpenScore](https://fourscoreandmore.org/openscore/) · [PEFT](https://github.com/huggingface/peft) · [Transformers](https://github.com/huggingface/transformers) · [vLLM](https://github.com/vllm-project/vllm)
+[Halo](https://github.com/whitecircle/halo/tree/f46dfdbb0bd1217101ed308fd449485d0602d01e) · [Muse Glimmer](https://huggingface.co/meta-models/Muse-Glimmer-30B/tree/1297fd7dfeac4598948a5d15886968435c81c2b7) · [OLiMPiC](https://github.com/ufal/olimpic-icdar24#licenses) · [Mirror](https://huggingface.co/datasets/zzsi/olimpic/tree/f267af6c946503e1562fe7ef4110a407038504dc) · [OpenScore](https://fourscoreandmore.org/openscore/) · [PEFT](https://github.com/huggingface/peft) · [Transformers](https://github.com/huggingface/transformers) · [vLLM](https://github.com/vllm-project/vllm) · [GSM8K](https://huggingface.co/datasets/openai/gsm8k/tree/740312add88f781978c0658806c59bc2815b9866)
 
 ## Limits
 

@@ -1,0 +1,81 @@
+{
+  "schema": "scorelens-gsm8k-v1",
+  "status": "complete",
+  "base": "meta-models/Muse-Glimmer-30B",
+  "base_revision": "1297fd7dfeac4598948a5d15886968435c81c2b7",
+  "adapter": "pranavkarra/scorelens-olimpic-30b-lora",
+  "adapter_revision": "c93fe3e956b2689747c57c11345999c2914c5192",
+  "dataset": "openai/gsm8k",
+  "revision": "740312add88f781978c0658806c59bc2815b9866",
+  "selection": "main test[:100]",
+  "test_parquet_sha256": "ee7b8da9e381df27b9e3f7758a159ab2bdaa4dbaa910546cbbc47e0cb44e4f59",
+  "harness_sha256": "45ff61b37412d2daaded975ea210ff5c4c49f08858b5e348b75eead30f83bddb",
+  "source_sha256": {
+    "jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja": "d3b1ddb2ded615b720b6d853099747af76e6a141a5f5797856b905bb0e51bc56",
+    "sightread/__init__.py": "3981e19e843861bd225cd33b2c3d555bcfc7d457273f4847bb8baf527b118473",
+    "sightread/eval_omr.py": "bbd6154cfcc452e0c72f0e4d4b911949c68ee6d79d13350ee7ac7c0384f7afc9",
+    "sightread/eval_regressions.py": "f0c23cab9dfdf6058a0f12dc71201d926d4d6ae6aeff878ba67c75879c92f064",
+    "sightread/preprocess.py": "25092b4c94898c8e5c71dcd09ccb441572628e70fb2744c9189c72f2ae7f0b77",
+    "sightread/prompts.py": "ad46ff2331576a0d1d917ae7556e5d05343245b35f586dc729138feb8c2d253c",
+    "sightread/verifier.py": "c3e8db1b1d130579986e54f08f622b0f49c9ddba51973d150b63be68a0a1ce23"
+  },
+  "metric": "numeric answer accuracy",
+  "neutral_prompt": true,
+  "greedy": true,
+  "batch_size": 25,
+  "max_new_tokens": 384,
+  "precision": "bfloat16",
+  "planned_seeds": [
+    42,
+    43,
+    44
+  ],
+  "pairs": [
+    {
+      "seed": 42,
+      "base": {
+        "n": 100,
+        "correct": 96,
+        "accuracy": 0.96
+      },
+      "adapter": {
+        "n": 100,
+        "correct": 98,
+        "accuracy": 0.98
+      }
+    },
+    {
+      "seed": 43,
+      "base": {
+        "n": 100,
+        "correct": 96,
+        "accuracy": 0.96
+      },
+      "adapter": {
+        "n": 100,
+        "correct": 98,
+        "accuracy": 0.98
+      }
+    },
+    {
+      "seed": 44,
+      "base": {
+        "n": 100,
+        "correct": 96,
+        "accuracy": 0.96
+      },
+      "adapter": {
+        "n": 100,
+        "correct": 98,
+        "accuracy": 0.98
+      }
+    }
+  ],
+  "gpu": "NVIDIA B200",
+  "elapsed_seconds": 220.32,
+  "means": {
+    "base": 0.96,
+    "adapter": 0.98,
+    "change_percentage_points": 2.0
+  }
+}
