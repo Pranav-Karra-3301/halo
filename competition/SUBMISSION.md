@@ -33,7 +33,7 @@ Train with seed 42 using `bash policygate/train_v4.sh /tmp/policygate_v4_work`.
 
 ## Platforms used
 
-Modal ran training, merging and evaluation. The telemetry estimates 812.3 GPU-minutes and $61.09 in GPU costs. Baseten provided Model API comparisons and four sandboxes for live SQLite calls and replay of 3,392 episodes. The dedicated Truss package passed a dry run only.
+Modal ran training, merging and evaluation. The telemetry estimates 812.3 GPU-minutes and $61.09 in GPU costs. Baseten hosted Model API comparisons. Four sandboxes ran 298 live SQLite calls. A separate four-sandbox [audit](../policygate/results/baseten/sandbox_4x_full_audit.json) replayed 14,362 calls from 3,392 recorded episodes and matched all five verdict fields every time. The dedicated Truss package passed a dry run only.
 
 ## What it builds on
 
