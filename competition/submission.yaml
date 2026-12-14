@@ -33,7 +33,7 @@ run:
   config: "scripts/benchmarks/reference/configs/inkling2-mini-sft-lora-1gpu.yaml"
   gpus: 1
   hardware: "B200"
-  minutes: 1.34
+  minutes: 2.63
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -135,7 +135,7 @@ finetune:
 # 6. Best-use tracks                                                               (anything in partner_tracks)
 # ------------------------------------------------------------------------------------------------------------
 partner:
-  used: "Modal B200 with Halo blackwell-1.3.0 and a volume holding the pinned public model and UltraChat data. The three-repeat comparison took 169.2 minutes. A separate clean 4096x1 candidate measurement took 80.1 seconds with cached weights and data."
+  used: "Modal B200 with Halo blackwell-1.3.0 and a volume holding the pinned public model and UltraChat data. The three-repeat comparison took 169.2 minutes. A separate 4096x1 reproduction on a fresh B200 without a volume took 157.56 seconds including downloads and data preparation."
   url: ""
   video: ""
 
@@ -149,6 +149,7 @@ writeup: "https://huggingface.co/spaces/pranavkarra/halo-opt-inkling-writeup"
 artifacts:
   - "competition/artifacts/opt-inkling/bf16_launches.tar.xz"
   - "competition/artifacts/opt-inkling/cold.json"
+  - "competition/artifacts/opt-inkling/empty-cache.json"
   - "competition/artifacts/opt-inkling/report.txt"
   - "competition/artifacts/opt-inkling/result.json"
 agents:

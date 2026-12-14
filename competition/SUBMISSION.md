@@ -30,7 +30,7 @@ One B200 and a short training horizon. Only the optimized side fit at 32K. Mean 
 
 ## Reproduction
 
-The single-point command took 80.1 seconds in Halo blackwell-1.3.0 with the model and UltraChat data cached. Run it from the submission checkout.
+On one Modal B200 with Halo blackwell-1.3.0, the command below took **157.56 seconds (2.63 minutes)** from an empty scratch directory and Hugging Face cache. That includes the model download, UltraChat data build, compilation and all 25 steps. The [timing receipt](artifacts/opt-inkling/empty-cache.json) records the full wall time. The [earlier timing](artifacts/opt-inkling/cold.json) recorded an 80.1-second launch with cached weights and data. Both timing checks are separate from the three-repeat speedup measurement.
 
 ```sh
 python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1
