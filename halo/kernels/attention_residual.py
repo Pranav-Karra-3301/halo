@@ -551,8 +551,11 @@ class _FusedAttentionResidual(torch.autograd.Function):
             stride_bn = blocks_3d.stride(0) if m_b > 0 else 0
             stride_bm = blocks_3d.stride(1) if m_b > 0 else 0
             stride_en = extra_2d.stride(0) if extra_2d is not None else 0
+            # On SM100, four warps reduce the synchronization cost of each block's
+            # RMS and dot products. The single-query path still streams one block at a time.
+            use_short_cta = 2048 <= hidden <= 4096 and torch.cuda.get_device_capability(partial_2d.device) == (10, 0)
             if q_count == 1:
-                block_h = _block_h_for(hidden)
+                block_h = 2048 if use_short_cta else _block_h_for(hidden)
                 _attn_res_q1_fwd_kernel[(n_tokens,)](
                     b_ptr,
                     e_ptr,
@@ -573,7 +576,7 @@ class _FusedAttentionResidual(torch.autograd.Function):
                     M_PAD=m_pad,
                     BLOCK_H=block_h,
                     HAS_EXTRA=has_extra,
-                    num_warps=8,
+                    num_warps=4 if use_short_cta else 8,
                 )
             else:
                 q_pad = max(2, triton.next_power_of_2(q_count))
@@ -602,7 +605,7 @@ class _FusedAttentionResidual(torch.autograd.Function):
                     Q_STATIC=q_count,
                     BLOCK_H=block_h,
                     HAS_EXTRA=has_extra,
-                    num_warps=8,
+                    num_warps=4 if use_short_cta else 8,
                 )
 
         ctx.save_for_backward(blocks_3d, extra_2d, partial_2d, queries_2d, stats)
@@ -623,11 +626,7 @@ class _FusedAttentionResidual(torch.autograd.Function):
 
         dy_3d = (grad_out if grad_out.is_contiguous() else grad_out.contiguous()).view(n_tokens, q_count, hidden)
         dblock = torch.empty((n_tokens, m_b, hidden), device=blocks_3d.device, dtype=blocks_3d.dtype)
-        dextra = (
-            torch.empty((n_tokens, hidden), device=extra_2d.device, dtype=extra_2d.dtype)
-            if has_extra
-            else None
-        )
+        dextra = torch.empty((n_tokens, hidden), device=extra_2d.device, dtype=extra_2d.dtype) if has_extra else None
         dpartial = torch.empty((n_tokens, hidden), device=partial_2d.device, dtype=partial_2d.dtype)
         ds = (
             torch.empty((n_tokens, m_total, q_count), device=partial_2d.device, dtype=torch.float32)
@@ -645,8 +644,11 @@ class _FusedAttentionResidual(torch.autograd.Function):
             stride_bn = blocks_3d.stride(0) if m_b > 0 else 0
             stride_bm = blocks_3d.stride(1) if m_b > 0 else 0
             stride_en = extra_2d.stride(0) if extra_2d is not None else 0
+            # On SM100, four warps reduce the synchronization cost of each block's
+            # RMS and dot products. The single-query path still streams one block at a time.
+            use_short_cta = 2048 <= hidden <= 4096 and torch.cuda.get_device_capability(partial_2d.device) == (10, 0)
             if q_count == 1:
-                block_h = _block_h_for(hidden)
+                block_h = 2048 if use_short_cta else _block_h_for(hidden)
                 _attn_res_q1_bwd_dx_kernel[(n_tokens,)](
                     dy_3d,
                     b_ptr,
@@ -672,7 +674,7 @@ class _FusedAttentionResidual(torch.autograd.Function):
                     BLOCK_H=block_h,
                     SAVE_DS=needs_query,
                     HAS_EXTRA=has_extra,
-                    num_warps=8,
+                    num_warps=4 if use_short_cta else 8,
                 )
             else:
                 q_pad = max(2, triton.next_power_of_2(q_count))
@@ -707,7 +709,7 @@ class _FusedAttentionResidual(torch.autograd.Function):
                     BLOCK_H=block_h,
                     SAVE_DS=needs_query,
                     HAS_EXTRA=has_extra,
-                    num_warps=8,
+                    num_warps=4 if use_short_cta else 8,
                 )
 
         dquery = None

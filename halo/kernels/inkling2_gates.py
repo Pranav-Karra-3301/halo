@@ -859,7 +859,16 @@ class _FusedMessageGateNormCast(torch.autograd.Function):
                 chunk_size = math.ceil(n_tokens / splits)
                 dw_partial = torch.empty((splits, hidden), device=nw_c.device, dtype=torch.float32)
                 _rms_norm_cast_bwd_dw_kernel[(splits, triton.cdiv(hidden, 256))](
-                    ymix, rstd, dy_2d, dw_partial, n_tokens, chunk_size, hidden, ymix.stride(0), dy_2d.stride(0), BLOCK_H=256
+                    ymix,
+                    rstd,
+                    dy_2d,
+                    dw_partial,
+                    n_tokens,
+                    chunk_size,
+                    hidden,
+                    ymix.stride(0),
+                    dy_2d.stride(0),
+                    BLOCK_H=256,
                 )
                 dnw = dw_partial.sum(dim=0).to(nw_c.dtype)
 
@@ -1048,11 +1057,17 @@ def _triple_dual_rms_norm_cat_bwd_kernel(
             )
             dot_h += tl.sum(dy_h * h, axis=0)
             mq = tl.load(mq_ptr + mq_base + offs, mask=mask, other=0.0).to(tl.float32)
-            dot_q += tl.sum(tl.load(dy_q_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mq, axis=0)
+            dot_q += tl.sum(
+                tl.load(dy_q_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mq, axis=0
+            )
             mk = tl.load(mk_ptr + mk_base + offs, mask=mask, other=0.0).to(tl.float32)
-            dot_k += tl.sum(tl.load(dy_k_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mk, axis=0)
+            dot_k += tl.sum(
+                tl.load(dy_k_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mk, axis=0
+            )
             mv = tl.load(mv_ptr + mv_base + offs, mask=mask, other=0.0).to(tl.float32)
-            dot_v += tl.sum(tl.load(dy_v_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mv, axis=0)
+            dot_v += tl.sum(
+                tl.load(dy_v_ptr + dy_base + hidden + offs, mask=mask, other=0.0).to(tl.float32) * mv, axis=0
+            )
         c_h = (dot_h * rstd_h * rstd_h) / hidden
         c_q = (dot_q * rstd_q * rstd_q) / hidden
         c_k = (dot_k * rstd_k * rstd_k) / hidden
@@ -1464,6 +1479,14 @@ def _triple_message_mix_rms_norm_cast_bwd_kernel(
             tl.store(dh_ptr + out_base + offs, dh_acc, mask=mask)
 
 
+def _triple_gate_register_cap(hidden: torch.Tensor, block_h: int) -> int | None:
+    # On SM100, one 256-thread block with 204 registers/thread leaves too little room
+    # for a second CTA. A 128-register cap allows two resident blocks on wide QKV mixes.
+    if block_h >= 2048 and torch.cuda.get_device_capability(hidden.device) == (10, 0):
+        return 128
+    return None
+
+
 class _FusedTripleMessageGateNormCast(torch.autograd.Function):
     """Fuses all three Q/K/V message gates + shared frozen ``input_layernorm`` + cast on sliding looped layers,
     recomputing ``fg_{q,k,v}`` from compact ``z_{q,k,v}`` in backward and fusing ``dh = dh_q + dh_k + dh_v``."""
@@ -1535,6 +1558,7 @@ class _FusedTripleMessageGateNormCast(torch.autograd.Function):
                 SINGLE_PASS=single_pass,
                 BLOCK_H=block_h,
                 num_warps=8 if single_pass and block_h >= 1024 else 4,
+                maxnreg=_triple_gate_register_cap(h_2d, block_h),
             )
         fg_dtype = fg_q.dtype
         del fg_q, fg_k, fg_v
@@ -1600,6 +1624,7 @@ class _FusedTripleMessageGateNormCast(torch.autograd.Function):
                 SINGLE_PASS=single_pass,
                 BLOCK_H=block_h,
                 num_warps=8 if single_pass and block_h >= 1024 else 4,
+                maxnreg=_triple_gate_register_cap(h_2d, block_h),
             )
             del fg_q, fg_k, fg_v
 

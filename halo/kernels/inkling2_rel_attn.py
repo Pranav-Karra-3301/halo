@@ -4,6 +4,8 @@ the windowed projection between dQ and dK/dV. Supports query sinks, token-major 
 
 from __future__ import annotations
 
+import functools
+import logging
 import math
 
 import torch
@@ -11,6 +13,9 @@ import triton
 import triton.language as tl
 
 from halo.env import env_flag
+from halo.kernels.jit_cache import ensure_fa4_kernel_cache_env
+
+logger = logging.getLogger(__name__)
 
 _LOG2E = tl.constexpr(1.4426950408889634)
 _LN2 = tl.constexpr(0.6931471805599453)
@@ -62,6 +67,40 @@ def _get_bias_scratch(device: torch.device, dtype: torch.dtype, num_slots: int, 
     return buf
 
 
+@triton.jit
+def _rel_attn_fwd_step(
+    query, keys, offs_n, m_i, l_i, acc, WINDOW: tl.constexpr, ALIGNED: tl.constexpr, INTERIOR: tl.constexpr
+):
+    """One original online-softmax update. Only complete interior key tiles can skip the distance mask."""
+    q, offs_m, offs_d, bias_rows, seq_len, scale_log2 = query
+    k_ptr, v_ptr, stride_ks, stride_vs = keys
+    k_addr = k_ptr + offs_n[:, None] * stride_ks + offs_d[None, :]
+    k = tl.load(k_addr) if ALIGNED else tl.load(k_addr, mask=(offs_n < seq_len)[:, None], other=0.0)
+    qk_log2 = tl.dot(q, tl.trans(k)) * scale_log2
+    dist = offs_m[:, None] - offs_n[None, :]
+    if INTERIOR:
+        bias_ij = tl.load(bias_rows + dist).to(tl.float32)
+        s_log2 = qk_log2 + bias_ij * _LOG2E
+    else:
+        valid = (dist >= 0) & (dist < WINDOW)
+        if not ALIGNED:
+            valid = (offs_m < seq_len)[:, None] & (offs_n < seq_len)[None, :] & valid
+        bias_ij = tl.load(bias_rows + dist, mask=valid, other=0.0).to(tl.float32)
+        s_log2 = tl.where(valid, qk_log2 + bias_ij * _LOG2E, float("-inf"))
+
+    m_new = tl.maximum(m_i, tl.max(s_log2, axis=1))
+    alpha = tl.where(m_new > float("-inf"), tl.math.exp2(m_i - m_new), 1.0)
+    if INTERIOR:
+        p = tl.math.exp2(s_log2 - m_new[:, None])
+    else:
+        p = tl.math.exp2(tl.where(valid, s_log2 - m_new[:, None], float("-inf")))
+    l_i = l_i * alpha + tl.sum(p, axis=1)
+    v_addr = v_ptr + offs_n[:, None] * stride_vs + offs_d[None, :]
+    v = tl.load(v_addr) if ALIGNED else tl.load(v_addr, mask=(offs_n < seq_len)[:, None], other=0.0)
+    acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
+    return m_new, l_i, acc
+
+
 @triton.jit(do_not_specialize=["seq_len", "batch_size", "total_tiles"])
 def _rel_attn_fwd_kernel(
     q_ptr,
@@ -106,6 +145,7 @@ def _rel_attn_fwd_kernel(
     NUM_SLOTS: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
+    ALIGNED: tl.constexpr,
 ):
     slot = tl.program_id(0)
     if slot >= total_tiles:
@@ -125,6 +165,9 @@ def _rel_attn_fwd_kernel(
     for work_id in range(slot, total_tiles, NUM_SLOTS):
         m_tile = work_id // bh_total
         bh = work_id - m_tile * bh_total
+        if ALIGNED:
+            # Run the widest causal windows first to shorten the last wave.
+            m_tile = seq_len // BLOCK_M - 1 - m_tile
         b = (bh // H_Q).to(tl.int64)
         h = (bh - (bh // H_Q) * H_Q).to(tl.int64)
         h_kv = h // GQA
@@ -176,42 +219,31 @@ def _rel_attn_fwd_kernel(
             l_i = tl.zeros([BLOCK_M], dtype=tl.float32)
         acc = tl.zeros([BLOCK_M, HEAD_DIM], dtype=tl.float32)
 
-        k_min = tl.maximum(m0 - (WINDOW - 1), 0)
-        kv_start = (k_min // BLOCK_N) * BLOCK_N
-        kv_end = tl.minimum(seq_len, m0 + BLOCK_M)
         k_base = b * stride_kb + h_kv * stride_kh
         v_base = b * stride_vb + h_kv * stride_vh
 
-        for n0 in range(kv_start, kv_end, BLOCK_N):
-            offs_n = n0 + offs_local_n
-            mask_n = offs_n < seq_len
-            k = tl.load(
-                k_ptr + k_base + offs_n[:, None] * stride_ks + offs_d[None, :],
-                mask=mask_n[:, None],
-                other=0.0,
-            )
-            qk_log2 = tl.dot(q, tl.trans(k)) * scale_log2
-            dist = offs_m[:, None] - offs_n[None, :]
-            valid = mask_m[:, None] & mask_n[None, :] & (dist >= 0) & (dist < WINDOW)
-            bias_ij = tl.load(
-                scratch_ptr + scratch_base + offs_local_m[:, None] * WINDOW + dist,
-                mask=valid,
-                other=0.0,
-            ).to(tl.float32)
-            s_log2 = tl.where(valid, qk_log2 + bias_ij * _LOG2E, float("-inf"))
-
-            m_new = tl.maximum(m_i, tl.max(s_log2, axis=1))
-            alpha = tl.where(m_new > float("-inf"), tl.math.exp2(m_i - m_new), 1.0)
-            p = tl.math.exp2(tl.where(valid, s_log2 - m_new[:, None], float("-inf")))
-            l_i = l_i * alpha + tl.sum(p, axis=1)
-
-            v = tl.load(
-                v_ptr + v_base + offs_n[:, None] * stride_vs + offs_d[None, :],
-                mask=mask_n[:, None],
-                other=0.0,
-            )
-            acc = acc * alpha[:, None] + tl.dot(p.to(v.dtype), v)
-            m_i = m_new
+        bias_rows = scratch_ptr + scratch_base + offs_local_m[:, None] * WINDOW
+        query = (q, offs_m, offs_d, bias_rows, seq_len, scale_log2)
+        keys = (k_ptr + k_base, v_ptr + v_base, stride_ks, stride_vs)
+        if ALIGNED:
+            # Every query tile lies inside one key tile. Only that tile and the one
+            # WINDOW keys earlier need masks. Keep increasing key order within each row.
+            tl.static_assert(BLOCK_N % BLOCK_M == 0)
+            tl.static_assert(WINDOW % BLOCK_N == 0)
+            anchor = m0 // BLOCK_N * BLOCK_N
+            if anchor >= WINDOW:
+                m_i, l_i, acc = _rel_attn_fwd_step(
+                    query, keys, anchor - WINDOW + offs_local_n, m_i, l_i, acc, WINDOW, True, False
+                )
+            for n0 in range(tl.maximum(0, anchor - WINDOW + BLOCK_N), anchor, BLOCK_N):
+                m_i, l_i, acc = _rel_attn_fwd_step(query, keys, n0 + offs_local_n, m_i, l_i, acc, WINDOW, True, True)
+            m_i, l_i, acc = _rel_attn_fwd_step(query, keys, anchor + offs_local_n, m_i, l_i, acc, WINDOW, True, False)
+        else:
+            k_min = tl.maximum(m0 - (WINDOW - 1), 0)
+            kv_start = (k_min // BLOCK_N) * BLOCK_N
+            kv_end = tl.minimum(seq_len, m0 + BLOCK_M)
+            for n0 in range(kv_start, kv_end, BLOCK_N):
+                m_i, l_i, acc = _rel_attn_fwd_step(query, keys, n0 + offs_local_n, m_i, l_i, acc, WINDOW, False, False)
 
         out = acc / l_i[:, None]
         lse = m_i * _LN2 + tl.log(l_i)
@@ -745,6 +777,37 @@ def supports_factorized_rel_attn(
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _load_fa4_backward():
+    ensure_fa4_kernel_cache_env()
+    try:
+        from halo.kernels.inkling2_fa4 import backward  # noqa: PLC0415 — optional Blackwell dependency
+    except ImportError as exc:
+        logger.warning("FlashAttention-4 backward unavailable, keeping Triton relative attention (%s)", exc)
+        return None
+    return backward
+
+
+def _supports_fa4_backward(q, k, v, window):
+    # The auxiliary gradient has one writer per relative position. With partial
+    # tiles, FA4 wraps auxiliary indices on padding and that contract no longer
+    # holds. Require complete two-CTA tiles and enough KV work to fill the device.
+    batch, heads, length, width = q.shape
+    return (
+        q.dtype == torch.bfloat16
+        and width == 128
+        and length % 256 == 0
+        and 0 < window <= length
+        and window & (window - 1) == 0
+        and k.shape == v.shape == (batch, k.shape[1], length, width)
+        and batch * heads * length * max(window, width) < 2**31
+        and torch.cuda.get_device_capability(q.device) == (10, 0)
+        and batch * k.shape[1] * (length // 128) >= _num_slots(q.device) // 2
+        and not torch.are_deterministic_algorithms_enabled()
+        and not torch.compiler.is_compiling()
+    )
+
+
 class _FactorizedRelAttnFn(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -790,6 +853,18 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
             scratch = _get_bias_scratch(q.device, q.dtype, num_slots, elems_per_slot)
             n_m_tiles = triton.cdiv(seq_len, _BLOCK_M)
             total_tiles = batch * h_q * n_m_tiles
+            # Four or more query tiles per SM amortize the persistent launch. Complete
+            # key tiles and an integral number of them per window remove all tail checks.
+            aligned = (
+                q.dtype == torch.bfloat16
+                and head_dim == 128
+                and d_rel <= 16
+                and window >= _BLOCK_N
+                and window % _BLOCK_N == 0
+                and seq_len % _BLOCK_N == 0
+                and total_tiles >= 2 * num_slots
+                and torch.cuda.get_device_capability(q.device) == (10, 0)
+            )
             grid_size = min(total_tiles, num_slots)
             stride_ob = out.stride(0)
             stride_oh = out.stride(2) if transpose_out else out.stride(1)
@@ -837,6 +912,7 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
                 NUM_SLOTS=num_slots,
                 BLOCK_M=_BLOCK_M,
                 BLOCK_N=block_n,
+                ALIGNED=aligned,
                 num_warps=8,
                 num_stages=2,
             )
@@ -861,6 +937,29 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
         dlse = (grad_lse.contiguous() if not grad_lse.is_contiguous() else grad_lse) if has_dlse else lse
 
         need_dq, need_dk, need_dv, need_drel, need_dproj, need_dsink = ctx.needs_input_grad[:6]
+        if (
+            not need_dproj
+            and fuse_sink == transpose_out
+            # The flat sink derivative assumes contiguous head and batch strides as well.
+            and (not fuse_sink or s_t.is_contiguous())
+            and _supports_fa4_backward(q, k, v, window)
+            and (fa4_backward := _load_fa4_backward()) is not None
+        ):
+            return fa4_backward(
+                q,
+                k,
+                v,
+                rel,
+                p_mat,
+                s_t,
+                out,
+                lse,
+                do,
+                dlse if has_dlse else None,
+                scaling,
+                window,
+                ctx.needs_input_grad,
+            )
         dq = torch.empty((batch, h_q, seq_len, head_dim), device=q.device, dtype=q.dtype)
         drel = torch.empty((batch, h_q, seq_len, d_rel), device=q.device, dtype=rel.dtype)
         dsink = (
@@ -1077,7 +1176,7 @@ class _FactorizedRelAttnFn(torch.autograd.Function):
             dv if need_dv else None,
             drel if need_drel else None,
             dproj,
-            dsink if (fuse_sink and need_dsink) else None,
+            dsink.transpose(1, 2).contiguous().transpose(1, 2) if (fuse_sink and need_dsink) else None,
             None,
             None,
             None,
@@ -1149,6 +1248,22 @@ def warm_inkling2_rel_attn_kernels(
         if include_near:
             out_n, lse_n = factorized_rel_attn_near(q, k, v, rel, proj, scale, window)
             torch.autograd.grad(out_n.sum() + lse_n.sum(), (q, k, v, rel))
+        if head_dim == 128 and dtype == torch.bfloat16 and torch.cuda.get_device_capability(device) == (10, 0):
+            slots = _num_slots(device)
+            # In 128-row units, cover both the KV backward and the query forward wave thresholds.
+            tile_count = max(triton.cdiv(slots // 2, kv_heads), triton.cdiv(slots, heads))
+            aligned = max(triton.cdiv(window, 256), triton.cdiv(tile_count, 2)) * 256
+            q_w = q.new_zeros((1, heads, aligned, head_dim), requires_grad=True)
+            k_w = k.new_zeros((1, kv_heads, aligned, head_dim), requires_grad=True)
+            v_w = torch.zeros_like(k_w, requires_grad=True)
+            rel_w = q.new_zeros((1, heads, aligned, d_rel), requires_grad=True)
+            sinks_w = q.new_zeros((1, heads, aligned, 1), requires_grad=True)
+            if _supports_fa4_backward(q_w, k_w, v_w, window) or (window % _BLOCK_N == 0 and d_rel <= 16):
+                y = factorized_rel_attn_with_sink(q_w, k_w, v_w, rel_w, proj, sinks_w, scale, window)
+                torch.autograd.grad(y.sum(), (q_w, k_w, v_w, rel_w, sinks_w))
+                if include_near:
+                    y, local_lse = factorized_rel_attn_near(q_w, k_w, v_w, rel_w, proj, scale, window)
+                    torch.autograd.grad(y.sum() + local_lse.sum(), (q_w, k_w, v_w, rel_w))
         # Also warm the KV-head GQA-fused backward kernel when GQA > 1 so saturated shapes never JIT mid-graph.
         if heads > kv_heads:
             kv_block_n = _KV_BLOCK_N if window >= 128 else 64

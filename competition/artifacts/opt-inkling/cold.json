@@ -1,0 +1,28 @@
+{
+  "4a6c0a60420262c1da8de11b32277a0d1bc1581b": {
+    "tag": "coldbase",
+    "point": "4096x1",
+    "rate": 3431.940927229476,
+    "run_seconds": 163.0,
+    "end_seconds": 173.7,
+    "first": 1.212822675704956,
+    "recording": "6c88448f7424fba91a567292b7a565b41da690ab1085009fb53cf9c6242e5d37",
+    "data": {
+      "4096": "23bf9867b820d52e14d26c253c8aa59d031240f31ccdff0e8cfe6c70fcd667f0"
+    },
+    "config": "cc9647c4927dd6ce18a777e421a044a69b5e70a8def9ba649e0260e7aea5bb7e"
+  },
+  "1788fb66fbc427d6e99dcf3205344054de58f4a3": {
+    "tag": "bf16cold",
+    "point": "4096x1",
+    "rate": 16516.063460822235,
+    "run_seconds": 80.1,
+    "end_seconds": 89.5,
+    "first": 1.2126470804214478,
+    "recording": "34113a579b10370d402ff453878bd44c60474d149f61f527525a2b94da546f01",
+    "data": {
+      "4096": "23bf9867b820d52e14d26c253c8aa59d031240f31ccdff0e8cfe6c70fcd667f0"
+    },
+    "config": "cc9647c4927dd6ce18a777e421a044a69b5e70a8def9ba649e0260e7aea5bb7e"
+  }
+}

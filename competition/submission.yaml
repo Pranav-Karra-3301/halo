@@ -21,8 +21,8 @@ schema: 1
 
 track: "opt-inkling"
 partner_tracks: ["modal"]
-title: "Faster BF16 LoRA training for Inkling-2-Mini on one B200"
-description: "Inkling-2-Mini LoRA SFT runs at 14,828.7 tokens/s/GPU versus 3,032.7 on the reference, a 4.8896× geometric mean speedup on nine paired workloads. Shared relative-bias projection, BF16 grouped matmuls for frozen experts, adaptive checkpointing and guarded CUDA graph replay reduce repeated work and launch overhead."
+title: "BF16 Inkling-2-Mini LoRA on one B200 with local relative attention"
+description: "Across nine paired workloads, Inkling-2-Mini LoRA SFT runs at 15,989.6 tokens/s/GPU versus 3,138.6 on the reference, a 5.0944× geometric mean speedup. I kept the experts in BF16 and split short groups across two thread blocks. For relative attention, I paired a Triton forward pass with a FlashAttention-4 backward pass. The forward pass schedules longer windows first and skips masks inside fully valid tiles. The backward pass stores relative bias gradients within the local window. The router sorts local ranks and restores their original offsets."
 base_commit: "4a6c0a60420262c1da8de11b32277a0d1bc1581b"
 
 # ------------------------------------------------------------------------------------------------------------
@@ -33,7 +33,7 @@ run:
   config: "scripts/benchmarks/reference/configs/inkling2-mini-sft-lora-1gpu.yaml"
   gpus: 1
   hardware: "B200"
-  minutes: 1.91
+  minutes: 1.34
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -43,27 +43,27 @@ result:
   unit: tokens/s/GPU
   repeats: 3
   seed: 42
-  baseline: 3032.7
-  value: 14828.7
+  baseline: 3138.6
+  value: 15989.6
   conditions: 'reference row inkling2-mini-sft-lora-1gpu (scripts/benchmarks/reference/rows.yaml), 25 steps, one discarded
-    warm-up launch per side, 3 interleaved repeats per side, base 4a6c0a60420262c1da8de11b32277a0d1bc1581b, gain 4.8896 (+388.96%):
+    warm-up launch per side, 3 interleaved repeats per side, base 4a6c0a60420262c1da8de11b32277a0d1bc1581b, gain 5.0944 (+409.44%):
     the geometric mean of the speedups of the 9 points both sides fit, a point within noise counted as 1.0 (none). Not measured:
     seq 32k, batch 1 does not fit on the base; seq 32k, largest batch that fits (1) does not fit on the base. Checks passed
     on every repeat: finite_loss, batch_digests, order, data, step1_loss, loss_band, loss_mean. Peak allocated GiB, base/head:
-    seq 1k, batch 1 53.6/59.1; seq 1k, largest batch that fits (16) 119.1/166.9; seq 2k, batch 1 58.0/67.4; seq 2k, largest
-    batch that fits (12) 154.1/167.0; seq 4k, batch 1 66.7/84.3; seq 4k, largest batch that fits (7) 171.5/166.5; seq 8k,
-    batch 1 84.2/117.4; seq 8k, largest batch that fits (3) 154.1/167.4; seq 16k, batch 1 119.1/166.2; seq 16k, largest batch
-    that fits (1) 119.1/166.2; seq 32k, batch 1 -/165.7; seq 32k, largest batch that fits (1) -/165.7. Median seconds from
-    launch to the end of step 1, base/head: seq 1k, batch 1 60.2/54.4; seq 1k, largest batch that fits (16) 64.7/57.0; seq
-    2k, batch 1 60.4/55.3; seq 2k, largest batch that fits (12) 66.6/56.0; seq 4k, batch 1 59.9/54.1; seq 4k, largest batch
-    that fits (7) 66.9/56.9; seq 8k, batch 1 65.9/54.4; seq 8k, largest batch that fits (3) 67.7/56.9; seq 16k, batch 1 62.8/54.9;
-    seq 16k, largest batch that fits (1) 62.8/54.9; seq 32k, batch 1 -/54.9; seq 32k, largest batch that fits (1) -/54.9.
-    Median seconds from launch to the start of the measured window, base/head: seq 1k, batch 1 64.3/57.7; seq 1k, largest
-    batch that fits (16) 82.7/62.0; seq 2k, batch 1 64.4/59.4; seq 2k, largest batch that fits (12) 92.4/63.1; seq 4k, batch
-    1 64.4/58.4; seq 4k, largest batch that fits (7) 97.6/65.4; seq 8k, batch 1 74.5/60.8; seq 8k, largest batch that fits
-    (3) 93.1/64.6; seq 16k, batch 1 80.9/60.5; seq 16k, largest batch that fits (1) 80.9/60.5; seq 32k, batch 1 -/65.7; seq
-    32k, largest batch that fits (1) -/65.7. Step-1 gradient norm, the base''s median and range and the head''s median, printed
-    and not judged: seq 1k, batch 1 0.8 (0.8 to 0.8)/0.5; seq 1k, largest batch that fits (16) 0.3 (0.3 to 0.3)/0.3; seq 2k,
+    seq 1k, batch 1 53.6/59.1; seq 1k, largest batch that fits (16) 119.1/165.8; seq 2k, batch 1 58.0/67.4; seq 2k, largest
+    batch that fits (12) 154.1/165.3; seq 4k, batch 1 66.7/84.3; seq 4k, largest batch that fits (7) 171.5/164.5; seq 8k,
+    batch 1 84.2/117.4; seq 8k, largest batch that fits (3) 154.1/165.7; seq 16k, batch 1 119.1/165.1; seq 16k, largest batch
+    that fits (1) 119.1/165.1; seq 32k, batch 1 -/163.2; seq 32k, largest batch that fits (1) -/163.2. Median seconds from
+    launch to the end of step 1, base/head: seq 1k, batch 1 53.4/50.5; seq 1k, largest batch that fits (16) 58.5/49.3; seq
+    2k, batch 1 53.3/49.2; seq 2k, largest batch that fits (12) 61.8/50.0; seq 4k, batch 1 56.7/48.4; seq 4k, largest batch
+    that fits (7) 63.4/51.1; seq 8k, batch 1 53.3/48.4; seq 8k, largest batch that fits (3) 58.1/48.8; seq 16k, batch 1 56.4/50.8;
+    seq 16k, largest batch that fits (1) 56.4/50.8; seq 32k, batch 1 -/49.0; seq 32k, largest batch that fits (1) -/49.0.
+    Median seconds from launch to the start of the measured window, base/head: seq 1k, batch 1 56.9/53.3; seq 1k, largest
+    batch that fits (16) 76.5/53.9; seq 2k, batch 1 56.8/52.4; seq 2k, largest batch that fits (12) 87.6/56.7; seq 4k, batch
+    1 61.1/52.1; seq 4k, largest batch that fits (7) 93.8/58.8; seq 8k, batch 1 61.8/53.6; seq 8k, largest batch that fits
+    (3) 83.5/55.8; seq 16k, batch 1 74.5/55.9; seq 16k, largest batch that fits (1) 74.5/55.9; seq 32k, batch 1 -/58.6; seq
+    32k, largest batch that fits (1) -/58.6. Step-1 gradient norm, the base''s median and range and the head''s median, printed
+    and not judged: seq 1k, batch 1 0.8 (0.8 to 0.8)/0.8; seq 1k, largest batch that fits (16) 0.3 (0.3 to 0.3)/0.3; seq 2k,
     batch 1 0.4 (0.4 to 0.4)/0.4; seq 2k, largest batch that fits (12) 0.2 (0.2 to 0.2)/0.2; seq 4k, batch 1 0.3 (0.3 to 0.3)/0.3;
     seq 4k, largest batch that fits (7) 0.2 (0.2 to 0.2)/0.2; seq 8k, batch 1 0.2 (0.2 to 0.2)/0.2; seq 8k, largest batch
     that fits (3) 0.2 (0.2 to 0.2)/0.2; seq 16k, batch 1 0.2 (0.2 to 0.2)/0.2; seq 16k, largest batch that fits (1) 0.2 (0.2
@@ -77,35 +77,35 @@ result:
     seq 16k, largest batch that fits (1) 240/240, as the first base repeat.'
   points:
   - label: seq 1k, batch 1
-    baseline: 995.0
-    value: 9572.9
+    baseline: 1166.2
+    value: 10169.9
   - label: seq 1k, largest batch that fits (16)
-    baseline: 3641.6
-    value: 19006.7
+    baseline: 3645.7
+    value: 20182.1
   - label: seq 2k, batch 1
-    baseline: 2057.6
-    value: 12650.5
+    baseline: 2319.8
+    value: 13596.4
   - label: seq 2k, largest batch that fits (12)
-    baseline: 3816.1
-    value: 16220.9
+    baseline: 3817.7
+    value: 17409.8
   - label: seq 4k, batch 1
-    baseline: 3613.1
-    value: 14913.8
+    baseline: 3729.3
+    value: 16473.8
   - label: seq 4k, largest batch that fits (7)
-    baseline: 3926.1
-    value: 15289.3
+    baseline: 3918.4
+    value: 16458.4
   - label: seq 8k, batch 1
-    baseline: 3829.3
-    value: 16400.3
+    baseline: 3832.9
+    value: 17999.2
   - label: seq 8k, largest batch that fits (3)
-    baseline: 3878.6
-    value: 15316.4
+    baseline: 3872.8
+    value: 16525.8
   - label: seq 16k, batch 1
-    baseline: 3620.1
-    value: 16210.9
+    baseline: 3618.9
+    value: 17435.3
   - label: seq 16k, largest batch that fits (1)
-    baseline: 3620.1
-    value: 16210.9
+    baseline: 3618.9
+    value: 17435.3
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -135,7 +135,7 @@ finetune:
 # 6. Best-use tracks                                                               (anything in partner_tracks)
 # ------------------------------------------------------------------------------------------------------------
 partner:
-  used: "Modal B200 with Halo blackwell-1.3.0 and a volume holding the pinned public model and UltraChat data. The three-repeat comparison took 181.8 minutes. The clean 4096x1 candidate measurement took 114.6 seconds with cached weights and data."
+  used: "Modal B200 with Halo blackwell-1.3.0 and a volume holding the pinned public model and UltraChat data. The three-repeat comparison took 169.2 minutes. A separate clean 4096x1 candidate measurement took 80.1 seconds with cached weights and data."
   url: ""
   video: ""
 
@@ -143,17 +143,14 @@ partner:
 # 7. Which submission is judged, and the rest                                                   (every track)
 # ------------------------------------------------------------------------------------------------------------
 final_review: true
-trajectories: ["competition/trajectories/opt-inkling.tar.gz", "competition/trajectories/opt-inkling-sessions.tar.gz"]
-builds_on: ["https://github.com/whitecircle/halo", "https://github.com/pytorch/pytorch", "https://github.com/huggingface/transformers", "https://github.com/huggingface/peft", "https://github.com/triton-lang/triton", "https://github.com/Dao-AILab/flash-attention", "https://github.com/linkedin/Liger-Kernel", "https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9", "https://huggingface.co/datasets/HuggingFaceH4/ultrachat_200k/tree/8049631c405ae6576f93f445c6b8166f76f5505a", "https://github.com/Dao-AILab/quack", "Public prior work and comparison for short-group BF16 tiles, independently implemented and benchmarked here — https://github.com/MrRoy09/halo/blob/81459869c6b7fca31d5ef3fadbc092f40faa14fe/competition/SUBMISSION.md"]
+trajectories: ["competition/trajectories/opt-inkling.tar.gz", "competition/trajectories/opt-inkling-sessions.tar.gz", "competition/trajectories/opt-inkling-bf16.tar.gz"]
+builds_on: ["https://github.com/whitecircle/halo", "https://github.com/pytorch/pytorch", "https://github.com/huggingface/transformers", "https://github.com/huggingface/peft", "https://github.com/triton-lang/triton", "https://github.com/Dao-AILab/flash-attention", "https://github.com/linkedin/Liger-Kernel", "https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9", "https://huggingface.co/datasets/HuggingFaceH4/ultrachat_200k/tree/8049631c405ae6576f93f445c6b8166f76f5505a", "https://github.com/Dao-AILab/quack", "Public prior work on BF16 short-group tiling and relative-position bias through FlashAttention-4 score callbacks. I independently implemented and measured the resulting kernels in Halo. https://github.com/MrRoy09/halo/blob/81459869c6b7fca31d5ef3fadbc092f40faa14fe/competition/SUBMISSION.md", "https://pypi.org/project/flash-attn-4/4.0.0b37/", "https://github.com/Dao-AILab/flash-attention/blob/main/tests/cute/score_mod_definitions.py", "https://github.com/Dao-AILab/quack/blob/v0.6.4/quack/gemm_sm100.py"]
 writeup: "https://huggingface.co/spaces/pranavkarra/halo-opt-inkling-writeup"
 artifacts:
   - "competition/artifacts/opt-inkling/bf16_launches.tar.xz"
+  - "competition/artifacts/opt-inkling/cold.json"
   - "competition/artifacts/opt-inkling/report.txt"
   - "competition/artifacts/opt-inkling/result.json"
-  - "competition/artifacts/opt-inkling/small_group_parity.txt"
-  - "competition/artifacts/opt-inkling/small_parity.py"
-  - "competition/artifacts/opt-inkling/tile_timings.txt"
-  - "competition/artifacts/opt-inkling/tiles.py"
 agents:
   - {"name": "Codex", "model": "GPT-6"}
   - {"name": "Antigravity CLI", "model": "gemini-4-neon-high"}
@@ -163,8 +160,8 @@ agents:
   - {"name": "Claude Code", "model": "claude-opus-5-5"}
   - {"name": "Claude Code", "model": "claude-fable-5-2"}
   - {"name": "Codex", "model": "gpt-6.3-astra"}
-notes: "Measured commit d1ee6460ac4b83994e01d840d90c36e608ad9fa7, clean comparison with three interleaved repeats per side. The BF16 experts use QuACK from the stock image on supported short groups. The earlier FP8 experiment is excluded. The original loss and input checks passed on all paired points. All 240 adapter tensors were stepped. Stock 1K batch-one throughput was slower than in the previous submission. Compare the absolute rates as well as the ratio. No launch from the earlier interrupted job was reused. The structured launch evidence includes original configurations and records. Console streams are omitted. The sessions archive contains partial redacted Antigravity CLI, Claude Code and Codex traces. Some sessions are unavailable or could not be attributed to a single track. Most prompts, responses, arguments and output bodies are omitted. See the archive README and index for coverage. The earlier Claude review excerpts overlap with this export."
-limitations: "One B200 and a short training horizon. Only the optimized side fit at 32K. Numerical order can change routing at close scores. Relative mean loss changes were −0.235% to +0.093%. This does not establish long-run convergence or identical gradients. Small-group QuACK acceleration requires an SM100 CUDA device, BF16 aligned layouts and frozen weights. Other cases use native grouped GEMM. The CPU test runs had the same failures on base and head, including port allocation and a GPT-OSS cosine assertion. Ruff flagged a local optional import and formatting differences. No tests or thresholds were disabled. Multi-node performance was not measured."
+notes: "Measured commit 1788fb66fbc427d6e99dcf3205344054de58f4a3. I got 7.8% more throughput from the optimized model across the same nine workloads, from 14,829 to 15,990 tokens/s. The reference changed by +3.5% between sweeps. Both sides of the 5.0944× comparison ran in the same job. The kit interleaved three repeats per side. Seven checks passed on each paired workload. No records from pilots or earlier jobs contributed to this result. The FP8 experiment is excluded. Earlier development extracts, a new Codex activity index and two events from a separate Gemini design review are partial. Mixed sessions, unverified traces, free-form prompts and complete console logs are omitted. The raw report, structured launch records and original configurations are included. Rules acknowledged by @Pranav-Karra-3301 on 2026-12-06."
+limitations: "One B200 and a short training horizon. Only the optimized side fit at 32K. Mean loss changes ranged from −0.143% to +0.096%. Reduction order can affect routing when scores are close. These checks do not establish identical gradients or long-run convergence. Some CPU tests failed on both the reference and candidate in the same environment, including distributed port allocation. The full comparison uses the unmodified reference kit. The fast path needs SM100, compatible strides, supported windows and frozen BF16 weights for the expert kernels. The prior branch includes additional diagnostic tests. This update changed only Halo kernels and the Inkling family implementation. The benchmark scripts and reference configurations match the original base."
 extra:
   model: "thinkingmachines/Inkling-2-Mini"
   reference_row: "inkling2-mini-sft-lora-1gpu"

@@ -1,45 +1,43 @@
 # Inkling-2-Mini · BF16 LoRA training
 
-**Team lead: @Pranav-Karra-3301** · Public branch `opt-inkling-wave6a` · `opt-inkling` · `sft-step-time` · Modal
+@Pranav-Karra-3301 · `opt-inkling-wave6a` · `opt-inkling` · `sft-step-time` · Modal · Rules acknowledged 2026-12-06
 
-I optimized `thinkingmachines/Inkling-2-Mini` on the `inkling2-mini-sft-lora-1gpu` reference row. On one B200, throughput went from **3,032.7 to 14,828.7 tokens/s/GPU** across nine paired points, a **4.8896×** geometric mean speedup. The base did not fit at 32K. That point is excluded from the speedup.
+I optimized `thinkingmachines/Inkling-2-Mini` on Halo’s `inkling2-mini-sft-lora-1gpu` row. On one B200, throughput went from **3,138.6 to 15,989.6 tokens/s/GPU** across nine paired workloads. The base did not fit at 32K. That point is excluded from the geometric mean. I got 7.8% more throughput from the optimized model across the same nine workloads, from 14,829 to 15,990 tokens/s. The reference changed by +3.5% between sweeps. Both sides of the 5.0944× comparison ran in the same job.
 
 ## What changed
 
-The attention backward pass projects the relative bias once and shares it between the query and key/value kernels. A QuACK matrix tile fits short, irregular groups of frozen BF16 experts. CUDA graph replay checks parameter bindings and module state. Adaptive checkpointing reduces recomputation subject to available memory. Packed projections and reusable optimizer tables cut repeated launches and setup.
+I kept the experts in BF16 and split short groups across two thread blocks. For relative attention, I paired a Triton forward pass with a FlashAttention-4 backward pass. The forward pass schedules longer windows first and skips masks inside fully valid tiles. The backward pass stores relative bias gradients within the local window. The router sorts local ranks and restores their original offsets.
+
+The kernels keep BF16 expert weights and FP32 accumulation. On unsupported layouts the code uses the reference path. A separate FP8 experiment is excluded. This round changed eight files in `halo/kernels` and the Inkling family implementation. It left the training and measurement scripts, tests and configuration files alone.
 
 ## Measurements
 
-One B200, seed 42, 25 steps per launch, one discarded warm-up per side and three interleaved repeats per side. All seven kit checks passed at each paired point. The short run measures throughput and loss agreement. It cannot establish long-run convergence. The separate FP8 experiment is excluded. The stock baseline ran unusually slowly on short sequences, which increased the ratio.
+One B200, seed 42 and 25 steps per launch. After one warm-up per side, the kit interleaved three repeats per side. All seven checks passed on each paired workload.
 
-At 16k the maximum batch was one, so it counts once.
+| Length × batch | Base tok/s | BF16 tok/s |
+|---|---:|---:|
+| seq 1k, batch 1 | 1,166.2 | 10,169.9 |
+| seq 1k, largest batch that fits (16) | 3,645.7 | 20,182.1 |
+| seq 2k, batch 1 | 2,319.8 | 13,596.4 |
+| seq 2k, largest batch that fits (12) | 3,817.7 | 17,409.8 |
+| seq 4k, batch 1 | 3,729.3 | 16,473.8 |
+| seq 4k, largest batch that fits (7) | 3,918.4 | 16,458.4 |
+| seq 8k, batch 1 | 3,832.9 | 17,999.2 |
+| seq 8k, largest batch that fits (3) | 3,872.8 | 16,525.8 |
+| seq 16k, batch 1 | 3,618.9 | 17,435.3 |
 
-| Sequence | Batch 1 · base → optimized | Max batch | Max · base → optimized |
-|---|---:|---:|---:|
-| 1k | 995.0 → 9,572.9 | 16 | 3,641.6 → 19,006.7 |
-| 2k | 2,057.6 → 12,650.5 | 12 | 3,816.1 → 16,220.9 |
-| 4k | 3,613.1 → 14,913.8 | 7 | 3,926.1 → 15,289.3 |
-| 8k | 3,829.3 → 16,400.3 | 3 | 3,878.6 → 15,316.4 |
-| 16k | 3,620.1 → 16,210.9 | 1 | 3,620.1 → 16,210.9 |
+One B200 and a short training horizon. Only the optimized side fit at 32K. Mean loss changes ranged from −0.143% to +0.096%. Reduction order can affect routing when scores are close. These checks do not establish identical gradients or long-run convergence. Some CPU tests failed on both the reference and candidate in the same environment, including distributed port allocation. The full comparison uses the unmodified reference kit.
 
 ## Reproduction
 
-Use the stock Halo blackwell-1.3.0 image, the pinned UltraChat train_sft sample and an external scratch directory. The single-point command took 114.6 seconds with public model and data files cached.
+The single-point command took 80.1 seconds in Halo blackwell-1.3.0 with the model and UltraChat data cached. Run it from the submission checkout.
 
 ```sh
 python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1
 ```
 
-[Report](artifacts/opt-inkling/report.txt) · [Raw result](artifacts/opt-inkling/result.json) · [Writeup](https://huggingface.co/spaces/pranavkarra/halo-opt-inkling-writeup) · Measured code `d1ee6460ac4b83994e01d840d90c36e608ad9fa7`.
+I ran the complete reference comparison on measured commit [`1788fb66fb`](https://github.com/Pranav-Karra-3301/halo/commit/1788fb66fbc427d6e99dcf3205344054de58f4a3) against `4a6c0a60420262c1da8de11b32277a0d1bc1581b` with `--repeats 3`. The submission commit changes only competition files relative to that measurement.
 
-Built on [Halo](https://github.com/whitecircle/halo), [PyTorch](https://github.com/pytorch/pytorch), [Transformers](https://github.com/huggingface/transformers), [PEFT](https://github.com/huggingface/peft), [Liger](https://github.com/linkedin/Liger-Kernel), [Triton](https://github.com/triton-lang/triton), [FlashAttention](https://github.com/Dao-AILab/flash-attention) and [QuACK](https://github.com/Dao-AILab/quack). [MrRoy09](https://github.com/MrRoy09/halo/blob/81459869c6b7fca31d5ef3fadbc092f40faa14fe/competition/SUBMISSION.md) previously reported short-group BF16 tiling. I used the public comparison as a reference and independently tested the tile choices. The manifest lists sources and limitations.
+[Report](artifacts/opt-inkling/report.txt) · [Raw result](artifacts/opt-inkling/result.json) · [Launch records](artifacts/opt-inkling/bf16_launches.tar.xz) · [Writeup](https://huggingface.co/spaces/pranavkarra/halo-opt-inkling-writeup)
 
-## Platforms used
-
-Modal ran the three-repeat sweep on B200 GPUs. The comparison took 181.8 minutes.
-
-## Acknowledgment
-
-- Rules read and accepted by: @Pranav-Karra-3301, 2026-12-06
-
-[X post](https://x.com/pranavkarra/status/2132206654053613650) · [Redacted agent traces](trajectories/opt-inkling-sessions.tar.gz)
+Built on Halo, PyTorch, Transformers, PEFT, Liger, Triton, FlashAttention and [QuACK](https://github.com/Dao-AILab/quack). [MrRoy09](https://github.com/MrRoy09/halo/blob/81459869c6b7fca31d5ef3fadbc092f40faa14fe/competition/SUBMISSION.md) previously reported short-group BF16 tiling and FA4 score callbacks for relative bias. I used those ideas as references and independently implemented and measured my kernels. The manifest lists sources and gaps in the partial redacted agent logs.

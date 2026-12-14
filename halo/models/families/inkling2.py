@@ -141,9 +141,31 @@ _BLOCK_ATTN_RES_CLASSES = (
 )
 
 
+def _trained_low_precision(weight: torch.Tensor) -> bool:
+    """Keep native rounding for trainable low-precision parameters upstream of expert selection.
+
+    A small intermediate rounding difference can change a near-tied route and all its downstream gradients.
+    Frozen base weights continue to use the fused paths.
+    """
+    return weight.requires_grad and weight.dtype in (torch.bfloat16, torch.float16)
+
+
+def _native_block_order(module: nn.Module) -> bool:
+    # The original residual delegates to the configured attention backend. Only eager
+    # accepts these per-token block matrices without the sequence-attention arguments.
+    return (
+        _trained_low_precision(module.query)
+        and getattr(module.config, "_attn_implementation", None) == "eager"
+        and type(module) in _upstream_patched_forwards
+    )
+
+
 def _block_attention_residual_forward(self, block_states, partial_block_states):
     """Each position's queries attend over its finished blocks and partial block through the fused Triton residual
     kernel, saving only input aliases and compact softmax statistics for backward."""
+    if _native_block_order(self):
+        # Preserve the original gradient through the per-block softmax for learned queries.
+        return _upstream_patched_forwards[type(self)](self, block_states, partial_block_states)
     hidden_size = partial_block_states.shape[-1]
     queries = self.query.view(-1, hidden_size)
     return fused_attention_residual(
@@ -162,6 +184,7 @@ def _mlp_input_with_extra_block(
         isinstance(mlp_input, _BLOCK_ATTN_RES_CLASSES)
         and _has_no_hooks(mlp_input)
         and _is_plain_tensor(mlp_input.query)
+        and not _native_block_order(mlp_input)
         and _is_plain_tensor(block_states)
         and _is_plain_tensor(extra_block)
         and _is_plain_tensor(partial_block_states)
@@ -220,6 +243,8 @@ def _has_no_hooks(module: nn.Module) -> bool:
 def _norm_weight_and_eps(norm_mod: nn.Module) -> tuple[torch.Tensor, float] | None:
     weight = getattr(norm_mod, "weight", None)
     eps = getattr(norm_mod, "variance_epsilon", getattr(norm_mod, "eps", None))
+    if isinstance(weight, torch.Tensor) and _trained_low_precision(weight):
+        return None
     if isinstance(weight, torch.Tensor) and _is_plain_tensor(weight) and eps is not None and _has_no_hooks(norm_mod):
         return weight, float(eps)
     return None
@@ -233,7 +258,11 @@ def _norm_cast(norm_mod: nn.Module, hidden_states: torch.Tensor, out_dtype: torc
 
 
 def _message_gate_norm_cast(
-    gate_mod: nn.Module, norm_mod: nn.Module, hidden_states: torch.Tensor, message: torch.Tensor, out_dtype: torch.dtype
+    gate_mod: nn.Module,
+    norm_mod: nn.Module,
+    hidden_states: torch.Tensor,
+    message: torch.Tensor,
+    out_dtype: torch.dtype,
 ) -> torch.Tensor:
     """Fused ``norm_mod(gate_mod(hidden_states, message)).to(out_dtype)`` recomputing ``[N, 2H]`` gate logits from
     rank-64 ``z`` in backward when packed; falls back cleanly otherwise."""
@@ -544,6 +573,7 @@ def _key_value_projection_forward(upstream):
             and _has_no_hooks(self.sconv)
             and self.sconv.conv_kernel_size == 4
             and _is_plain_tensor(self.sconv.static_weight)
+            and not _trained_low_precision(self.sconv.static_weight)
         ):
             resolved = resolve_packed_group_call(packed_kv, (self.linear, self.sconv.weight_proj), hidden_states)
             if resolved is not None:
@@ -560,9 +590,10 @@ def _key_value_projection_forward(upstream):
                 )
                 states_raw, dyn_raw = packed_out.split(packed_kv.widths, dim=-1)
                 batch_size, seq_len, _ = hidden_states.shape
-                if states_raw.shape[-1] % self.sconv.num_heads == 0 and (
-                    states_raw.shape[-1] // self.sconv.num_heads
-                ) <= 256:
+                if (
+                    states_raw.shape[-1] % self.sconv.num_heads == 0
+                    and (states_raw.shape[-1] // self.sconv.num_heads) <= 256
+                ):
                     taps = _layer_crossing_taps(self.sconv, hidden_states)
                     doc_pos = self.sconv.document_positions if taps else None
                     dyn_weights = dyn_raw.contiguous().view(batch_size, seq_len, self.sconv.num_heads, 4)
@@ -634,17 +665,13 @@ def _attention_forward(upstream, *, is_full: bool):
         if packed_q6 is not None:
             q6_mods = (*q4_mods, self.k_proj.linear, self.v_proj.linear)
             # Match upstream dropout RNG order: q_proj -> k_proj -> v_proj -> relative_position_bias -> gate -> sink.
-            resolved = resolve_packed_group_call(
-                packed_q6, q6_mods, hidden_states, lora_eval_order=(0, 4, 5, 1, 2, 3)
-            )
+            resolved = resolve_packed_group_call(packed_q6, q6_mods, hidden_states, lora_eval_order=(0, 4, 5, 1, 2, 3))
             if resolved is not None:
                 group = packed_q6
                 use_q6 = True
         if resolved is None and packed_q4 is not None:
             # Under active dropout, K/V run between Q and rel_bias upstream, so skip 4-way reordering if dropout is on.
-            resolved = resolve_packed_group_call(
-                packed_q4, q4_mods, hidden_states, allow_active_dropout=False
-            )
+            resolved = resolve_packed_group_call(packed_q4, q4_mods, hidden_states, allow_active_dropout=False)
             if resolved is not None:
                 group = packed_q4
         if resolved is None or group is None:
@@ -719,9 +746,7 @@ def _attention_forward(upstream, *, is_full: bool):
                 self.relative_position_bias.proj,
             )
         else:
-            position_bias = _apply_rel_bias_after_linear(
-                self.relative_position_bias, rel_states_raw, position_ids
-            )
+            position_bias = _apply_rel_bias_after_linear(self.relative_position_bias, rel_states_raw, position_ids)
         sinks = sinks_raw.transpose(1, 2).unsqueeze(-1)
         attn_output, attn_weights = attention_interface(
             self,
@@ -885,7 +910,9 @@ def _decoder_layer_forward(upstream, *, is_full: bool, is_loop: bool):
 
             if self.is_block_boundary:
                 residual = hidden_states = hidden_states.float()
-                hidden_states = _mlp_input_with_extra_block(self.mlp_input, block_states, block_residual, hidden_states)
+                hidden_states = _mlp_input_with_extra_block(
+                    self.mlp_input, block_states, block_residual, hidden_states
+                )
             else:
                 residual = hidden_states = fused_add_cast(block_residual, hidden_states, torch.float32)
                 hidden_states = self.mlp_input(block_states, hidden_states)[0]
@@ -957,6 +984,9 @@ def _short_convolution_forward(upstream):
             and conv_mask is None
             and kwargs.get("seq_idx") is None
             and self.conv_kernel_size == 4
+            # A trained low-precision filter receives its gradient through conv1d's native
+            # output rounding and residual add. The fused FP32 accumulator is for frozen filters.
+            and not _trained_low_precision(self.conv1d.weight)
             and self.conv1d.bias is None
             and self.conv1d.weight.ndim == 3
             and self.conv1d.weight.shape[1] == 1
@@ -1030,6 +1060,7 @@ def _dynamic_short_convolution_forward(upstream):
             and hidden_states.shape[-1] % self.num_heads == 0
             and (hidden_states.shape[-1] // self.num_heads) <= 256
             and _is_plain_tensor(self.static_weight)
+            and not _trained_low_precision(self.static_weight)
         ):
             batch_size, seq_len, _ = hidden_states.shape
             dyn_weights = self.weight_proj(dynamic_input).view(batch_size, seq_len, self.num_heads, 4)
