@@ -75,6 +75,7 @@ partner:
 final_review: true
 trajectories:
 - competition/trajectories/ft-meta-sessions.tar.gz
+- competition/trajectories/ft-meta-dialogue.tar.gz
 builds_on:
 - https://github.com/whitecircle/halo/tree/f46dfdbb0bd1217101ed308fd449485d0602d01e
 - https://huggingface.co/meta-models/Muse-Glimmer-30B/tree/1297fd7dfeac4598948a5d15886968435c81c2b7
@@ -104,15 +105,18 @@ agents:
   model: gpt-6.3-astra
 - name: Codex
   model: GPT-6 (clean run)
-notes: The 7,500 training rows and 160 synthetic validation rows are public. The wrapper reconstructs the measured local
-  Arrow dataset and calls unchanged scripts/training/sft.py with the checked-in recipe, changing only the mount and output
-  paths. Halo 1.3.1, LoRA r64, alpha 128, dropout 0.05, batch 4 with 4 accumulations, max length 4,096. Final step 469.
-  For the larger secondary check see sightread/BLIND_REPLAY.md. This submission excludes the original mixed checkpoint
-  and all GrandStaff examples. The linked X post introduces the same ScoreLens project, Halo fine-tune and Space. Its
-  training count and score refer to the earlier mixed-data research checkpoint only. The linked Space separates that
-  history from this synthetic-only run. No result from the old checkpoint is claimed here. Traces are partial, redacted
-  extracts. Earlier tools contributed shared methods. Codex prepared the clean replication. Prompts, unrelated work,
-  most arguments, outputs and post-export events are omitted.
+notes: The 7,500 training rows and 160 synthetic validation rows are public. The wrapper reconstructs the measured
+  local Arrow dataset and calls unchanged scripts/training/sft.py with the checked-in recipe, changing only the
+  mount and output paths. Halo 1.3.1, LoRA r64, alpha 128, dropout 0.05, batch 4 with 4 accumulations, max
+  length 4,096. Final step 469. For the larger secondary check see sightread/BLIND_REPLAY.md. This submission
+  excludes the original mixed checkpoint and all GrandStaff examples. The linked X post introduces the same
+  ScoreLens project, Halo fine-tune and Space. Its training count and score refer to the earlier mixed-data
+  research checkpoint only. The linked Space separates that history from this synthetic-only run. No result from
+  the old checkpoint is claimed here. The dialogue archive adds redacted user-role tasks, replies, tool calls
+  and results from Antigravity, Claude Code and Codex. It overlaps earlier records. Coverage is partial.
+  Unavailable sessions, mixed or sensitive content, some inputs and outputs, and later activity are missing. The
+  index counts omitted results and calls without a matched result. Codex handled the synthetic replication. Its
+  surviving excerpts have no standalone user prompt. Earlier work on shared tools is labeled separately.
 limitations: One training seed. Three greedy decodes per side may produce identical outputs. This compares two prompt
   strategies, not prompt-matched weight changes. The scan set was used to report the earlier study. A prior diagnostic
   used 200 other systems from these works. Three works have training motif matches. Both stricter checks overlap the

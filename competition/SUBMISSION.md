@@ -31,7 +31,7 @@ One B200, median 4.82 minutes per pair. Set `SEED` for each repeat. [Full traini
 
 ## Limits
 
-These are replays of one trained adapter on overlapping checks. Earlier experiments used other systems from the same works. The stricter checks exclude suspected motif overlaps. The [original X post](https://x.com/pranavkarra/status/2132206661888790843) describes the earlier mixed-data run and links to this project's Space. The 10,926-example result and adapter are outside this entry. Agent traces are partial.
+These are replays of one trained adapter on overlapping checks. Earlier experiments used other systems from the same works. The stricter checks exclude suspected motif overlaps. The [original X post](https://x.com/pranavkarra/status/2132206661888790843) describes the earlier mixed-data run and links to this project's Space. The 10,926-example result and adapter are outside this entry. [Agent dialogue](trajectories/ft-meta-dialogue.tar.gz) is partial and separates the synthetic run from earlier shared code.
 
 ## Acknowledgment
 
