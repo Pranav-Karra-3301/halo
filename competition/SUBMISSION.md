@@ -41,7 +41,7 @@ One H200, 10.88 minutes cold on Halo 1.3.1. From the stock tree set `BAND_DIR` t
 
 ## Limits
 
-Only synthesized music. Note F1 drops sharply under the timbre and tempo shift. Parse validity also falls slightly. The prompt omits dotted quarters. On 48 separate greedy text prompts at seed 42, exact matches went from 48/48 to 47/48. This one-shot diagnostic is outside the music score. Agent logs are partial. The linked post and video refer to this synthetic-only checkpoint. The clip displays the eight preselected test examples in order.
+Only synthesized music. Note F1 drops sharply under the timbre and tempo shift. Parse validity also falls slightly. The prompt omits dotted quarters. On 48 separate greedy text prompts at seed 42, exact matches went from 48/48 to 47/48. This one-shot diagnostic is outside the music score. [Agent dialogue](trajectories/ft-gemma-dialogue.tar.gz) is partial and separates the synthetic run from earlier shared code. The linked post and video refer to this synthetic-only checkpoint. The clip displays the eight preselected test examples in order.
 
 ## Acknowledgment
 

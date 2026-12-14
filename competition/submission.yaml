@@ -164,6 +164,7 @@ partner:
 final_review: true
 trajectories:
 - competition/trajectories/ft-gemma-sessions.tar.gz
+- competition/trajectories/ft-gemma-dialogue.tar.gz
 builds_on:
 - https://github.com/whitecircle/halo/tree/b9da225f323f6deb8153d9db6b7fc401abca8b73
 - https://huggingface.co/google/gemma-4-E4B-it/tree/4ecc2ba63bcac23ba4a767fc87025b1450f84c9c
@@ -208,22 +209,28 @@ agents:
   model: gemini-4-neon-xhigh
 - name: Claude Code
   model: claude-fable-5-2
-notes: Halo DistributedSFTTrainer with an audio collator, rank 32, alpha 64, dropout 0.05, effective batch 16, 512-token
-  limit and peak learning rate 0.00016. I trained on 8,192 clips for 1,024 updates with seed 42. On 128 development clips
-  the 128-step pilot scored 0.0230261 note F1 and the completed full run scored 0.7048174. An earlier long attempt was
-  interrupted. This run began fresh from Gemma, checkpointed every 160 steps and used the final adapter. No original
-  mixed corpus or old weights were used. The measured training worker ran python3 -u -m band_study.train --data "$DATA"
-  --out "$FRESH_TRAINING" --wait-for-commit. The public command stages identical data and calls the same trainer without
-  the Modal storage handshake. The run command compares both models in one job. With the stock Halo checkout as working
-  directory, set BAND_DIR to the submitted checkout for the study files. The default is the current directory. Set BAND_SIDE
-  to base or adapter and BAND_SEED to 42, 43 or 44 for individual measurements. Raw predictions, timing, control comparisons
-  and intervals accompany all paired results. Code generated the training examples directly. Coding agents helped implement
-  the project. Agent trajectories are partial, track-specific redacted extracts. They omit prompts, raw arguments, tool
-  outputs, mixed sessions and later events. The new experiment is represented by Codex extracts. The earlier ABC codec
-  and taxonomy were reused. Full logs of that earlier work are unavailable here. Rules acknowledged by @Pranav-Karra-3301
-  on 2026-12-06. The linked post and video refer to this synthetic-only checkpoint. The clip displays the eight preselected
-  test examples in order. Separate text diagnostic, original Gemma to adapter. Text, arithmetic (16) 1.0000000 to 1.0000000.
-  Text, uppercase (16) 1.0000000 to 0.9375000. Text, sorting (16) 1.0000000 to 1.0000000. Text, all (48) 1.0000000 to
+- name: Claude Code
+  model: claude-opus-5-5
+notes: Halo DistributedSFTTrainer with an audio collator, rank 32, alpha 64, dropout 0.05, effective batch 16,
+  512-token limit and peak learning rate 0.00016. I trained on 8,192 clips for 1,024 updates with seed 42. On
+  128 development clips the 128-step pilot scored 0.0230261 note F1 and the completed full run scored 0.7048174.
+  An earlier long attempt was interrupted. This run began fresh from Gemma, checkpointed every 160 steps and
+  used the final adapter. No original mixed corpus or old weights were used. The measured training worker ran
+  python3 -u -m band_study.train --data "$DATA" --out "$FRESH_TRAINING" --wait-for-commit. The public command
+  stages identical data and calls the same trainer without the Modal storage handshake. The run command compares
+  both models in one job. With the stock Halo checkout as working directory, set BAND_DIR to the submitted
+  checkout for the study files. The default is the current directory. Set BAND_SIDE to base or adapter and
+  BAND_SEED to 42, 43 or 44 for individual measurements. Raw predictions, timing, control comparisons and
+  intervals accompany all paired results. Code generated the training examples directly. Coding agents helped
+  implement the project. The dialogue archive adds redacted user-role tasks, replies, tool calls and results
+  from Antigravity, Claude Code and Codex. It overlaps earlier records. Coverage is partial. Unavailable
+  sessions, mixed or sensitive content, some inputs and outputs, and later activity are missing. The index
+  counts omitted results and calls without a matched result. Codex handled the synthetic run. The separate
+  historical excerpts, including Claude Opus, cover reused ABC and instrument taxonomy code. Full logs of that
+  earlier work are unavailable. Rules acknowledged by @Pranav-Karra-3301 on 2026-12-06. The linked post and
+  video refer to this synthetic-only checkpoint. The clip displays the eight preselected test examples in order.
+  Separate text diagnostic, original Gemma to adapter. Text, arithmetic (16) 1.0000000 to 1.0000000. Text,
+  uppercase (16) 1.0000000 to 0.9375000. Text, sorting (16) 1.0000000 to 1.0000000. Text, all (48) 1.0000000 to
   0.9791666.
 limitations: One training seed. Repeats measure generation variability. Five synthetic patch families, one 4/4 bar and
   one or two monophonic parts. No real songs, live performers, complex chords or long-form audio were tested. Short fragments
