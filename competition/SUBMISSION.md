@@ -46,4 +46,4 @@ Sensitive paths (`halo/trainers/sft.py`, `halo/trainers/single_gpu_sft.py`) appr
 - Rules accepted: @Pranav-Karra-3301, 2026-12-06
 - Sensitive paths (`halo/trainers/sft.py`, `halo/trainers/single_gpu_sft.py`) approved: @Pranav-Karra-3301, 2026-12-09
 
-[Writeup](https://huggingface.co/spaces/pranavkarra/halo-opt-hf-writeup) · [X post](https://x.com/pranavkarra/status/2132206671867138389) · [Redacted agent traces](trajectories/opt-hf-sessions.tar.gz)
+[Writeup](https://huggingface.co/spaces/pranavkarra/halo-opt-hf-writeup) · [X post](https://x.com/pranavkarra/status/2132206671867138389) · [Activity](trajectories/opt-hf-sessions.tar.gz) · [Redacted dialogue, partial](trajectories/opt-hf-dialogue.tar.gz)
