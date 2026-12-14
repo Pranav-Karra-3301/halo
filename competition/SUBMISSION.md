@@ -43,4 +43,4 @@ Halo, Ministral 3 and the external evaluation suites [InjecAgent](https://github
 
 - Rules read and accepted by: @Pranav-Karra-3301, 2026-12-06
 
-[Writeup](https://huggingface.co/spaces/pranavkarra/policygate-v41-writeup) · [X post](https://x.com/pranavkarra/status/2132206675020906703) · [Redacted agent traces](trajectories/ft-mistral-sessions.tar.gz)
+[Writeup](https://huggingface.co/spaces/pranavkarra/policygate-v41-writeup) · [X post](https://x.com/pranavkarra/status/2132206675020906703) · [Activity](trajectories/ft-mistral-sessions.tar.gz) · [Redacted dialogue, partial](trajectories/ft-mistral-dialogue.tar.gz)
